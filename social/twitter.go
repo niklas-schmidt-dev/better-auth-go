@@ -1,0 +1,63 @@
+package social
+
+import (
+	"context"
+	"sync"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+)
+
+// Twitter returns the X (formerly Twitter) provider. Users without a confirmed
+// email address get a placeholder.
+func Twitter(c Config) oauth.Provider {
+	return build(c, spec{
+		id:   "twitter",
+		name: "Twitter",
+		endpoints: Endpoints{
+			Authorization: "https://x.com/i/oauth2/authorize",
+			Token:         "https://api.x.com/2/oauth2/token",
+			UserInfo:      "https://api.x.com/2/users/me",
+		},
+		scopes:   []string{"users.read", "tweet.read", "offline.access", "users.email"},
+		features: pkce,
+		auth:     oauth.AuthBasic,
+		subject:  id("data", "id"),
+		profile:  twitterProfile,
+	})
+}
+
+// twitterProfile asks for the email address separately, because apps without
+// access to it get an error for the whole request.
+func twitterProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
+	load := func(field string) (raw claims, err error) {
+		req, err := bearer(ctx, p.endpoints.UserInfo+"?user.fields="+field, t)
+		if err != nil {
+			return nil, err
+		}
+		return raw, p.fetch(req, &raw)
+	}
+	var (
+		raw, email claims
+		err        error
+		wg         sync.WaitGroup
+	)
+	wg.Go(func() { raw, err = load("profile_image_url") })
+	wg.Go(func() { email, _ = load("confirmed_email") })
+	wg.Wait()
+	if err != nil {
+		return nil, err
+	}
+
+	user := raw.object("data")
+	confirmed := email.object("data").str("confirmed_email")
+	if confirmed != "" && user != nil {
+		user["email"] = confirmed
+	}
+	return &oauth.Profile{
+		Name:          user.str("name"),
+		Email:         placeholderEmail(user.str("email"), user.str("id"), "twitter"),
+		EmailVerified: confirmed != "",
+		Image:         user.str("profile_image_url"),
+		Raw:           raw,
+	}, nil
+}

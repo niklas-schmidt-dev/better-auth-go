@@ -1,0 +1,289 @@
+{
+	"postgres": {
+		"random": {
+			"create": [
+				"create table \"user\" (\"id\" text not null primary key, \"name\" text not null, \"email\" text not null unique, \"emailVerified\" boolean not null, \"image\" text, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz default CURRENT_TIMESTAMP not null, \"role\" text not null, \"plan\" text)",
+				"create table \"session\" (\"id\" text not null primary key, \"expiresAt\" timestamptz not null, \"token\" text not null unique, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz not null, \"ipAddress\" text, \"userAgent\" text, \"userId\" text not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" text not null primary key, \"accountId\" text not null, \"providerId\" text not null, \"user_id\" text not null references \"user\" (\"id\") on delete cascade, \"accessToken\" text, \"refreshToken\" text, \"idToken\" text, \"accessTokenExpiresAt\" timestamptz, \"refreshTokenExpiresAt\" timestamptz, \"scope\" text, \"password\" text, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz not null)",
+				"create table \"verification\" (\"id\" text not null primary key, \"identifier\" text not null, \"value\" text not null, \"expiresAt\" timestamptz not null, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz default CURRENT_TIMESTAMP not null)",
+				"create table \"project\" (\"id\" text not null primary key, \"slug\" text not null unique, \"alias\" text not null unique, \"label\" text not null, \"code\" text not null, \"issuer_url\" text not null, \"subject\" text not null, \"count\" integer not null, \"total\" bigint not null, \"active\" boolean not null, \"seenAt\" timestamptz, \"meta\" jsonb, \"tags\" jsonb not null, \"scores\" jsonb, \"status\" text not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" text not null)",
+				"create table \"audit_log\" (\"id\" text not null primary key, \"project_id\" text not null references \"project\" (\"id\") on delete cascade, \"userEmail\" text not null references \"user\" (\"email\") on delete no action, \"at\" timestamptz default CURRENT_TIMESTAMP not null)",
+				"create table \"rateLimit\" (\"id\" text not null primary key, \"key\" text not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add column \"locale\" text default 'it''s' not null",
+				"alter table \"user\" add column \"banned\" boolean default false not null",
+				"alter table \"user\" add column \"credits\" integer default 0 not null",
+				"alter table \"user\" add column \"seenAt\" timestamptz default CURRENT_TIMESTAMP not null",
+				"alter table \"user\" add column \"username\" text",
+				"alter table \"user\" add column \"phone\" text",
+				"alter table \"audit_log\" add column \"actor_id\" text references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\")",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		},
+		"uuid": {
+			"create": [
+				"create table \"user\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"name\" text not null, \"email\" text not null unique, \"emailVerified\" boolean not null, \"image\" text, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz default CURRENT_TIMESTAMP not null, \"role\" text not null, \"plan\" text)",
+				"create table \"session\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"expiresAt\" timestamptz not null, \"token\" text not null unique, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz not null, \"ipAddress\" text, \"userAgent\" text, \"userId\" uuid not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"accountId\" text not null, \"providerId\" text not null, \"user_id\" uuid not null references \"user\" (\"id\") on delete cascade, \"accessToken\" text, \"refreshToken\" text, \"idToken\" text, \"accessTokenExpiresAt\" timestamptz, \"refreshTokenExpiresAt\" timestamptz, \"scope\" text, \"password\" text, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz not null)",
+				"create table \"verification\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"identifier\" text not null, \"value\" text not null, \"expiresAt\" timestamptz not null, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz default CURRENT_TIMESTAMP not null)",
+				"create table \"project\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"slug\" text not null unique, \"alias\" text not null unique, \"label\" text not null, \"code\" text not null, \"issuer_url\" text not null, \"subject\" text not null, \"count\" integer not null, \"total\" bigint not null, \"active\" boolean not null, \"seenAt\" timestamptz, \"meta\" jsonb, \"tags\" jsonb not null, \"scores\" jsonb, \"status\" text not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" text not null)",
+				"create table \"audit_log\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"project_id\" uuid not null references \"project\" (\"id\") on delete cascade, \"userEmail\" text not null references \"user\" (\"email\") on delete no action, \"at\" timestamptz default CURRENT_TIMESTAMP not null)",
+				"create table \"rateLimit\" (\"id\" uuid default pg_catalog.gen_random_uuid() not null primary key, \"key\" text not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add column \"locale\" text default 'it''s' not null",
+				"alter table \"user\" add column \"banned\" boolean default false not null",
+				"alter table \"user\" add column \"credits\" integer default 0 not null",
+				"alter table \"user\" add column \"seenAt\" timestamptz default CURRENT_TIMESTAMP not null",
+				"alter table \"user\" add column \"username\" text",
+				"alter table \"user\" add column \"phone\" text",
+				"alter table \"audit_log\" add column \"actor_id\" uuid references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\")",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		},
+		"serial": {
+			"create": [
+				"create table \"user\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"name\" text not null, \"email\" text not null unique, \"emailVerified\" boolean not null, \"image\" text, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz default CURRENT_TIMESTAMP not null, \"role\" text not null, \"plan\" text)",
+				"create table \"session\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"expiresAt\" timestamptz not null, \"token\" text not null unique, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz not null, \"ipAddress\" text, \"userAgent\" text, \"userId\" integer not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"accountId\" text not null, \"providerId\" text not null, \"user_id\" integer not null references \"user\" (\"id\") on delete cascade, \"accessToken\" text, \"refreshToken\" text, \"idToken\" text, \"accessTokenExpiresAt\" timestamptz, \"refreshTokenExpiresAt\" timestamptz, \"scope\" text, \"password\" text, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz not null)",
+				"create table \"verification\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"identifier\" text not null, \"value\" text not null, \"expiresAt\" timestamptz not null, \"createdAt\" timestamptz default CURRENT_TIMESTAMP not null, \"updatedAt\" timestamptz default CURRENT_TIMESTAMP not null)",
+				"create table \"project\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"slug\" text not null unique, \"alias\" text not null unique, \"label\" text not null, \"code\" text not null, \"issuer_url\" text not null, \"subject\" text not null, \"count\" integer not null, \"total\" bigint not null, \"active\" boolean not null, \"seenAt\" timestamptz, \"meta\" jsonb, \"tags\" jsonb not null, \"scores\" jsonb, \"status\" text not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" text not null)",
+				"create table \"audit_log\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"project_id\" integer not null references \"project\" (\"id\") on delete cascade, \"userEmail\" text not null references \"user\" (\"email\") on delete no action, \"at\" timestamptz default CURRENT_TIMESTAMP not null)",
+				"create table \"rateLimit\" (\"id\" integer GENERATED BY DEFAULT AS IDENTITY not null primary key, \"key\" text not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add column \"locale\" text default 'it''s' not null",
+				"alter table \"user\" add column \"banned\" boolean default false not null",
+				"alter table \"user\" add column \"credits\" integer default 0 not null",
+				"alter table \"user\" add column \"seenAt\" timestamptz default CURRENT_TIMESTAMP not null",
+				"alter table \"user\" add column \"username\" text",
+				"alter table \"user\" add column \"phone\" text",
+				"alter table \"audit_log\" add column \"actor_id\" integer references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\")",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		}
+	},
+	"mysql": {
+		"random": {
+			"create": [
+				"create table `user` (`id` varchar(36) not null primary key, `name` varchar(255) not null, `email` varchar(255) not null unique, `emailVerified` boolean not null, `image` text, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `role` text not null, `plan` text)",
+				"create table `session` (`id` varchar(36) not null primary key, `expiresAt` timestamp(3) not null, `token` varchar(255) not null unique, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) not null, `ipAddress` text, `userAgent` text, `userId` varchar(36) not null references `user` (`id`) on delete cascade)",
+				"create table `accounts` (`id` varchar(36) not null primary key, `accountId` text not null, `providerId` text not null, `user_id` varchar(36) not null references `user` (`id`) on delete cascade, `accessToken` text, `refreshToken` text, `idToken` text, `accessTokenExpiresAt` timestamp(3), `refreshTokenExpiresAt` timestamp(3), `scope` text, `password` text, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) not null)",
+				"create table `verification` (`id` varchar(36) not null primary key, `identifier` varchar(255) not null, `value` text not null, `expiresAt` timestamp(3) not null, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null)",
+				"create table `project` (`id` varchar(36) not null primary key, `slug` varchar(255) not null unique, `alias` varchar(255) not null unique, `label` varchar(255) not null, `code` varchar(255) not null, `issuer_url` varchar(191) not null, `subject` varchar(191) not null, `count` integer not null, `total` bigint not null, `active` boolean not null, `seenAt` timestamp(3), `meta` json, `tags` json not null, `scores` json, `status` text not null, `aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers` varchar(255) not null)",
+				"create table `audit_log` (`id` varchar(36) not null primary key, `project_id` varchar(36) not null references `project` (`id`) on delete cascade, `userEmail` varchar(36) not null references `user` (`email`) on delete no action, `at` timestamp(3) default CURRENT_TIMESTAMP(3) not null)",
+				"create table `rateLimit` (`id` varchar(36) not null primary key, `key` varchar(255) not null unique, `count` integer not null, `lastRequest` bigint not null)",
+				"create index `session_userId_idx` on `session` (`userId`)",
+				"create index `accounts_user_id_idx` on `accounts` (`user_id`)",
+				"create index `verification_identifier_idx` on `verification` (`identifier`)",
+				"create index `project_code_idx` on `project` (`code`)",
+				"create index `project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx` on `project` (`aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers`)",
+				"create unique index `project_issuer_url_subject_uidx` on `project` (`issuer_url`, `subject`)",
+				"create index `project_lookup` on `project` (`subject`, `count`)",
+				"create index `audit_log_project_id_at_idx` on `audit_log` (`project_id`, `at`)"
+			],
+			"alter": [
+				"alter table `user` add column `locale` varchar(255) default 'it''s' not null",
+				"alter table `user` add column `banned` boolean default false not null",
+				"alter table `user` add column `credits` integer default 0 not null",
+				"alter table `user` add column `seenAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null",
+				"alter table `user` add column `username` varchar(255)",
+				"alter table `user` add column `phone` varchar(255)",
+				"alter table `audit_log` add column `actor_id` varchar(36) references `user` (`id`) on delete set null",
+				"create unique index `user_username_uidx` on `user` (`username`)",
+				"create index `user_phone_idx` on `user` (`phone`)",
+				"create index `project_issuer_url_total_idx` on `project` (`issuer_url`, `total`)"
+			]
+		},
+		"serial": {
+			"create": [
+				"create table `user` (`id` integer not null primary key auto_increment, `name` varchar(255) not null, `email` varchar(255) not null unique, `emailVerified` boolean not null, `image` text, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `role` text not null, `plan` text)",
+				"create table `session` (`id` integer not null primary key auto_increment, `expiresAt` timestamp(3) not null, `token` varchar(255) not null unique, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) not null, `ipAddress` text, `userAgent` text, `userId` integer not null references `user` (`id`) on delete cascade)",
+				"create table `accounts` (`id` integer not null primary key auto_increment, `accountId` text not null, `providerId` text not null, `user_id` integer not null references `user` (`id`) on delete cascade, `accessToken` text, `refreshToken` text, `idToken` text, `accessTokenExpiresAt` timestamp(3), `refreshTokenExpiresAt` timestamp(3), `scope` text, `password` text, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) not null)",
+				"create table `verification` (`id` integer not null primary key auto_increment, `identifier` varchar(255) not null, `value` text not null, `expiresAt` timestamp(3) not null, `createdAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null, `updatedAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null)",
+				"create table `project` (`id` integer not null primary key auto_increment, `slug` varchar(255) not null unique, `alias` varchar(255) not null unique, `label` varchar(255) not null, `code` varchar(255) not null, `issuer_url` varchar(191) not null, `subject` varchar(191) not null, `count` integer not null, `total` bigint not null, `active` boolean not null, `seenAt` timestamp(3), `meta` json, `tags` json not null, `scores` json, `status` text not null, `aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers` varchar(255) not null)",
+				"create table `audit_log` (`id` integer not null primary key auto_increment, `project_id` integer not null references `project` (`id`) on delete cascade, `userEmail` varchar(36) not null references `user` (`email`) on delete no action, `at` timestamp(3) default CURRENT_TIMESTAMP(3) not null)",
+				"create table `rateLimit` (`id` integer not null primary key auto_increment, `key` varchar(255) not null unique, `count` integer not null, `lastRequest` bigint not null)",
+				"create index `session_userId_idx` on `session` (`userId`)",
+				"create index `accounts_user_id_idx` on `accounts` (`user_id`)",
+				"create index `verification_identifier_idx` on `verification` (`identifier`)",
+				"create index `project_code_idx` on `project` (`code`)",
+				"create index `project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx` on `project` (`aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers`)",
+				"create unique index `project_issuer_url_subject_uidx` on `project` (`issuer_url`, `subject`)",
+				"create index `project_lookup` on `project` (`subject`, `count`)",
+				"create index `audit_log_project_id_at_idx` on `audit_log` (`project_id`, `at`)"
+			],
+			"alter": [
+				"alter table `user` add column `locale` varchar(255) default 'it''s' not null",
+				"alter table `user` add column `banned` boolean default false not null",
+				"alter table `user` add column `credits` integer default 0 not null",
+				"alter table `user` add column `seenAt` timestamp(3) default CURRENT_TIMESTAMP(3) not null",
+				"alter table `user` add column `username` varchar(255)",
+				"alter table `user` add column `phone` varchar(255)",
+				"alter table `audit_log` add column `actor_id` integer references `user` (`id`) on delete set null",
+				"create unique index `user_username_uidx` on `user` (`username`)",
+				"create index `user_phone_idx` on `user` (`phone`)",
+				"create index `project_issuer_url_total_idx` on `project` (`issuer_url`, `total`)"
+			]
+		}
+	},
+	"sqlite": {
+		"random": {
+			"create": [
+				"create table \"user\" (\"id\" text not null primary key, \"name\" text not null, \"email\" text not null unique, \"emailVerified\" integer not null, \"image\" text, \"createdAt\" date not null, \"updatedAt\" date not null, \"role\" text not null, \"plan\" text)",
+				"create table \"session\" (\"id\" text not null primary key, \"expiresAt\" date not null, \"token\" text not null unique, \"createdAt\" date not null, \"updatedAt\" date not null, \"ipAddress\" text, \"userAgent\" text, \"userId\" text not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" text not null primary key, \"accountId\" text not null, \"providerId\" text not null, \"user_id\" text not null references \"user\" (\"id\") on delete cascade, \"accessToken\" text, \"refreshToken\" text, \"idToken\" text, \"accessTokenExpiresAt\" date, \"refreshTokenExpiresAt\" date, \"scope\" text, \"password\" text, \"createdAt\" date not null, \"updatedAt\" date not null)",
+				"create table \"verification\" (\"id\" text not null primary key, \"identifier\" text not null, \"value\" text not null, \"expiresAt\" date not null, \"createdAt\" date not null, \"updatedAt\" date not null)",
+				"create table \"project\" (\"id\" text not null primary key, \"slug\" text not null unique, \"alias\" text not null unique, \"label\" text not null, \"code\" text not null, \"issuer_url\" text not null, \"subject\" text not null, \"count\" integer not null, \"total\" bigint not null, \"active\" integer not null, \"seenAt\" date, \"meta\" text, \"tags\" text not null, \"scores\" text, \"status\" text not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" text not null)",
+				"create table \"audit_log\" (\"id\" text not null primary key, \"project_id\" text not null references \"project\" (\"id\") on delete cascade, \"userEmail\" text not null references \"user\" (\"email\") on delete no action, \"at\" date not null)",
+				"create table \"rateLimit\" (\"id\" text not null primary key, \"key\" text not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add column \"locale\" text default 'it''s' not null",
+				"alter table \"user\" add column \"banned\" integer default 0 not null",
+				"alter table \"user\" add column \"credits\" integer default 0 not null",
+				"alter table \"user\" add column \"seenAt\" date not null",
+				"alter table \"user\" add column \"username\" text",
+				"alter table \"user\" add column \"phone\" text",
+				"alter table \"audit_log\" add column \"actor_id\" text references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\")",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		},
+		"serial": {
+			"create": [
+				"create table \"user\" (\"id\" integer not null primary key, \"name\" text not null, \"email\" text not null unique, \"emailVerified\" integer not null, \"image\" text, \"createdAt\" date not null, \"updatedAt\" date not null, \"role\" text not null, \"plan\" text)",
+				"create table \"session\" (\"id\" integer not null primary key, \"expiresAt\" date not null, \"token\" text not null unique, \"createdAt\" date not null, \"updatedAt\" date not null, \"ipAddress\" text, \"userAgent\" text, \"userId\" integer not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" integer not null primary key, \"accountId\" text not null, \"providerId\" text not null, \"user_id\" integer not null references \"user\" (\"id\") on delete cascade, \"accessToken\" text, \"refreshToken\" text, \"idToken\" text, \"accessTokenExpiresAt\" date, \"refreshTokenExpiresAt\" date, \"scope\" text, \"password\" text, \"createdAt\" date not null, \"updatedAt\" date not null)",
+				"create table \"verification\" (\"id\" integer not null primary key, \"identifier\" text not null, \"value\" text not null, \"expiresAt\" date not null, \"createdAt\" date not null, \"updatedAt\" date not null)",
+				"create table \"project\" (\"id\" integer not null primary key, \"slug\" text not null unique, \"alias\" text not null unique, \"label\" text not null, \"code\" text not null, \"issuer_url\" text not null, \"subject\" text not null, \"count\" integer not null, \"total\" bigint not null, \"active\" integer not null, \"seenAt\" date, \"meta\" text, \"tags\" text not null, \"scores\" text, \"status\" text not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" text not null)",
+				"create table \"audit_log\" (\"id\" integer not null primary key, \"project_id\" integer not null references \"project\" (\"id\") on delete cascade, \"userEmail\" text not null references \"user\" (\"email\") on delete no action, \"at\" date not null)",
+				"create table \"rateLimit\" (\"id\" integer not null primary key, \"key\" text not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add column \"locale\" text default 'it''s' not null",
+				"alter table \"user\" add column \"banned\" integer default 0 not null",
+				"alter table \"user\" add column \"credits\" integer default 0 not null",
+				"alter table \"user\" add column \"seenAt\" date not null",
+				"alter table \"user\" add column \"username\" text",
+				"alter table \"user\" add column \"phone\" text",
+				"alter table \"audit_log\" add column \"actor_id\" integer references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\")",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		}
+	},
+	"mssql": {
+		"random": {
+			"create": [
+				"create table \"user\" (\"id\" varchar(36) not null primary key, \"name\" varchar(255) not null, \"email\" varchar(255) not null unique, \"emailVerified\" smallint not null, \"image\" varchar(8000), \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"role\" varchar(8000) not null, \"plan\" varchar(8000))",
+				"create table \"session\" (\"id\" varchar(36) not null primary key, \"expiresAt\" datetime2(3) not null, \"token\" varchar(255) not null unique, \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) not null, \"ipAddress\" varchar(8000), \"userAgent\" varchar(8000), \"userId\" varchar(36) not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" varchar(36) not null primary key, \"accountId\" varchar(8000) not null, \"providerId\" varchar(8000) not null, \"user_id\" varchar(36) not null references \"user\" (\"id\") on delete cascade, \"accessToken\" varchar(8000), \"refreshToken\" varchar(8000), \"idToken\" varchar(8000), \"accessTokenExpiresAt\" datetime2(3), \"refreshTokenExpiresAt\" datetime2(3), \"scope\" varchar(8000), \"password\" varchar(8000), \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) not null)",
+				"create table \"verification\" (\"id\" varchar(36) not null primary key, \"identifier\" varchar(8000) not null, \"value\" varchar(8000) not null, \"expiresAt\" datetime2(3) not null, \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) default CURRENT_TIMESTAMP not null)",
+				"create table \"project\" (\"id\" varchar(36) not null primary key, \"slug\" varchar(255) not null unique, \"alias\" varchar(255) not null unique, \"label\" varchar(255) not null, \"code\" varchar(8000) not null, \"issuer_url\" varchar(255) not null, \"subject\" varchar(255) not null, \"count\" integer not null, \"total\" bigint not null, \"active\" smallint not null, \"seenAt\" datetime2(3), \"meta\" varchar(8000), \"tags\" varchar(8000) not null, \"scores\" varchar(8000), \"status\" varchar(8000) not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" varchar(255) not null)",
+				"create table \"audit_log\" (\"id\" varchar(36) not null primary key, \"project_id\" varchar(36) not null references \"project\" (\"id\") on delete cascade, \"userEmail\" varchar(255) not null references \"user\" (\"email\") on delete no action, \"at\" datetime2(3) default CURRENT_TIMESTAMP not null)",
+				"create table \"rateLimit\" (\"id\" varchar(36) not null primary key, \"key\" varchar(255) not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add \"locale\" varchar(255) default 'it''s' not null",
+				"alter table \"user\" add \"banned\" smallint default 0 not null",
+				"alter table \"user\" add \"credits\" integer default 0 not null",
+				"alter table \"user\" add \"seenAt\" datetime2(3) default CURRENT_TIMESTAMP not null",
+				"alter table \"user\" add \"username\" varchar(255)",
+				"alter table \"user\" add \"phone\" varchar(255)",
+				"alter table \"audit_log\" add \"actor_id\" varchar(36) references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\") where \"username\" is not null",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		},
+		"serial": {
+			"create": [
+				"create table \"user\" (\"id\" integer identity not null primary key, \"name\" varchar(255) not null, \"email\" varchar(255) not null unique, \"emailVerified\" smallint not null, \"image\" varchar(8000), \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"role\" varchar(8000) not null, \"plan\" varchar(8000))",
+				"create table \"session\" (\"id\" integer identity not null primary key, \"expiresAt\" datetime2(3) not null, \"token\" varchar(255) not null unique, \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) not null, \"ipAddress\" varchar(8000), \"userAgent\" varchar(8000), \"userId\" integer not null references \"user\" (\"id\") on delete cascade)",
+				"create table \"accounts\" (\"id\" integer identity not null primary key, \"accountId\" varchar(8000) not null, \"providerId\" varchar(8000) not null, \"user_id\" integer not null references \"user\" (\"id\") on delete cascade, \"accessToken\" varchar(8000), \"refreshToken\" varchar(8000), \"idToken\" varchar(8000), \"accessTokenExpiresAt\" datetime2(3), \"refreshTokenExpiresAt\" datetime2(3), \"scope\" varchar(8000), \"password\" varchar(8000), \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) not null)",
+				"create table \"verification\" (\"id\" integer identity not null primary key, \"identifier\" varchar(8000) not null, \"value\" varchar(8000) not null, \"expiresAt\" datetime2(3) not null, \"createdAt\" datetime2(3) default CURRENT_TIMESTAMP not null, \"updatedAt\" datetime2(3) default CURRENT_TIMESTAMP not null)",
+				"create table \"project\" (\"id\" integer identity not null primary key, \"slug\" varchar(255) not null unique, \"alias\" varchar(255) not null unique, \"label\" varchar(255) not null, \"code\" varchar(8000) not null, \"issuer_url\" varchar(255) not null, \"subject\" varchar(255) not null, \"count\" integer not null, \"total\" bigint not null, \"active\" smallint not null, \"seenAt\" datetime2(3), \"meta\" varchar(8000), \"tags\" varchar(8000) not null, \"scores\" varchar(8000), \"status\" varchar(8000) not null, \"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\" varchar(255) not null)",
+				"create table \"audit_log\" (\"id\" integer identity not null primary key, \"project_id\" integer not null references \"project\" (\"id\") on delete cascade, \"userEmail\" varchar(255) not null references \"user\" (\"email\") on delete no action, \"at\" datetime2(3) default CURRENT_TIMESTAMP not null)",
+				"create table \"rateLimit\" (\"id\" integer identity not null primary key, \"key\" varchar(255) not null unique, \"count\" integer not null, \"lastRequest\" bigint not null)",
+				"create index \"session_userId_idx\" on \"session\" (\"userId\")",
+				"create index \"accounts_user_id_idx\" on \"accounts\" (\"user_id\")",
+				"create index \"verification_identifier_idx\" on \"verification\" (\"identifier\")",
+				"create index \"project_code_idx\" on \"project\" (\"code\")",
+				"create index \"project_aVeryLongColumnNameThatOverflowsTheLimitOf_7ce26de0_idx\" on \"project\" (\"aVeryLongColumnNameThatOverflowsTheLimitOfIdentifiers\")",
+				"create unique index \"project_issuer_url_subject_uidx\" on \"project\" (\"issuer_url\", \"subject\")",
+				"create index \"project_lookup\" on \"project\" (\"subject\", \"count\")",
+				"create index \"audit_log_project_id_at_idx\" on \"audit_log\" (\"project_id\", \"at\")"
+			],
+			"alter": [
+				"alter table \"user\" add \"locale\" varchar(255) default 'it''s' not null",
+				"alter table \"user\" add \"banned\" smallint default 0 not null",
+				"alter table \"user\" add \"credits\" integer default 0 not null",
+				"alter table \"user\" add \"seenAt\" datetime2(3) default CURRENT_TIMESTAMP not null",
+				"alter table \"user\" add \"username\" varchar(255)",
+				"alter table \"user\" add \"phone\" varchar(255)",
+				"alter table \"audit_log\" add \"actor_id\" integer references \"user\" (\"id\") on delete set null",
+				"create unique index \"user_username_uidx\" on \"user\" (\"username\") where \"username\" is not null",
+				"create index \"user_phone_idx\" on \"user\" (\"phone\")",
+				"create index \"project_issuer_url_total_idx\" on \"project\" (\"issuer_url\", \"total\")"
+			]
+		}
+	}
+}

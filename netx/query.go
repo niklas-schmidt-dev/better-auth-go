@@ -1,0 +1,165 @@
+package netx
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
+)
+
+// Query is a list of URL query parameters in their order. Unlike [url.Values]
+// it reads and writes them like URLSearchParams: a semicolon does not separate,
+// a broken escape is kept as text, and the order is preserved.
+type Query []Param
+
+// Param is one query parameter.
+type Param struct{ Name, Value string }
+
+// ParseQuery parses a query string or form body. It accepts any text.
+func ParseQuery(s string) Query {
+	var q Query
+	for pair := range strings.SplitSeq(strings.TrimPrefix(s, "?"), "&") {
+		if pair == "" {
+			continue
+		}
+		name, value, _ := strings.Cut(pair, "=")
+		q = append(q, Param{unescape(name), unescape(value)})
+	}
+	return q
+}
+
+func unescape(s string) string {
+	return js.ToWellFormed(percentDecode(strings.ReplaceAll(s, "+", " ")))
+}
+
+// Params builds a Query from names and values in turn.
+func Params(namesAndValues ...string) Query {
+	q := make(Query, 0, len(namesAndValues)/2)
+	for i := 0; i+1 < len(namesAndValues); i += 2 {
+		q = append(q, Param{namesAndValues[i], namesAndValues[i+1]})
+	}
+	return q
+}
+
+// Get returns the first value of a parameter and whether it exists.
+func (q Query) Get(name string) (string, bool) {
+	for _, p := range q {
+		if p.Name == name {
+			return p.Value, true
+		}
+	}
+	return "", false
+}
+
+// Add appends a parameter.
+func (q *Query) Add(name, value string) { *q = append(*q, Param{name, value}) }
+
+// Set replaces the first parameter with the name, or appends one, and removes
+// further ones.
+func (q *Query) Set(name, value string) {
+	out, found := (*q)[:0], false
+	for _, p := range *q {
+		if p.Name == name {
+			if found {
+				continue
+			}
+			found, p.Value = true, value
+		}
+		out = append(out, p)
+	}
+	*q = out
+	if !found {
+		q.Add(name, value)
+	}
+}
+
+// Del removes all parameters with the name.
+func (q *Query) Del(name string) {
+	out := (*q)[:0]
+	for _, p := range *q {
+		if p.Name != name {
+			out = append(out, p)
+		}
+	}
+	*q = out
+}
+
+// Values converts to [url.Values], losing the order between names.
+func (q Query) Values() url.Values {
+	v := make(url.Values, len(q))
+	for _, p := range q {
+		v.Add(p.Name, p.Value)
+	}
+	return v
+}
+
+// String encodes the parameters without a question mark.
+func (q Query) String() string {
+	var buf []byte
+	for i, p := range q {
+		if i > 0 {
+			buf = append(buf, '&')
+		}
+		buf = append(appendForm(buf, p.Name), '=')
+		buf = appendForm(buf, p.Value)
+	}
+	return string(buf)
+}
+
+func appendForm(buf []byte, s string) []byte {
+	for i := range len(s) {
+		if s[i] == ' ' {
+			buf = append(buf, '+')
+			continue
+		}
+		buf = appendEncoded(buf, s[i], formSet)
+	}
+	return buf
+}
+
+var errAmbiguousURL = errors.New("netx: not an absolute or root-relative URL")
+
+// AppendQuery adds parameters before the fragment of an absolute or
+// root-relative URL and keeps the existing query text as it is. It only builds
+// URLs; validate untrusted input first.
+func AppendQuery(target string, params Query) (string, error) {
+	relative := strings.HasPrefix(target, "/")
+	if strings.HasPrefix(target, "//") || strings.HasPrefix(target, `/\`) {
+		return "", errAmbiguousURL
+	}
+	var u *URL
+	var err error
+	if relative {
+		u, err = ownURL.Resolve(target)
+	} else {
+		u, err = ParseURL(target)
+	}
+	if err != nil {
+		return "", err
+	}
+	if relative && u.Origin() != ownOrigin {
+		return "", errAmbiguousURL
+	}
+	if len(params) == 0 {
+		return target, nil
+	}
+	query := params.String()
+	if u.Query != "" {
+		if strings.HasSuffix(u.Query, "&") {
+			query = u.Query + query
+		} else {
+			query = u.Query + "&" + query
+		}
+	}
+	text := u.WithQuery(query).String()
+	if relative {
+		text = text[len(ownOrigin):]
+	}
+	return text, nil
+}
+
+// IsBrowserFetch reports whether a request comes from fetch in a browser, which
+// cannot follow a redirect to another origin.
+func IsBrowserFetch(h http.Header) bool { return h.Get("Sec-Fetch-Mode") == "cors" }

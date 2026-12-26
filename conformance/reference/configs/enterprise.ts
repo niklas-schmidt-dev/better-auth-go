@@ -1,0 +1,98 @@
+import { cimd } from "@better-auth/cimd";
+import { mcp } from "@better-auth/mcp";
+import { oauthDeviceAuthorization, oauthProvider } from "@better-auth/oauth-provider";
+import { scim } from "@better-auth/scim";
+import { sso } from "@better-auth/sso";
+import { stripe } from "@better-auth/stripe";
+import { jwt, organization } from "better-auth/plugins";
+import Stripe from "stripe";
+import { egressFetch } from "../environment.ts";
+import { type Configure, type Environment, trustedOrigins, withPlugins } from "./base.ts";
+
+const pages = { loginPage: "/login", consentPage: "/consent" };
+const idpOrigins = [...trustedOrigins, "https://idp.example.com", "https://other-idp.example.com", "https://saml.example.com"];
+
+const stripeClient = () => new Stripe("sk_test_key", { httpClient: Stripe.createFetchHttpClient(), maxNetworkRetries: 0, telemetry: false });
+const plans = [
+	{ name: "starter", priceId: "price_starter", annualDiscountPriceId: "price_starter_annual", limits: { projects: 3 } },
+	{ name: "pro", lookupKey: "pro", limits: { projects: 20 }, freeTrial: { days: 14 } },
+];
+const subscriptionHooks = (env: Environment) => ({
+	onSubscriptionComplete: async ({ subscription, plan }: any) => env.send("subscription-complete", { plan: plan.name, status: subscription.status }),
+	onSubscriptionUpdate: async ({ subscription }: any) => env.send("subscription-update", { plan: subscription.plan, status: subscription.status }),
+	onSubscriptionCancel: async ({ subscription }: any) => env.send("subscription-cancel", { plan: subscription.plan }),
+	onSubscriptionDeleted: async ({ subscription }: any) => env.send("subscription-deleted", { plan: subscription.plan }),
+});
+
+export const scimToken = "scim-token-0123456789abcdef0123456789abcdef";
+
+export const enterprise: Record<string, Configure> = {
+	"oauth-provider": withPlugins(() => [
+		jwt(),
+		oauthProvider({
+			...pages,
+			scopes: ["openid", "profile", "email", "offline_access", "items:read", "items:write"],
+			allowDynamicClientRegistration: true,
+			allowUnauthenticatedClientRegistration: true,
+			resources: [{ identifier: "https://api.example.com", name: "API", allowedScopes: ["items:read", "items:write"] }],
+			clientRegistrationDefaultResources: ["https://api.example.com"],
+			customAccessTokenClaims: ({ user }: any) => ({ "https://example.com/tier": user ? "user" : "machine" }),
+			customUserInfoClaims: ({ user }: any) => ({ nickname: user.name }),
+			customIdTokenClaims: () => ({ locale: "en" }),
+			signup: { page: "/register" },
+			allowPublicClientPrelogin: true,
+			allowClientKeyRotation: true,
+			clientPrivileges: async ({ user }: any) => user?.email !== "eve@example.com",
+			rateLimit: {},
+		} as any),
+	]),
+	"oauth-provider-strict": withPlugins(() => [
+		jwt({ disableSettingJwtHeader: true }),
+		oauthProvider({ ...pages, accessTokenExpiresIn: 60, codeExpiresIn: 30, idTokenExpiresIn: 120, refreshTokenExpiresIn: 600, refreshTokenReuseInterval: 20, storeTokens: "hashed", prefix: { opaqueAccessToken: "at_", refreshToken: "rt_", clientSecret: "cs_" }, pairwiseSecret: "pairwise-secret-0123456789-0123456789" } as any),
+	]),
+	"oauth-device": withPlugins((env) => [
+		jwt(),
+		oauthProvider({ ...pages, scopes: ["openid", "profile", "email", "offline_access"], allowDynamicClientRegistration: true, allowUnauthenticatedClientRegistration: true } as any),
+		oauthDeviceAuthorization({ verificationUri: "/activate", interval: "2s", onDeviceAuthRequest: async (clientId: string, scope: string) => env.send("device-request", { clientId, scope }) } as any),
+	]),
+	mcp: withPlugins(() => [
+		jwt(),
+		mcp({ ...pages, resource: "https://api.example.com/mcp", scopes: ["openid", "profile", "email", "offline_access", "tools:call"], allowDynamicClientRegistration: true, allowUnauthenticatedClientRegistration: true } as any),
+		cimd({ fetchClientMetadataResource: egressFetch as any, metadataProfile: "mcp-2026-07-28" } as any),
+	]),
+
+	sso: withPlugins(
+		(env) => [
+			organization(),
+			sso({ provisionUser: async ({ user, provider }: any) => env.send("sso-provision", { email: user.email, provider: provider.providerId }), organizationProvisioning: { defaultRole: "member" }, providersLimit: 3 } as any),
+		],
+		() => ({ trustedOrigins: idpOrigins }),
+	),
+	"sso-domain": withPlugins(() => [sso({ domainVerification: { enabled: true, tokenPrefix: "conformance" }, redirectURI: "/sso/callback", disableImplicitSignUp: true } as any)], () => ({ trustedOrigins: idpOrigins })),
+	"sso-saml": withPlugins((env) => [sso({ saml: { enableSingleLogout: true, allowIdpInitiated: true, idpInitiatedCallbackUrl: "/from-idp" }, provisionUser: async ({ user }: any) => env.send("sso-provision", { email: user.email }) } as any)], () => ({ trustedOrigins: idpOrigins })),
+	"sso-saml-strict": withPlugins(() => [sso({ saml: { requireTimestamps: true, clockSkew: 1000 } } as any)], () => ({ trustedOrigins: idpOrigins })),
+
+	scim: withPlugins((env) => [
+		scim({
+			projection: { reconcileUser: async (state: any) => env.send("scim-projection", { user: state.userId, active: state.active, sources: state.sources.length, grants: state.grants.length }) },
+			connections: [
+				{ id: "directory", credentials: [{ type: "bearer", id: "primary", token: scimToken }, { type: "bearer", id: "reader", token: `reader-${scimToken}`, scopes: ["scim.users.read", "scim.groups.read"] }] },
+				{ id: "other", credentials: [{ type: "bearer", id: "primary", token: `other-${scimToken}` }] },
+			],
+		} as any),
+	]),
+	"scim-managed": withPlugins(() => [scim({ connections: [], managedConnections: { credentialHashSecret: "managed-secret-0123456789-0123456789", maxActiveCredentials: 2 } } as any)]),
+
+	stripe: withPlugins((env) => [
+		stripe({ stripeClient: stripeClient(), stripeWebhookSecret: "whsec_test", createCustomerOnSignUp: true, onCustomerCreate: async ({ user, stripeCustomer }: any) => env.send("stripe-customer", { email: user.email, customer: stripeCustomer.id }), onEvent: async (event: any) => env.send("stripe-event", { event: event.type }), subscription: { enabled: true, plans, ...subscriptionHooks(env) } } as any),
+	]),
+	"stripe-organization": withPlugins((env) => [
+		organization(),
+		stripe({
+			stripeClient: stripeClient(),
+			stripeWebhookSecret: "whsec_test",
+			organization: { enabled: true },
+			subscription: { enabled: true, plans: [...plans, { name: "team", priceId: "price_team", seatPriceId: "price_seat" }], authorizeReference: async ({ user, action }: any) => user.email !== "eve@example.com" || action === "list-subscription", ...subscriptionHooks(env) },
+		} as any),
+	]),
+};

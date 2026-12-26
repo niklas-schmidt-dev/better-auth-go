@@ -62,6 +62,24 @@ func (o Value[T]) Present() bool { return o.state != absent }
 // IsNull reports whether the key was given as null.
 func (o Value[T]) IsNull() bool { return o.state == null }
 
+// Any returns the value, or nil when it is absent or null.
+func (o Value[T]) Any() any {
+	if o.state != set {
+		return nil
+	}
+	return o.value
+}
+
+// Alloc marks the value as set and returns a pointer to it, a *T, for a decoder
+// that works by reflection.
+func (o *Value[T]) Alloc() any {
+	o.state = set
+	return &o.value
+}
+
+// SetNull makes the value null.
+func (o *Value[T]) SetNull() { *o = Null[T]() }
+
 // IsZero reports whether the value is absent. It makes `omitzero` work.
 func (o Value[T]) IsZero() bool { return o.state == absent }
 

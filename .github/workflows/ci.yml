@@ -1,0 +1,194 @@
+name: CI
+
+# main follows stable Better Auth releases, beta the prereleases. The version
+# comes from upstream/versions.json of the branch, so both run the same jobs.
+on:
+  push:
+    branches: [main, beta]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start databases
+        run: docker compose up --detach --quiet-pull postgres mysql mongodb redis
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go build ./...
+      - name: Wait for databases
+        run: |
+          docker compose up --detach --wait postgres mysql mongodb redis
+          # SQL Server has a job of its own.
+          scripts/testdb.sh env | grep -v MSSQL | sed "s/^export //; s/'//g" >> "$GITHUB_ENV"
+      - name: Test
+        run: |
+          status=0
+          go test -race -json ./... > "$RUNNER_TEMP/tests.json" || status=$?
+          # The output of failed tests and packages, then one line per package.
+          jq -rs '
+            (map(select(.Action == "fail") | "\(.Package)/\(.Test // "")") | unique) as $failed
+            | .[] | select(.Action == "output" and ("\(.Package)/\(.Test // "")" | IN($failed[]))) | .Output' "$RUNNER_TEMP/tests.json" | sed '/^$/d'
+          jq -r 'select((.Action == "pass" or .Action == "fail") and .Test == null) | "\(.Action)\t\(.Elapsed)s\t\(.Package)"' "$RUNNER_TEMP/tests.json"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: results-test
+          path: ${{ runner.temp }}/tests.json
+          retention-days: 7
+
+  mssql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start SQL Server
+        run: docker compose up --detach --quiet-pull mssql
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go test -c -race -o /dev/null ./adapters/mssql
+      - name: Test
+        run: |
+          until docker compose logs mssql | grep -q 'SQL Server is now ready for client connections'; do
+            test "$((waited += 1))" -le 120 || { docker compose logs mssql; exit 1; }
+            sleep 1
+          done
+          eval "$(scripts/testdb.sh env | grep MSSQL)"
+          go test -race -json ./adapters/mssql/... > "$RUNNER_TEMP/mssql.json" || { jq -r 'select(.Action == "output") | .Output' "$RUNNER_TEMP/mssql.json" | sed '/^$/d'; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: results-mssql
+          path: ${{ runner.temp }}/mssql.json
+          retention-days: 7
+
+  parity:
+    needs: [test, mssql]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/better-auth-go/upstream
+          key: upstream-${{ hashFiles('upstream/versions.json') }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Every ledger entry names a case that exists and tests that passed
+        run: |
+          go run ./tools/parity -results results/tests.json -results results/mssql.json
+          sed -n '/^| Module/,$p' parity/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The committed report is current
+        run: git diff --exit-code parity/REPORT.md
+
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start databases
+        run: docker compose up --detach --quiet-pull postgres redis
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: conformance/package.json
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: "**/pnpm-lock.yaml"
+      - run: pnpm --dir conformance install --frozen-lockfile
+      - name: Compare with the TypeScript server
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          docker compose up --detach --wait postgres redis
+          eval "$(scripts/testdb.sh env | grep -E 'POSTGRES|REDIS')"
+          candidate=go
+          if ! ls conformance/goserver/*.go > /dev/null 2>&1; then
+            echo "::notice::conformance/goserver does not exist yet, comparing the reference with itself"
+            candidate=reference
+          fi
+          node upstream/with-version.mjs track conformance node src/cli.ts --candidate "$candidate" --shard "$SHARD"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: traces-${{ matrix.shard }}
+          path: conformance/out/*.json
+          retention-days: 7
+
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *pnpm
+      - *node
+      - run: pnpm --dir conformance install --frozen-lockfile
+      - run: pnpm --dir conformance typecheck
+      - run: pnpm --dir conformance test
+      - run: pnpm --dir upstream/extract install --frozen-lockfile
+      - run: pnpm --dir upstream/extract typecheck
+      - name: The manifest is what the published packages say
+        run: |
+          upstream/extract/run.sh track
+          git diff --exit-code upstream

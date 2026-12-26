@@ -1,0 +1,41 @@
+# Databases for the integration tests. Ports are assigned by Docker;
+# scripts/testdb.sh prints the matching environment variables.
+name: better-auth-go-test
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment: { POSTGRES_USER: user, POSTGRES_PASSWORD: password, POSTGRES_DB: better_auth }
+    ports: ["127.0.0.1::5432"]
+    tmpfs: ["/var/lib/postgresql"]
+    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=500"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "user"], interval: 1s, retries: 60 }
+  mysql:
+    image: mysql:8.4
+    environment: { MYSQL_ROOT_PASSWORD: root_password, MYSQL_DATABASE: better_auth }
+    ports: ["127.0.0.1::3306"]
+    tmpfs: ["/var/lib/mysql"]
+    command: ["--max-connections=500", "--innodb-flush-log-at-trx-commit=0"]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-proot_password"], interval: 2s, retries: 60 }
+  mongodb:
+    image: mongo:8
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports: ["127.0.0.1::27017"]
+    tmpfs: ["/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}).ok }"]
+      interval: 2s
+      retries: 60
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment: { ACCEPT_EULA: "Y", MSSQL_SA_PASSWORD: "Password123!" }
+    ports: ["127.0.0.1::1433"]
+    # Creating databases on disk takes seconds each.
+    tmpfs: ["/var/opt/mssql/data:uid=10001,gid=0,size=4g"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1'"]
+      interval: 2s
+      retries: 60
+  redis:
+    image: redis:8-alpine
+    ports: ["127.0.0.1::6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 1s, retries: 60 }

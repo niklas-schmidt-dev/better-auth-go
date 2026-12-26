@@ -1,0 +1,62 @@
+package social
+
+import (
+	"cmp"
+	"context"
+	"net/url"
+	"strings"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+)
+
+// TikTokConfig configures [TikTok].
+type TikTokConfig struct {
+	Config
+	// ClientKey is TikTok's name for the client id. It takes precedence over
+	// ClientID.
+	ClientKey string
+}
+
+// TikTok returns the TikTok provider. TikTok does not reveal email addresses, so
+// users get a placeholder unless MapProfile sets one.
+func TikTok(c TikTokConfig) oauth.Provider {
+	c.ClientID = cmp.Or(c.ClientKey, c.ClientID)
+	return build(c.Config, spec{
+		id:   "tiktok",
+		name: "TikTok",
+		endpoints: Endpoints{
+			Authorization: "https://www.tiktok.com/v2/auth/authorize",
+			Token:         "https://open.tiktokapis.com/v2/oauth/token/",
+			UserInfo:      "https://open.tiktokapis.com/v2/user/info/?fields=open_id%2Cavatar_large_url%2Cdisplay_name%2Cusername",
+		},
+		scopes:   []string{"user.info.profile"},
+		features: pkce,
+		buildURL: tiktokURL,
+		auth: oauth.ClientAuthFunc(func(_ context.Context, r *oauth.TokenRequest) error {
+			r.Body.Set("client_key", r.ClientID)
+			r.Body.Set("client_secret", r.ClientSecret)
+			return nil
+		}),
+		subject: id("data", "user", "open_id"),
+		profile: fromUserInfo(nil, func(raw claims) *oauth.Profile {
+			user := raw.object("data").object("user")
+			return &oauth.Profile{
+				Name:  user.first("display_name", "username"),
+				Email: placeholderEmail(user.str("email"), user.str("open_id"), "tiktok"),
+				Image: user.str("avatar_large_url"),
+			}
+		}),
+	})
+}
+
+// tiktokURL builds the authorization URL by hand: the client id is called
+// client_key and the scopes are separated by commas.
+func tiktokURL(p *provider, req oauth.AuthorizationRequest, _ *oauth.AuthorizationOptions) (*url.URL, error) {
+	return p.manualURL(oauth.NewParams(
+		"scope", strings.Join(req.Scopes, ","),
+		"response_type", "code",
+		"client_key", p.cfg.ClientID,
+		"redirect_uri", cmp.Or(p.cfg.RedirectURI, req.RedirectURI),
+		"state", req.State,
+	), req.Extra, "client_key")
+}

@@ -1,0 +1,42 @@
+{
+  "name": "better-auth-go-conformance",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "scripts": {
+    "conformance": "node src/cli.ts",
+    "self": "node src/cli.ts --candidate reference",
+    "test": "node --test 'src/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@better-auth/api-key": "catalog:better-auth",
+    "@better-auth/cimd": "catalog:better-auth",
+    "@better-auth/core": "catalog:better-auth",
+    "@better-auth/electron": "catalog:better-auth",
+    "@better-auth/expo": "catalog:better-auth",
+    "@better-auth/i18n": "catalog:better-auth",
+    "@better-auth/mcp": "catalog:better-auth",
+    "@better-auth/oauth-provider": "catalog:better-auth",
+    "@better-auth/passkey": "catalog:better-auth",
+    "@better-auth/redis-storage": "catalog:better-auth",
+    "@better-auth/scim": "catalog:better-auth",
+    "@better-auth/sso": "catalog:better-auth",
+    "@better-auth/stripe": "catalog:better-auth",
+    "@better-auth/utils": "0.5.3",
+    "@better-fetch/fetch": "1.3.3",
+    "better-auth": "catalog:better-auth",
+    "better-call": "1.4.6",
+    "ioredis": "6.2.0",
+    "jose": "6.3.1",
+    "pg": "8.23.1",
+    "stripe": "23.4.0",
+    "xml-crypto": "6.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "typescript": "7.1.2"
+  }
+}

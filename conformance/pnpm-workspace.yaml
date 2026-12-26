@@ -1,0 +1,32 @@
+packages: ["."]
+autoInstallPeers: false
+strictPeerDependencies: false
+
+# The version is written once, here. upstream/with-version.mjs replaces it to
+# run the project against another release.
+catalogs:
+  better-auth:
+    "better-auth": &version 1.7.32
+    "@better-auth/api-key": *version
+    "@better-auth/cimd": *version
+    "@better-auth/core": *version
+    "@better-auth/electron": *version
+    "@better-auth/expo": *version
+    "@better-auth/i18n": *version
+    "@better-auth/mcp": *version
+    "@better-auth/oauth-provider": *version
+    "@better-auth/passkey": *version
+    "@better-auth/redis-storage": *version
+    "@better-auth/scim": *version
+    "@better-auth/sso": *version
+    "@better-auth/stripe": *version
+
+overrides:
+  "@better-auth/core": *version
+  "@better-auth/drizzle-adapter": *version
+  "@better-auth/kysely-adapter": *version
+  "@better-auth/memory-adapter": *version
+  "@better-auth/mongo-adapter": *version
+  "@better-auth/oauth-provider": *version
+  "@better-auth/prisma-adapter": *version
+  "@better-auth/telemetry": *version

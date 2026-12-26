@@ -1,0 +1,12 @@
+[
+  {"files": "docs/**", "skip": "runtime-specific: upstream's documentation site"},
+  {"files": "demo/**", "skip": "runtime-specific: upstream's demo applications"},
+  {"files": "packages/release-tooling/**", "skip": "runtime-specific: upstream's release scripts"},
+  {"files": "e2e/smoke/**", "skip": "runtime-specific: bundles for Node, Bun, Deno, Vite and Cloudflare"},
+  {"files": "e2e/integration/**", "skip": "client-only: browser tests of the framework clients"},
+  {"files": "packages/better-auth/src/client/**", "skip": "client-only: the JavaScript client"},
+  {"files": "packages/better-auth/src/integrations/**", "skip": "runtime-specific: JavaScript framework integrations"},
+  {"files": "packages/better-auth/src/types/**", "skip": "type-level: TypeScript inference"},
+  {"files": "test/unit/types/**", "skip": "type-level: TypeScript inference"},
+  {"files": "packages/cli/src/commands/init/**", "skip": "runtime-specific: scaffolds JavaScript projects"}
+]

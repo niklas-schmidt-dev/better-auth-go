@@ -1,0 +1,95 @@
+name: Upstream watch
+
+# Looks for new Better Auth releases once a day and keeps one issue per
+# version. main is compared with the npm tag latest, beta with the tag beta.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-watch
+
+jobs:
+  # Runs code from npm, so it gets no permission to write.
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, beta]
+    steps:
+      - name: Find the branch of the channel
+        id: branch
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref=$DEFAULT
+          if [ "$CHANNEL" = beta ] && gh api --silent "repos/$GITHUB_REPOSITORY/branches/beta" 2> /dev/null; then ref=beta; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.branch.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: upstream/extract/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Compare with npm
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          go run ./tools/upstreamwatch -channel "$CHANNEL" -out "$RUNNER_TEMP/report"
+          cat "$RUNNER_TEMP"/report/*.md >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || echo "$CHANNEL is current" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.channel }}
+          path: ${{ runner.temp }}/report
+          retention-days: 7
+
+  issues:
+    needs: inspect
+    # One channel can fail without hiding the other.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-*
+          path: reports
+      - name: Open or update one issue per version
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          for index in reports/*/index.json; do
+            jq --compact-output '.[]' "$index" | while read -r entry; do
+              title=$(jq --raw-output .title <<< "$entry")
+              body=$(dirname "$index")/$(jq --raw-output .file <<< "$entry")
+              issue=$(gh issue list --label upstream --state all --limit 500 --json number,title,state |
+                jq --raw-output --arg title "$title" 'map(select(.title == $title)) | first // empty | "\(.number) \(.state)"')
+              case $issue in
+                "")
+                  gh label create upstream --description "A new Better Auth release" --color 0e8a16 --force
+                  gh issue create --title "$title" --label upstream --body-file "$body" ;;
+                *" OPEN") gh issue edit "${issue% *}" --body-file "$body" ;;
+                *) echo "$title: issue ${issue% *} is closed" ;;
+              esac
+            done
+          done

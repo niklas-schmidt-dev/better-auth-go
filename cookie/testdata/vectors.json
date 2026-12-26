@@ -1,0 +1,3548 @@
+{
+	"secret": "secret-a-at-least-32-chars-long!!",
+	"serialize": [
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {},
+			"header": "better-auth.session_token=v%201"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"httpOnly": true,
+				"secure": true,
+				"sameSite": "lax",
+				"path": "/",
+				"maxAge": 604800
+			},
+			"header": "better-auth.session_token=v%201; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"maxAge": 0,
+				"path": "/"
+			},
+			"header": "better-auth.session_token=v%201; Max-Age=0; Path=/"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560000,
+				"domain": "example.com",
+				"path": "/a b"
+			},
+			"header": "better-auth.session_token=v%201; Max-Age=34560000; Domain=example.com; Path=/a b"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560001
+			},
+			"error": true
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"expires": "1970-01-01T00:00:00.000Z",
+				"sameSite": "strict"
+			},
+			"header": "better-auth.session_token=v%201; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Strict"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"expires": "2024-02-29T23:59:59.999Z",
+				"domain": "example.com"
+			},
+			"header": "better-auth.session_token=v%201; Domain=example.com; Expires=Thu, 29 Feb 2024 23:59:59 GMT"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"expires": "2999-01-01T00:00:00.000Z"
+			},
+			"error": true
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none"
+			},
+			"header": "better-auth.session_token=v%201; Secure; SameSite=None"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none",
+				"partitioned": true,
+				"httpOnly": true,
+				"path": "/"
+			},
+			"header": "better-auth.session_token=v%201; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"partitioned": true
+			},
+			"header": "better-auth.session_token=v%201; Secure; Partitioned"
+		},
+		{
+			"name": "better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"domain": "example.com",
+				"path": "/x",
+				"secure": false
+			},
+			"header": "better-auth.session_token=v%201; Domain=example.com; Path=/x"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {},
+			"header": "__Secure-better-auth.session_token=v%201; Secure"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"httpOnly": true,
+				"secure": true,
+				"sameSite": "lax",
+				"path": "/",
+				"maxAge": 604800
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"maxAge": 0,
+				"path": "/"
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Max-Age=0; Path=/; Secure"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560000,
+				"domain": "example.com",
+				"path": "/a b"
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Max-Age=34560000; Domain=example.com; Path=/a b; Secure"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560001
+			},
+			"error": true
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"expires": "1970-01-01T00:00:00.000Z",
+				"sameSite": "strict"
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Strict"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"expires": "2024-02-29T23:59:59.999Z",
+				"domain": "example.com"
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Domain=example.com; Expires=Thu, 29 Feb 2024 23:59:59 GMT; Secure"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"expires": "2999-01-01T00:00:00.000Z"
+			},
+			"error": true
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none"
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Secure; SameSite=None"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none",
+				"partitioned": true,
+				"httpOnly": true,
+				"path": "/"
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"partitioned": true
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Secure; Partitioned"
+		},
+		{
+			"name": "__Secure-better-auth.session_token",
+			"value": "v 1",
+			"options": {
+				"domain": "example.com",
+				"path": "/x",
+				"secure": false
+			},
+			"header": "__Secure-better-auth.session_token=v%201; Domain=example.com; Path=/x; Secure"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {},
+			"header": "__Host-session=v%201; Path=/; Secure"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"httpOnly": true,
+				"secure": true,
+				"sameSite": "lax",
+				"path": "/",
+				"maxAge": 604800
+			},
+			"header": "__Host-session=v%201; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"maxAge": 0,
+				"path": "/"
+			},
+			"header": "__Host-session=v%201; Max-Age=0; Path=/; Secure"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560000,
+				"domain": "example.com",
+				"path": "/a b"
+			},
+			"header": "__Host-session=v%201; Max-Age=34560000; Path=/; Secure"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560001
+			},
+			"error": true
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"expires": "1970-01-01T00:00:00.000Z",
+				"sameSite": "strict"
+			},
+			"header": "__Host-session=v%201; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Strict"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"expires": "2024-02-29T23:59:59.999Z",
+				"domain": "example.com"
+			},
+			"header": "__Host-session=v%201; Path=/; Expires=Thu, 29 Feb 2024 23:59:59 GMT; Secure"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"expires": "2999-01-01T00:00:00.000Z"
+			},
+			"error": true
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none"
+			},
+			"header": "__Host-session=v%201; Path=/; Secure; SameSite=None"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none",
+				"partitioned": true,
+				"httpOnly": true,
+				"path": "/"
+			},
+			"header": "__Host-session=v%201; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"partitioned": true
+			},
+			"header": "__Host-session=v%201; Path=/; Secure; Partitioned"
+		},
+		{
+			"name": "__Host-session",
+			"value": "v 1",
+			"options": {
+				"domain": "example.com",
+				"path": "/x",
+				"secure": false
+			},
+			"header": "__Host-session=v%201; Path=/; Secure"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {},
+			"header": "__host-session=v%201; Path=/; Secure"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"httpOnly": true,
+				"secure": true,
+				"sameSite": "lax",
+				"path": "/",
+				"maxAge": 604800
+			},
+			"header": "__host-session=v%201; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"maxAge": 0,
+				"path": "/"
+			},
+			"header": "__host-session=v%201; Max-Age=0; Path=/; Secure"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560000,
+				"domain": "example.com",
+				"path": "/a b"
+			},
+			"header": "__host-session=v%201; Max-Age=34560000; Path=/; Secure"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560001
+			},
+			"error": true
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"expires": "1970-01-01T00:00:00.000Z",
+				"sameSite": "strict"
+			},
+			"header": "__host-session=v%201; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Strict"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"expires": "2024-02-29T23:59:59.999Z",
+				"domain": "example.com"
+			},
+			"header": "__host-session=v%201; Path=/; Expires=Thu, 29 Feb 2024 23:59:59 GMT; Secure"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"expires": "2999-01-01T00:00:00.000Z"
+			},
+			"error": true
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none"
+			},
+			"header": "__host-session=v%201; Path=/; Secure; SameSite=None"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none",
+				"partitioned": true,
+				"httpOnly": true,
+				"path": "/"
+			},
+			"header": "__host-session=v%201; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"partitioned": true
+			},
+			"header": "__host-session=v%201; Path=/; Secure; Partitioned"
+		},
+		{
+			"name": "__host-session",
+			"value": "v 1",
+			"options": {
+				"domain": "example.com",
+				"path": "/x",
+				"secure": false
+			},
+			"header": "__host-session=v%201; Path=/; Secure"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {},
+			"header": "__SECURE-x=v%201; Secure"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"httpOnly": true,
+				"secure": true,
+				"sameSite": "lax",
+				"path": "/",
+				"maxAge": 604800
+			},
+			"header": "__SECURE-x=v%201; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"maxAge": 0,
+				"path": "/"
+			},
+			"header": "__SECURE-x=v%201; Max-Age=0; Path=/; Secure"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560000,
+				"domain": "example.com",
+				"path": "/a b"
+			},
+			"header": "__SECURE-x=v%201; Max-Age=34560000; Domain=example.com; Path=/a b; Secure"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"maxAge": 34560001
+			},
+			"error": true
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"expires": "1970-01-01T00:00:00.000Z",
+				"sameSite": "strict"
+			},
+			"header": "__SECURE-x=v%201; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Strict"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"expires": "2024-02-29T23:59:59.999Z",
+				"domain": "example.com"
+			},
+			"header": "__SECURE-x=v%201; Domain=example.com; Expires=Thu, 29 Feb 2024 23:59:59 GMT; Secure"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"expires": "2999-01-01T00:00:00.000Z"
+			},
+			"error": true
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none"
+			},
+			"header": "__SECURE-x=v%201; Secure; SameSite=None"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"sameSite": "none",
+				"partitioned": true,
+				"httpOnly": true,
+				"path": "/"
+			},
+			"header": "__SECURE-x=v%201; Path=/; HttpOnly; Secure; SameSite=None; Partitioned"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"partitioned": true
+			},
+			"header": "__SECURE-x=v%201; Secure; Partitioned"
+		},
+		{
+			"name": "__SECURE-x",
+			"value": "v 1",
+			"options": {
+				"domain": "example.com",
+				"path": "/x",
+				"secure": false
+			},
+			"header": "__SECURE-x=v%201; Domain=example.com; Path=/x; Secure"
+		},
+		{
+			"name": "x",
+			"value": "",
+			"options": {},
+			"header": "x="
+		},
+		{
+			"name": "x",
+			"value": "abc",
+			"options": {},
+			"header": "x=abc"
+		},
+		{
+			"name": "x",
+			"value": "a b;c,d=e\"f\\g",
+			"options": {},
+			"header": "x=a%20b%3Bc%2Cd%3De%22f%5Cg"
+		},
+		{
+			"name": "x",
+			"value": "-_.!~*'()",
+			"options": {},
+			"header": "x=-_.!~*'()"
+		},
+		{
+			"name": "x",
+			"value": "é漢字🍪",
+			"options": {},
+			"header": "x=%C3%A9%E6%BC%A2%E5%AD%97%F0%9F%8D%AA"
+		},
+		{
+			"name": "x",
+			"value": "\u0000\n%41",
+			"options": {},
+			"header": "x=%00%0A%2541"
+		},
+		{
+			"name": "x",
+			"value": "abc.def+/=",
+			"options": {},
+			"header": "x=abc.def%2B%2F%3D"
+		}
+	],
+	"signed": [
+		{
+			"value": "",
+			"header": "x=.hjkMP2TJnMyOlzeZfBAoGAzz0Q1A9k%2BeoJm%2FHHxWQFM%3D; Path=/"
+		},
+		{
+			"value": "abc",
+			"header": "x=abc.FPAiA1FOaoU%2Fujqaoi5IP9fDdQSAOgPBn3rI2MEQLb0%3D; Path=/"
+		},
+		{
+			"value": "a b;c,d=e\"f\\g",
+			"header": "x=a%20b%3Bc%2Cd%3De%22f%5Cg.sC%2BRqjLui%2FphqGlvLM%2BU8e97hHXDG31FtNBI7MHHttM%3D; Path=/"
+		},
+		{
+			"value": "-_.!~*'()",
+			"header": "x=-_.!~*'().z2EHG1yJIruxI%2Fsqto8T67rzprR9ALl6l0sCgSf98i0%3D; Path=/"
+		},
+		{
+			"value": "é漢字🍪",
+			"header": "x=%C3%A9%E6%BC%A2%E5%AD%97%F0%9F%8D%AA.MCv8sw2ThNLq8Wbkz4iae6AseDpmLP%2By6DkrhufDdwE%3D; Path=/"
+		},
+		{
+			"value": "\u0000\n%41",
+			"header": "x=%00%0A%2541.k5wNnkzSmDapQTYdvZSCsKUA9Xa6eAQHmIOdmokhq3U%3D; Path=/"
+		},
+		{
+			"value": "abc.def+/=",
+			"header": "x=abc.def%2B%2F%3D.YrVvq%2Bpi%2BoUxj1R3UDGpYkKKp%2Bdl57oa5wXZJUL0MUk%3D; Path=/"
+		}
+	],
+	"request": [
+		{
+			"header": "",
+			"lenient": [],
+			"strict": []
+		},
+		{
+			"header": ";",
+			"lenient": [],
+			"strict": []
+		},
+		{
+			"header": "=",
+			"lenient": [
+				[
+					"",
+					""
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a",
+			"lenient": [],
+			"strict": []
+		},
+		{
+			"header": "a=",
+			"lenient": [
+				[
+					"a",
+					""
+				]
+			],
+			"strict": [
+				[
+					"a",
+					""
+				]
+			]
+		},
+		{
+			"header": "=a",
+			"lenient": [
+				[
+					"",
+					"a"
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a=1",
+			"lenient": [
+				[
+					"a",
+					"1"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				]
+			]
+		},
+		{
+			"header": "a=1; b=2",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				]
+			]
+		},
+		{
+			"header": "a=1;b=2;\tc=3",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				],
+				[
+					"c",
+					"3"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				],
+				[
+					"c",
+					"3"
+				]
+			]
+		},
+		{
+			"header": " a = 1 ; b = 2 ",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				]
+			]
+		},
+		{
+			"header": "a=1; a=2; b=3; a=4",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"3"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"4"
+				],
+				[
+					"b",
+					"3"
+				]
+			]
+		},
+		{
+			"header": "a=b=c=d",
+			"lenient": [
+				[
+					"a",
+					"b=c=d"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"b=c=d"
+				]
+			]
+		},
+		{
+			"header": "a; b=1",
+			"lenient": [
+				[
+					"b",
+					"1"
+				]
+			],
+			"strict": [
+				[
+					"b",
+					"1"
+				]
+			]
+		},
+		{
+			"header": "a;b;c=1",
+			"lenient": [
+				[
+					"c",
+					"1"
+				]
+			],
+			"strict": [
+				[
+					"c",
+					"1"
+				]
+			]
+		},
+		{
+			"header": "a=1;;b=2",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				]
+			]
+		},
+		{
+			"header": "a=1; =2; b=3",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"",
+					"2"
+				],
+				[
+					"b",
+					"3"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"3"
+				]
+			]
+		},
+		{
+			"header": "valid=1; ; =orphan; locale=en",
+			"lenient": [
+				[
+					"valid",
+					"1"
+				],
+				[
+					"",
+					"orphan"
+				],
+				[
+					"locale",
+					"en"
+				]
+			],
+			"strict": [
+				[
+					"valid",
+					"1"
+				],
+				[
+					"locale",
+					"en"
+				]
+			]
+		},
+		{
+			"header": "a=\"quoted\"",
+			"lenient": [
+				[
+					"a",
+					"quoted"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"quoted"
+				]
+			]
+		},
+		{
+			"header": "a=\"",
+			"lenient": [
+				[
+					"a",
+					""
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a=\"\"",
+			"lenient": [
+				[
+					"a",
+					""
+				]
+			],
+			"strict": [
+				[
+					"a",
+					""
+				]
+			]
+		},
+		{
+			"header": "a=\"x",
+			"lenient": [
+				[
+					"a",
+					""
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a=x\"",
+			"lenient": [
+				[
+					"a",
+					"x\""
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a=\"with space\"; b=2",
+			"lenient": [
+				[
+					"a",
+					"with space"
+				],
+				[
+					"b",
+					"2"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"with space"
+				],
+				[
+					"b",
+					"2"
+				]
+			]
+		},
+		{
+			"header": "a=\"1;2\"",
+			"lenient": [
+				[
+					"a",
+					""
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a=%41%20b",
+			"lenient": [
+				[
+					"a",
+					"A b"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"A b"
+				]
+			]
+		},
+		{
+			"header": "a=%",
+			"lenient": [
+				[
+					"a",
+					"%"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%"
+				]
+			]
+		},
+		{
+			"header": "a=%4",
+			"lenient": [
+				[
+					"a",
+					"%4"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%4"
+				]
+			]
+		},
+		{
+			"header": "a=%zz",
+			"lenient": [
+				[
+					"a",
+					"%zz"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%zz"
+				]
+			]
+		},
+		{
+			"header": "a=%C3%A9",
+			"lenient": [
+				[
+					"a",
+					"é"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"é"
+				]
+			]
+		},
+		{
+			"header": "a=%C3",
+			"lenient": [
+				[
+					"a",
+					"%C3"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%C3"
+				]
+			]
+		},
+		{
+			"header": "a=%C3%28",
+			"lenient": [
+				[
+					"a",
+					"%C3%28"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%C3%28"
+				]
+			]
+		},
+		{
+			"header": "a=%ED%A0%80",
+			"lenient": [
+				[
+					"a",
+					"%ED%A0%80"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%ED%A0%80"
+				]
+			]
+		},
+		{
+			"header": "a=%F0%9F%8D%AA",
+			"lenient": [
+				[
+					"a",
+					"🍪"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"🍪"
+				]
+			]
+		},
+		{
+			"header": "a=%C0%80",
+			"lenient": [
+				[
+					"a",
+					"%C0%80"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%C0%80"
+				]
+			]
+		},
+		{
+			"header": "a=%C3x%A9",
+			"lenient": [
+				[
+					"a",
+					"%C3x%A9"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"%C3x%A9"
+				]
+			]
+		},
+		{
+			"header": "a=100%25",
+			"lenient": [
+				[
+					"a",
+					"100%"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"100%"
+				]
+			]
+		},
+		{
+			"header": "a=%E6%BC%A2x%E5%AD%97",
+			"lenient": [
+				[
+					"a",
+					"漢x字"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"漢x字"
+				]
+			]
+		},
+		{
+			"header": "bad name=v1; ok=v2; bad,name=v3; bad:name=v4",
+			"lenient": [
+				[
+					"bad name",
+					"v1"
+				],
+				[
+					"ok",
+					"v2"
+				],
+				[
+					"bad,name",
+					"v3"
+				],
+				[
+					"bad:name",
+					"v4"
+				]
+			],
+			"strict": [
+				[
+					"ok",
+					"v2"
+				]
+			]
+		},
+		{
+			"header": "a=ok; b=has\rcr; c=has\"quote; d=has\\slash",
+			"lenient": [
+				[
+					"a",
+					"ok"
+				],
+				[
+					"b",
+					"has\rcr"
+				],
+				[
+					"c",
+					"has\"quote"
+				],
+				[
+					"d",
+					"has\\slash"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"ok"
+				]
+			]
+		},
+		{
+			"header": "a=hello world; b=v1,v2",
+			"lenient": [
+				[
+					"a",
+					"hello world"
+				],
+				[
+					"b",
+					"v1,v2"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"hello world"
+				],
+				[
+					"b",
+					"v1,v2"
+				]
+			]
+		},
+		{
+			"header": "a=ok\r; b\r=1; c=v\nv; d=ok",
+			"lenient": [
+				[
+					"a",
+					"ok"
+				],
+				[
+					"b",
+					"1"
+				],
+				[
+					"c",
+					"v\nv"
+				],
+				[
+					"d",
+					"ok"
+				]
+			],
+			"strict": [
+				[
+					"d",
+					"ok"
+				]
+			]
+		},
+		{
+			"header": "a=\u00011",
+			"lenient": [
+				[
+					"a",
+					"\u00011"
+				]
+			],
+			"strict": []
+		},
+		{
+			"header": "a.0=x; a.1=y",
+			"lenient": [
+				[
+					"a.0",
+					"x"
+				],
+				[
+					"a.1",
+					"y"
+				]
+			],
+			"strict": [
+				[
+					"a.0",
+					"x"
+				],
+				[
+					"a.1",
+					"y"
+				]
+			]
+		},
+		{
+			"header": "__Secure-a=1; a=2",
+			"lenient": [
+				[
+					"__Secure-a",
+					"1"
+				],
+				[
+					"a",
+					"2"
+				]
+			],
+			"strict": [
+				[
+					"__Secure-a",
+					"1"
+				],
+				[
+					"a",
+					"2"
+				]
+			]
+		},
+		{
+			"header": "$Version=1; a=2",
+			"lenient": [
+				[
+					"$Version",
+					"1"
+				],
+				[
+					"a",
+					"2"
+				]
+			],
+			"strict": [
+				[
+					"$Version",
+					"1"
+				],
+				[
+					"a",
+					"2"
+				]
+			]
+		},
+		{
+			"header": "a=1, b=2",
+			"lenient": [
+				[
+					"a",
+					"1, b=2"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1, b=2"
+				]
+			]
+		},
+		{
+			"header": "better-auth.session_token=session-token.signature; better-auth.session_data=session-data.signature",
+			"lenient": [
+				[
+					"better-auth.session_token",
+					"session-token.signature"
+				],
+				[
+					"better-auth.session_data",
+					"session-data.signature"
+				]
+			],
+			"strict": [
+				[
+					"better-auth.session_token",
+					"session-token.signature"
+				],
+				[
+					"better-auth.session_data",
+					"session-data.signature"
+				]
+			]
+		},
+		{
+			"header": "better-auth.session_token=session-token.signature=;better-auth.session_data=session-data.signature=",
+			"lenient": [
+				[
+					"better-auth.session_token",
+					"session-token.signature="
+				],
+				[
+					"better-auth.session_data",
+					"session-data.signature="
+				]
+			],
+			"strict": [
+				[
+					"better-auth.session_token",
+					"session-token.signature="
+				],
+				[
+					"better-auth.session_data",
+					"session-data.signature="
+				]
+			]
+		},
+		{
+			"header": "a=1; b=2;c=3;\td=4",
+			"lenient": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				],
+				[
+					"c",
+					"3"
+				],
+				[
+					"d",
+					"4"
+				]
+			],
+			"strict": [
+				[
+					"a",
+					"1"
+				],
+				[
+					"b",
+					"2"
+				],
+				[
+					"c",
+					"3"
+				],
+				[
+					"d",
+					"4"
+				]
+			]
+		}
+	],
+	"setCookie": [
+		{
+			"header": "",
+			"split": [],
+			"parsed": []
+		},
+		{
+			"header": ",",
+			"split": [
+				","
+			],
+			"parsed": [
+				{
+					"name": ",",
+					"value": ""
+				}
+			]
+		},
+		{
+			"header": "a=1",
+			"split": [
+				"a=1"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				}
+			]
+		},
+		{
+			"header": "a=1; Path=/, b=2; Path=/",
+			"split": [
+				"a=1; Path=/",
+				"b=2; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"path": "/"
+				},
+				{
+					"name": "b",
+					"value": "2",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "a=1, b=2",
+			"split": [
+				"a=1",
+				"b=2"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				},
+				{
+					"name": "b",
+					"value": "2"
+				}
+			]
+		},
+		{
+			"header": "a=1,b=2",
+			"split": [
+				"a=1",
+				"b=2"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				},
+				{
+					"name": "b",
+					"value": "2"
+				}
+			]
+		},
+		{
+			"header": "a=1,  b=2",
+			"split": [
+				"a=1",
+				"b=2"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				},
+				{
+					"name": "b",
+					"value": "2"
+				}
+			]
+		},
+		{
+			"header": "a=1, b",
+			"split": [
+				"a=1, b"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1, b"
+				}
+			]
+		},
+		{
+			"header": "a=x,y; Path=/",
+			"split": [
+				"a=x,y; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "x,y",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "a=x,y=z",
+			"split": [
+				"a=x",
+				"y=z"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "x"
+				},
+				{
+					"name": "y",
+					"value": "z"
+				}
+			]
+		},
+		{
+			"header": "a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/, b=2; Expires=Thu, 22 Oct 2015 07:28:00 GMT; Path=/",
+			"split": [
+				"a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/",
+				"b=2; Expires=Thu, 22 Oct 2015 07:28:00 GMT; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"expires": "2015-10-21T07:28:00.000Z",
+					"path": "/"
+				},
+				{
+					"name": "b",
+					"value": "2",
+					"expires": "2015-10-22T07:28:00.000Z",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "session=xyz; Expires=Mon, 01 Jan 2026 00:00:00 GMT, token=abc",
+			"split": [
+				"session=xyz; Expires=Mon, 01 Jan 2026 00:00:00 GMT",
+				"token=abc"
+			],
+			"parsed": [
+				{
+					"name": "session",
+					"value": "xyz",
+					"expires": "2026-01-01T00:00:00.000Z"
+				},
+				{
+					"name": "token",
+					"value": "abc"
+				}
+			]
+		},
+		{
+			"header": "a=1; Expires=Sunday, 06-Nov-94 08:49:37 GMT, b=2",
+			"split": [
+				"a=1; Expires=Sunday, 06-Nov-94 08:49:37 GMT",
+				"b=2"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"expires": "1994-11-06T08:49:37.000Z"
+				},
+				{
+					"name": "b",
+					"value": "2"
+				}
+			]
+		},
+		{
+			"header": "a=1; Path=/; HttpOnly, b=2; Expires=Mon, 01 Jan 2026 00:00:00 GMT; Secure, c=3; SameSite=Lax",
+			"split": [
+				"a=1; Path=/; HttpOnly",
+				"b=2; Expires=Mon, 01 Jan 2026 00:00:00 GMT; Secure",
+				"c=3; SameSite=Lax"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"path": "/",
+					"httpOnly": true
+				},
+				{
+					"name": "b",
+					"value": "2",
+					"expires": "2026-01-01T00:00:00.000Z",
+					"secure": true
+				},
+				{
+					"name": "c",
+					"value": "3",
+					"sameSite": "lax"
+				}
+			]
+		},
+		{
+			"header": "session=xyz; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
+			"split": [
+				"session=xyz; Path=/; Secure; HttpOnly; SameSite=None; Partitioned"
+			],
+			"parsed": [
+				{
+					"name": "session",
+					"value": "xyz",
+					"path": "/",
+					"secure": true,
+					"httpOnly": true,
+					"sameSite": "none",
+					"partitioned": true
+				}
+			]
+		},
+		{
+			"header": "token=hello%20world%3Dfoo; Path=/",
+			"split": [
+				"token=hello%20world%3Dfoo; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "token",
+					"value": "hello world=foo",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "token=\"abc\"; Path=/",
+			"split": [
+				"token=\"abc\"; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "token",
+					"value": "abc",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "a=1; path=/x; PATH=/y; max-age=300; samesite=STRICT; domain=example.com",
+			"split": [
+				"a=1; path=/x; PATH=/y; max-age=300; samesite=STRICT; domain=example.com"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"maxAge": 300,
+					"domain": "example.com",
+					"path": "/y",
+					"sameSite": "strict"
+				}
+			]
+		},
+		{
+			"header": "a=1; Max-Age=; Path=; Domain=; SameSite=",
+			"split": [
+				"a=1; Max-Age=; Path=; Domain=; SameSite="
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				}
+			]
+		},
+		{
+			"header": "a=1; Max-Age=0",
+			"split": [
+				"a=1; Max-Age=0"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"maxAge": 0
+				}
+			]
+		},
+		{
+			"header": "a=1; Max-Age=abc",
+			"split": [
+				"a=1; Max-Age=abc"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				}
+			]
+		},
+		{
+			"header": "a=1; Path = /x ",
+			"split": [
+				"a=1; Path = /x"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"path": "/x"
+				}
+			]
+		},
+		{
+			"header": "=1; Path=/",
+			"split": [
+				"=1; Path=/"
+			],
+			"parsed": []
+		},
+		{
+			"header": "a; Path=/",
+			"split": [
+				"a; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "a=1; x=y; Secure",
+			"split": [
+				"a=1; x=y; Secure"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"secure": true
+				}
+			]
+		},
+		{
+			"header": "session_data=testsessiondata; Path=/; Expires=Mon, 02 Mar 2026 05:42:16 GMT; Max-Age=300; Secure; HttpOnly; SameSite=lax",
+			"split": [
+				"session_data=testsessiondata; Path=/; Expires=Mon, 02 Mar 2026 05:42:16 GMT; Max-Age=300; Secure; HttpOnly; SameSite=lax"
+			],
+			"parsed": [
+				{
+					"name": "session_data",
+					"value": "testsessiondata",
+					"maxAge": 300,
+					"expires": "2026-03-02T05:42:16.000Z",
+					"path": "/",
+					"secure": true,
+					"httpOnly": true,
+					"sameSite": "lax"
+				}
+			]
+		},
+		{
+			"header": "a=1, a=2, b=3",
+			"split": [
+				"a=1",
+				"a=2",
+				"b=3"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "2"
+				},
+				{
+					"name": "b",
+					"value": "3"
+				}
+			]
+		},
+		{
+			"header": "a=1,",
+			"split": [
+				"a=1,"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1,"
+				}
+			]
+		},
+		{
+			"header": ",a=1",
+			"split": [
+				"a=1"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1"
+				}
+			]
+		},
+		{
+			"header": "a=b=c; Path=/",
+			"split": [
+				"a=b=c; Path=/"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "b=c",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "a=1;;Path=/",
+			"split": [
+				"a=1;;Path=/"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"path": "/"
+				}
+			]
+		},
+		{
+			"header": "a=1; Expires=Mon, 02-Mar-2026 05:42:16 GMT",
+			"split": [
+				"a=1; Expires=Mon, 02-Mar-2026 05:42:16 GMT"
+			],
+			"parsed": [
+				{
+					"name": "a",
+					"value": "1",
+					"expires": "2026-03-02T05:42:16.000Z"
+				}
+			]
+		}
+	],
+	"chunks": [
+		{
+			"length": 0,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 0
+				}
+			]
+		},
+		{
+			"length": 10,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 10
+				}
+			]
+		},
+		{
+			"length": 10,
+			"request": "x.0=old; x.1=old; x.2=old; x=old; x.01=no; x.y=no; other=1; x.10=old",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x.2",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 10
+				},
+				{
+					"name": "x.10",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				}
+			]
+		},
+		{
+			"length": 3991,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3991
+				}
+			]
+		},
+		{
+			"length": 3992,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				}
+			]
+		},
+		{
+			"length": 3993,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 1
+				}
+			]
+		},
+		{
+			"length": 7984,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				}
+			]
+		},
+		{
+			"length": 7985,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.2",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 1
+				}
+			]
+		},
+		{
+			"length": 9000,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.2",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 1016
+				}
+			]
+		},
+		{
+			"length": 9000,
+			"request": "x.0=old; x.1=old; x.2=old; x=old; x.01=no; x.y=no; other=1; x.10=old",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.2",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 1016
+				},
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x.10",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				}
+			]
+		},
+		{
+			"length": 399200,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": false,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.2",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.3",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.4",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.5",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.6",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.7",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.8",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.9",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.10",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.11",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.12",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.13",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.14",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.15",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.16",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.17",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.18",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.19",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.20",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.21",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.22",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.23",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.24",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.25",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.26",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.27",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.28",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.29",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.30",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.31",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.32",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.33",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.34",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.35",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.36",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.37",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.38",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.39",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.40",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.41",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.42",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.43",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.44",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.45",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.46",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.47",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.48",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.49",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.50",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.51",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.52",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.53",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.54",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.55",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.56",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.57",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.58",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.59",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.60",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.61",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.62",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.63",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.64",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.65",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.66",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.67",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.68",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.69",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.70",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.71",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.72",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.73",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.74",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.75",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.76",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.77",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.78",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.79",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.80",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.81",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.82",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.83",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.84",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.85",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.86",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.87",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.88",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.89",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.90",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.91",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.92",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.93",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.94",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.95",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.96",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.97",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.98",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				},
+				{
+					"name": "x.99",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 300,
+					"length": 3992
+				}
+			]
+		},
+		{
+			"length": 399201,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": true,
+			"set": []
+		},
+		{
+			"length": 420000,
+			"request": "x.0=old; x.1=old; x.2=old; x=old; x.01=no; x.y=no; other=1; x.10=old",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": true,
+			"set": [
+				{
+					"name": "x.0",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x.1",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x.2",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				},
+				{
+					"name": "x.10",
+					"path": "/",
+					"httpOnly": true,
+					"sameSite": "lax",
+					"secure": true,
+					"maxAge": 0,
+					"length": 0
+				}
+			]
+		},
+		{
+			"name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+			"length": 1,
+			"request": "",
+			"options": {
+				"path": "/",
+				"httpOnly": true,
+				"sameSite": "lax",
+				"secure": true,
+				"maxAge": 300
+			},
+			"tooLarge": true,
+			"set": []
+		}
+	],
+	"joined": [
+		{
+			"request": "x=1; x.0=2",
+			"value": "1"
+		},
+		{
+			"request": "x.0=a; x.1=b",
+			"value": "ab"
+		},
+		{
+			"request": "x.1=b;x.0=a",
+			"value": "ab"
+		},
+		{
+			"request": "x.10=k; x.2=c; x.0=a",
+			"value": "ack"
+		},
+		{
+			"request": "x=; x.0=a",
+			"value": "a"
+		},
+		{
+			"request": "x.0junk=a",
+			"value": ""
+		},
+		{
+			"request": "x.nested.0=a",
+			"value": ""
+		},
+		{
+			"request": "x.01=a",
+			"value": ""
+		},
+		{
+			"request": "x.-1=a",
+			"value": ""
+		},
+		{
+			"request": "x.0=%41%42; x.1=c",
+			"value": "ABc"
+		},
+		{
+			"request": "y=1",
+			"value": ""
+		},
+		{
+			"request": "x.0=a; x.0=b",
+			"value": "b"
+		}
+	],
+	"onRequest": [
+		{
+			"request": "",
+			"name": "a",
+			"value": "1",
+			"result": "a=1"
+		},
+		{
+			"request": "preference=dark; locale=en",
+			"name": "a",
+			"value": "b",
+			"result": "preference=dark; locale=en; a=b"
+		},
+		{
+			"request": "a=stale; locale=en",
+			"name": "a",
+			"value": "fresh",
+			"result": "a=fresh; locale=en"
+		},
+		{
+			"request": "valid=1; ; =orphan; locale=en",
+			"name": "a",
+			"value": "b",
+			"result": "valid=1; locale=en; a=b"
+		},
+		{
+			"request": "locale=en",
+			"name": "session",
+			"value": "foo;bar=baz",
+			"result": "locale=en; session=foo%3Bbar%3Dbaz"
+		},
+		{
+			"request": "",
+			"name": "token",
+			"value": "\"abc\"",
+			"result": "token=%22abc%22"
+		},
+		{
+			"request": "b=%41 x",
+			"name": "bad name",
+			"value": "1",
+			"result": "b=A%20x"
+		},
+		{
+			"request": "",
+			"setCookies": [
+				"a=1; Path=/"
+			],
+			"result": "a=1"
+		},
+		{
+			"request": "",
+			"setCookies": [
+				"a=1; Path=/",
+				"b=2; Path=/"
+			],
+			"result": "a=1; b=2"
+		},
+		{
+			"request": "a=old; b=keep",
+			"setCookies": [
+				"a=new; Path=/"
+			],
+			"result": "a=new; b=keep"
+		},
+		{
+			"request": "session=safe",
+			"setCookies": [
+				"pref=foo%3Bbar=hello; Path=/"
+			],
+			"result": "session=safe; pref=foo%3Bbar%3Dhello"
+		},
+		{
+			"request": "",
+			"setCookies": [
+				"token=\"abc\"; Path=/"
+			],
+			"result": "token=abc"
+		},
+		{
+			"request": "",
+			"setCookies": [
+				"a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT, b=2"
+			],
+			"result": "a=1; b=2"
+		}
+	],
+	"sessions": [
+		{
+			"request": "better-auth.session_token=t",
+			"prefix": "",
+			"name": "",
+			"value": "t"
+		},
+		{
+			"request": "better-auth-session_token=t",
+			"prefix": "",
+			"name": "",
+			"value": "t"
+		},
+		{
+			"request": "__Secure-better-auth-session_token=t",
+			"prefix": "",
+			"name": "",
+			"value": "t"
+		},
+		{
+			"request": "better-auth.session_token=stale; __Secure-better-auth.session_token=current",
+			"prefix": "",
+			"name": "",
+			"value": "current"
+		},
+		{
+			"request": "better-auth.session_token=stale; __Secure-better-auth.session_token=",
+			"prefix": "",
+			"name": "",
+			"value": ""
+		},
+		{
+			"request": "p.n=t; better-auth.session_token=x",
+			"prefix": "p",
+			"name": "n",
+			"value": "t"
+		},
+		{
+			"request": "other=1",
+			"prefix": "",
+			"name": "",
+			"value": ""
+		},
+		{
+			"request": "better-auth.session_token=a%2Eb%3D",
+			"prefix": "",
+			"name": "",
+			"value": "a.b="
+		},
+		{
+			"request": "preference=dark;better-auth.session_token=token-123",
+			"prefix": "",
+			"name": "",
+			"value": "token-123"
+		}
+	],
+	"compact": [
+		{
+			"payload": {
+				"session": {
+					"id": "s1",
+					"token": "t\"1\"<>& é",
+					"n": 1.5,
+					"big": 1e+21,
+					"nil": null
+				},
+				"user": {
+					"id": "u1",
+					"tags": [
+						"a",
+						{
+							"b": true
+						}
+					]
+				},
+				"updatedAt": 1700000000000,
+				"version": "1"
+			},
+			"expiresAt": 4102444800000,
+			"value": "eyJzZXNzaW9uIjp7InNlc3Npb24iOnsiaWQiOiJzMSIsInRva2VuIjoidFwiMVwiPD4m4oCow6kiLCJuIjoxLjUsImJpZyI6MWUrMjEsIm5pbCI6bnVsbH0sInVzZXIiOnsiaWQiOiJ1MSIsInRhZ3MiOlsiYSIseyJiIjp0cnVlfV19LCJ1cGRhdGVkQXQiOjE3MDAwMDAwMDAwMDAsInZlcnNpb24iOiIxIn0sImV4cGlyZXNBdCI6NDEwMjQ0NDgwMDAwMCwic2lnbmF0dXJlIjoiZ0xGX0JIQUdUUVFzWG1oZnpiWGtCNm91X2pPQy1uQ0Y5OEJGcWZyUFp4MCJ9"
+		}
+	],
+	"signUps": [
+		{
+			"strategy": "compact",
+			"token": "LFVxLjsm1LOxls8IluhjyrZJ2qP45WUe",
+			"setCookie": [
+				"better-auth.session_token=LFVxLjsm1LOxls8IluhjyrZJ2qP45WUe.nUZXKF6yBKO3AB98md%2FcTGj2pBD91T8JViUFahoNkT0%3D; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax",
+				"better-auth.session_data=eyJzZXNzaW9uIjp7InNlc3Npb24iOnsiZXhwaXJlc0F0IjoiMjAyNy0wMS0wMlQwMDoxNzo0MC43OTdaIiwidG9rZW4iOiJMRlZ4TGpzbTFMT3hsczhJbHVoanlyWkoycVA0NVdVZSIsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjZUMDA6MTc6NDAuNzk3WiIsInVwZGF0ZWRBdCI6IjIwMjYtMTItMjZUMDA6MTc6NDAuNzk3WiIsImlwQWRkcmVzcyI6IiIsInVzZXJBZ2VudCI6IiIsInVzZXJJZCI6IlBrZHBRWWdkRXZ6UnpESXVLWnJBYnJIQXNiTE1CN092IiwiaWQiOiJDbkVJdkhtdWROenRkcGd4ODUzcEJTbEFRV295bTVDSiJ9LCJ1c2VyIjp7Im5hbWUiOiJab8OrIDxiPiDigKgiLCJlbWFpbCI6InRlc3RAZXhhbXBsZS5jb20iLCJlbWFpbFZlcmlmaWVkIjpmYWxzZSwiY3JlYXRlZEF0IjoiMjAyNi0xMi0yNlQwMDoxNzo0MC43OTZaIiwidXBkYXRlZEF0IjoiMjAyNi0xMi0yNlQwMDoxNzo0MC43OTZaIiwiaWQiOiJQa2RwUVlnZEV2elJ6REl1S1pyQWJySEFzYkxNQjdPdiJ9LCJ1cGRhdGVkQXQiOjE3OTgyNDQyNjA3OTgsInZlcnNpb24iOiIxIn0sImV4cGlyZXNBdCI6MTc5ODI0NDU2MDc5OCwic2lnbmF0dXJlIjoiZlNSeU1vSVE5d1J6MWo4RUxoNkN5MVlrTDZXWlFjblZDYnBtbjNCcUg4USJ9; Max-Age=300; Path=/; HttpOnly; SameSite=Lax"
+			]
+		},
+		{
+			"strategy": "jwt",
+			"token": "4TUsggNoHvlGHM1kotlNwjLJGwVqleIE",
+			"setCookie": [
+				"better-auth.session_token=4TUsggNoHvlGHM1kotlNwjLJGwVqleIE.9PeLHBN5j3ZFLi1j283zfWyTN4vgluWAnlIq8NQvMDo%3D; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax",
+				"better-auth.session_data=eyJhbGciOiJIUzI1NiJ9.eyJzZXNzaW9uIjp7ImV4cGlyZXNBdCI6IjIwMjctMDEtMDJUMDA6MTc6NDAuODcyWiIsInRva2VuIjoiNFRVc2dnTm9IdmxHSE0xa290bE53akxKR3dWcWxlSUUiLCJjcmVhdGVkQXQiOiIyMDI2LTEyLTI2VDAwOjE3OjQwLjg3MloiLCJ1cGRhdGVkQXQiOiIyMDI2LTEyLTI2VDAwOjE3OjQwLjg3MloiLCJpcEFkZHJlc3MiOiIiLCJ1c2VyQWdlbnQiOiIiLCJ1c2VySWQiOiJodHAzUmpmTGw1a0xBelJPSTNYTWtCa2pDM0NKQXFVWCIsImlkIjoicjBDNWZlcFo4cDhkSnFoUUU4SkF1ejVWSjJYdHczMjkifSwidXNlciI6eyJuYW1lIjoiWm_DqyA8Yj4g4oCoIiwiZW1haWwiOiJ0ZXN0QGV4YW1wbGUuY29tIiwiZW1haWxWZXJpZmllZCI6ZmFsc2UsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjZUMDA6MTc6NDAuODcxWiIsInVwZGF0ZWRBdCI6IjIwMjYtMTItMjZUMDA6MTc6NDAuODcxWiIsImlkIjoiaHRwM1JqZkxsNWtMQXpST0kzWE1rQmtqQzNDSkFxVVgifSwidXBkYXRlZEF0IjoxNzk4MjQ0MjYwODcyLCJ2ZXJzaW9uIjoiMSIsImlhdCI6MTc5ODI0NDI2MCwiZXhwIjoxNzk4MjQ0NTYwfQ.DQNuwoXvddBfDlMZRIsmcwsO_EN1iacLaZcXt0qYwa0; Max-Age=300; Path=/; HttpOnly; SameSite=Lax"
+			]
+		},
+		{
+			"strategy": "jwe",
+			"token": "tmfkwoAaTyMSPS3teYVvicA6eTLaCWG0",
+			"setCookie": [
+				"better-auth.session_token=tmfkwoAaTyMSPS3teYVvicA6eTLaCWG0.e1iLgmNJUXc9TVuT4%2B%2BbCEMPAT1Sj04tLItoCudGccE%3D; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax",
+				"better-auth.session_data=eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2Q0JDLUhTNTEyIiwia2lkIjoiajFyaHRvNHZSUWhLYTFHaE9NMTNIczJYVXpldVpIU0hGOWtBb05ETDdNdyJ9..i_YjhelAoG9Xzd_8fMRRUQ.zfS_3FnW8I97JgW6cLh2CDGzI1m_-yw3xMBfLlGIePiEP7h8fOCzN3Palvh35lizh4GDaOlewIJFjUrvtTrb3Q8wBpMlMSo69iEUuqLM5wkYg5g2D1iF2pHf5oRlf236O_GBxZMjHrt1NQj0mecPK_lLUSyfG36t95OtbjUuKt6SMXeOTYGF71wVo3GmaYSA9g5aJfFjxdeCWlgPzu7XGTXpU9i101tDkVInUojZYq7vxTb_6HExutmzmrEfHfIJ91yb5XVbiBoDGusobC5QVo1RV_6BZ-uu2jYKottCQE477GvDbAodf2LQ2BO9oGJNVNl5wbybfWWTY4khTY2frMcNwwXlNoU3-nouY8eji60NBr8blcFYyc2HSrhTNPp-Fomp7bxPbrcWIWJlo1rAKshl1ki6DetNa_so3WEjBdacHxlWzGjmFr4FAbZ69ZFfTw4YTzDkZIN4DiYHfOFYKF-DYlBh6aFvZJc84SewP3GtJ4Qrrwk7Ic_sgvbzTQjj60UJnSEkUyHemcqs8ef6gflFMbbq5oOi5KSub8z2Ff2v8GKg9YML9ciOIkPmeyrqXPH1a3eGGTxygeazdjClgWIxRXAYWjl-mMP241yfCUSXujX-E1byRzAQ2sHunMA_BhUoGHjIh8Rzjlfa3oiY98S4-gs8-86CRdDRizBGwebllRWMZWTpCgPdZyLNary8afT-Ym2Py_Z6mJ0uLWPnMqIPlfvUtsnJYfVIlItwsbtGh7WRvnynxdllr3y6eCtlbZXmD2fWMOiHvoG8GV4tK6e7uBas-bamOevVehPOLZE.qhqdQkQr-2pXnYvKZBeS7MdluvF3mMGXxdh95qrQsbw; Max-Age=300; Path=/; HttpOnly; SameSite=Lax"
+			]
+		}
+	]
+}

@@ -72,6 +72,9 @@ type Column struct {
 
 	// Default supplies the value of an insert that does not set the column.
 	Default func() any
+	// DefaultConst marks a Default that always returns the same value. A
+	// migration that adds the column fills existing rows with it.
+	DefaultConst bool
 	// OnUpdate supplies the value of an update that does not set the column.
 	OnUpdate func() any
 	// Encode and Decode run between the application and the stored value.
@@ -89,9 +92,15 @@ func (c *Column) Physical() string {
 	return c.Name
 }
 
+// IsID reports whether the column holds an id: its table's own or, through a
+// reference, that of another one.
+func (c *Column) IsID() bool {
+	return c.Name == "id" || c.Ref != nil && c.Ref.Column == "id"
+}
+
 // Index is a table-level index over logical column names.
 type Index struct {
-	Name    string // derived from table and columns when empty
+	Name    string // derived from table and columns when empty; set in a resolved Schema
 	Columns []string
 	Unique  bool
 }

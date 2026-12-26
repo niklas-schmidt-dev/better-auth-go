@@ -10,6 +10,29 @@ import (
 // and values have the Go type of their column's Kind (string, int64, float64,
 // bool, time.Time, []string, []int64, any for JSON) or are nil.
 //
+// Values:
+//
+//   - nil is SQL NULL. Times are UTC and already truncated to milliseconds,
+//     and drivers return them the same way.
+//   - A KindJSON value is anything encoding/json/v2 can marshal, including a
+//     jsontext.Value. The driver marshals it. nil is SQL NULL, not JSON null.
+//   - With [SerialIDs] the id column and every column that references an id
+//     have KindInt. With [UUIDs] they stay KindString, also when the driver
+//     stores them in a native uuid column; comparing such a column with a
+//     string that is not a UUID matches nothing and is not an error.
+//
+// Predicates follow SQL on every backend: OpEq and OpNe with a nil value mean
+// IS NULL and IS NOT NULL. Every other comparison is false when the column or
+// the value is null, so OpNe and OpNotIn skip rows that hold NULL. OpIn with an
+// empty list matches no row and OpNotIn with an empty list matches every row.
+// Lists never contain nil. OpContains, OpHasPrefix and OpHasSuffix match their
+// value literally. Without Fold, whether strings compare case-sensitively is up
+// to the collation of the backend. Where NULL sorts is up to the backend too.
+//
+// Errors: a violated primary key or unique index matches [ErrUnique], and a
+// canceled context matches context.Canceled. A driver may report the error of a
+// statement from the returned Rows instead of the call.
+//
 // Drivers must be safe for concurrent use.
 type Driver interface {
 	// Name identifies the backend: "postgres", "mysql", "sqlite", "mssql",
@@ -17,7 +40,10 @@ type Driver interface {
 	Name() string
 
 	// Insert stores one row and returns the requested columns of it, which
-	// include values the database generated.
+	// include values the database generated. Without Returning columns the
+	// Rows may be nil. A column missing from Values is filled by the database
+	// or NULL; with SerialIDs that is how an id is generated, while an id that
+	// is present must be stored.
 	Insert(ctx context.Context, q *Insert) (Rows, error)
 
 	// Select returns matching rows. A non-nil Join is always one-to-one and
@@ -29,12 +55,16 @@ type Driver interface {
 	// Update changes matching rows. With One set it changes at most one and
 	// returns its Returning columns; otherwise it returns only the count.
 	// Relative assignments (Assign.Add) and the guard in Where are evaluated
-	// atomically with the write.
+	// atomically with the write. The count includes rows that already held the
+	// new values. With One set, Returning is never empty, the count is ignored
+	// and Rows holds the row as it is after the update; otherwise Rows is nil.
+	// Where is never empty with One set.
 	Update(ctx context.Context, q *Update) (Rows, int64, error)
 
 	// Delete removes matching rows. With One set it removes at most one and
 	// returns its Returning columns; concurrent callers never receive the
-	// same row.
+	// same row. The rules for Returning, Rows and the count are those of
+	// Update.
 	Delete(ctx context.Context, q *Delete) (Rows, int64, error)
 
 	// Begin starts a transaction. Drivers without transactions return
@@ -53,6 +83,19 @@ type Tx interface {
 // Rows iterates a result set. *sql.Rows and pgx.Rows satisfy it after a thin
 // wrap. Scan receives one destination per requested column, in order: a
 // pointer to the column's Go type or, for nullable columns, to a pointer.
+//
+//	KindString   *string    **string
+//	KindInt      *int64     **int64
+//	KindFloat    *float64   **float64
+//	KindBool     *bool      **bool
+//	KindTime     *time.Time **time.Time
+//	KindStrings  *[]string  NULL sets it to nil, an empty array does not
+//	KindInts     *[]int64   likewise
+//	KindJSON     any pointer: the driver unmarshals the stored document into
+//	             it with encoding/json/v2, and sets it to its zero value for
+//	             NULL
+//
+// Close is idempotent and releases the connection, also before the last row.
 type Rows interface {
 	Next() bool
 	Scan(dest ...any) error
@@ -92,7 +135,8 @@ type Cond struct {
 	Or bool
 }
 
-// Assign sets one column. With Add the value is added to the current one.
+// Assign sets one column. With Add the value, an int64 or float64, is added to
+// the current one, and NULL counts as zero.
 type Assign struct {
 	Column *Column
 	Value  any
@@ -168,6 +212,13 @@ type Migrator interface {
 // Migration is the set of statements that brings a database up to date.
 type Migration struct {
 	Statements []string
+	// Unsafe lists changes that would corrupt or reject existing rows, such as
+	// a required column without a default on a table that has rows. Apply
+	// returns ErrUnsafeMigration while there are any.
+	Unsafe []string
+	// Problems lists drift that no statement repairs, such as a required
+	// column that is never written, so that every insert into its table fails.
+	Problems []string
 	// Apply runs the statements, in one transaction where the backend allows
 	// it.
 	Apply func(ctx context.Context) error
@@ -201,6 +252,15 @@ var (
 	// DatabaseIDs leaves generation to a default defined in the database.
 	DatabaseIDs = IDs{mode: idDatabase}
 )
+
+// Serial reports whether ids are auto-incrementing integers.
+func (i IDs) Serial() bool { return i.mode == idSerial }
+
+// UUID reports whether ids are UUIDs.
+func (i IDs) UUID() bool { return i.mode == idUUID }
+
+// Database reports whether a default in the database generates ids.
+func (i IDs) Database() bool { return i.mode == idDatabase }
 
 // CustomIDs calls generate with the schema key of the table for every insert.
 func CustomIDs(generate func(table string) string) IDs {

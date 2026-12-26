@@ -1,12 +1,36 @@
 // Package oauth is the OAuth 2.0 and OpenID Connect client used for social
 // sign-in, generic OAuth and SSO.
+//
+// [Provider] is what sign-in needs from an identity provider; package social has
+// ready-made ones. [Client] sends the underlying requests, and [IDTokenRules]
+// verify ID tokens.
+//
+// [AccessTokenVerifier] protects an API with access tokens:
+//
+//	verifier, err := oauth.NewAccessTokenVerifier(oauth.AccessTokenConfig{
+//		Keys: jose.NewRemoteKeySet("https://auth.example.com/api/auth/jwks", jose.RemoteOptions{}),
+//		Expect: jose.Expect{
+//			Issuers:   []string{"https://auth.example.com/api/auth"},
+//			Audiences: []string{"https://api.example.com"},
+//		},
+//		Scopes: []string{"files:read"},
+//	})
+//	...
+//	http.Handle("/files/", verifier.Middleware(files))
 package oauth
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"time"
 )
+
+// ErrNoProfile is matched by errors of [Provider.Profile] when the provider did
+// not yield a usable identity: it rejected the token, was unreachable, or left
+// out what identifies the account. Other errors come from application code such
+// as a profile mapper.
+var ErrNoProfile = errors.New("oauth: provider returned no usable profile")
 
 // Provider signs users in with an external identity provider. The interfaces
 // below it are optional capabilities, discovered with type assertions.
@@ -18,7 +42,8 @@ type Provider interface {
 	AuthorizationURL(ctx context.Context, req AuthorizationRequest) (*url.URL, error)
 	// Exchange trades an authorization code for tokens.
 	Exchange(ctx context.Context, req CodeExchange) (*Tokens, error)
-	// Profile loads the user the tokens belong to.
+	// Profile loads the user the tokens belong to. The error matches
+	// ErrNoProfile if there is none.
 	Profile(ctx context.Context, tokens *Tokens, hint ProfileHint) (*Profile, error)
 	// Policy returns the sign-up and account rules configured for the provider.
 	Policy() Policy
@@ -38,6 +63,19 @@ type Revoker interface {
 // ID token (native apps, One Tap). An invalid token is an error.
 type IDTokenVerifier interface {
 	VerifyIDToken(ctx context.Context, token, nonce string) error
+}
+
+// IDTokenProfiler is implemented by providers whose directly posted ID tokens
+// carry the whole profile. The caller has verified the token. Other providers
+// get such tokens through Profile.
+type IDTokenProfiler interface {
+	ProfileFromIDToken(ctx context.Context, token string) (*Profile, error)
+}
+
+// Validator is implemented by providers that can be misconfigured. Validate is
+// called once, when the provider is registered.
+type Validator interface {
+	Validate() error
 }
 
 // EndSessionURLer is implemented by providers with RP-initiated logout.

@@ -1,0 +1,43 @@
+#!/usr/bin/env node
+// Moves this branch to another Better Auth release.
+//
+//   node upstream/update.mjs <stable|beta> <version>   a new release of a channel
+//   node upstream/update.mjs --track <stable|beta>     the channel this branch follows
+//
+// Both update versions.json. When the followed version changes, the packages
+// of upstream/extract and conformance are pinned to it. The manifests of
+// versions that are no longer tracked are removed.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(fileURLToPath(import.meta.url));
+const file = join(root, "versions.json");
+const versions = JSON.parse(readFileSync(file, "utf8"));
+const [first, second] = process.argv.slice(2);
+const channels = ["stable", "beta"];
+if (!(first === "--track" ? channels.includes(second) : channels.includes(first) && /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(second ?? ""))) {
+	console.error("usage: update.mjs <stable|beta> <version> | --track <stable|beta>");
+	process.exit(2);
+}
+const run = (program, ...args) => execFileSync(program, args, { cwd: root, stdio: "inherit" });
+
+const before = versions[versions.track].version;
+if (first === "--track") versions.track = second;
+else {
+	const refs = execFileSync("git", ["ls-remote", "https://github.com/better-auth/better-auth", `refs/tags/v${second}`, `refs/tags/v${second}^{}`], { encoding: "utf8" }).trim().split("\n");
+	// An annotated tag has a second line with the commit.
+	const commit = refs.at(-1).split("\t")[0];
+	if (!commit) throw new Error(`upstream has no tag v${second}`);
+	versions[first] = { ...versions[first], version: second, commit };
+}
+writeFileSync(file, `${JSON.stringify(versions, null, 2)}\n`);
+
+if (versions[versions.track].version !== before) {
+	for (const project of ["extract", "../conformance"]) run("node", join(root, "with-version.mjs"), "--pin", "track", join(root, project));
+}
+run(join(root, "extract/run.sh"));
+for (const entry of readdirSync(root)) {
+	if (existsSync(join(root, entry, "manifest.json")) && !channels.some((channel) => versions[channel].version === entry)) rmSync(join(root, entry), { recursive: true });
+}

@@ -1,0 +1,218 @@
+// Package mysql stores Better Auth data in MySQL 8.
+//
+//	database, err := sql.Open("mysql", "user:password@tcp(localhost:3306)/app?parseTime=true&interpolateParams=true")
+//	auth, err := betterauth.New(betterauth.Config{Database: mysql.New(database)})
+//
+// Keep the loc parameter of the driver at its default, UTC, unless parseTime is
+// set. A TypeScript server writes times in the time zone of its process: if it
+// shares the database and does not run in UTC, set loc to its zone and
+// parseTime=true. With interpolateParams the driver needs one round trip per
+// query instead of three.
+//
+// MySQL has no RETURNING. Writes that return a row lock it, write it and read
+// it back in one transaction.
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/adapters/internal/sqldb"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
+)
+
+// Option configures the adapter.
+type Option func(*options)
+
+type options struct {
+	sqldb.Options
+	isolation sql.IsolationLevel
+}
+
+// WithoutTransactions runs the steps of an operation one after another instead
+// of in a transaction. A failure then leaves the completed steps in place.
+// Single writes that return a row still use a transaction of their own.
+func WithoutTransactions() Option { return func(o *options) { o.NoTransactions = true } }
+
+// WithIsolationLevel sets the isolation level of transactions. The default is
+// that of the server.
+func WithIsolationLevel(level sql.IsolationLevel) Option {
+	return func(o *options) { o.isolation = level }
+}
+
+// WithFoundRows states that the connection string sets clientFoundRows=true.
+// Bulk updates then take the number of matching rows from the server instead of
+// counting them first.
+func WithFoundRows() Option { return func(o *options) { o.MatchedRows = true } }
+
+// New returns an adapter that uses the pool. The caller closes the pool.
+func New(database *sql.DB, opts ...Option) db.Opener {
+	o := &opener{db: database}
+	for _, opt := range opts {
+		opt(&o.options)
+	}
+	return o
+}
+
+type opener struct {
+	db *sql.DB
+	options
+}
+
+func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
+	return sqldb.New(dialect{}, &sqldb.SQLPool{
+		DB:        o.db,
+		Isolation: o.isolation,
+		// The locking reads of a single write would also lock gaps under
+		// REPEATABLE READ, the default, and deadlock with inserts.
+		SingleIsolation: sql.LevelReadCommitted,
+	}, opts, o.Options), nil
+}
+
+type dialect struct{}
+
+func (dialect) Name() string { return "mysql" }
+
+func (dialect) Syntax() sqldb.Syntax {
+	return sqldb.Syntax{
+		Quote:             '`',
+		Param:             func(b []byte, _ int) []byte { return append(b, '?') },
+		Returning:         sqldb.ReturningNone,
+		NoLimit:           " LIMIT 18446744073709551615",
+		ForUpdate:         " FOR UPDATE",
+		EmptyInsert:       " () VALUES ()",
+		AddColumn:         " add column ",
+		Now:               "CURRENT_TIMESTAMP(3)",
+		BoolLiterals:      true,
+		TextDefaultParens: true,
+		IndexKeyBytes:     3072,
+		IndexCharBytes:    4,
+		IndexTextLength:   191,
+	}
+}
+
+func (dialect) Bind(v any) any { return sqldb.BindBits(v) }
+
+func (dialect) Classify(err error) sqldb.Class {
+	e, ok := errors.AsType[*mysql.MySQLError](err)
+	if !ok {
+		return sqldb.Permanent
+	}
+	switch e.Number {
+	case 1062, 1586: // ER_DUP_ENTRY, ER_DUP_ENTRY_WITH_KEY_NAME
+		return sqldb.Unique
+	case 1213: // ER_LOCK_DEADLOCK
+		return sqldb.Conflict
+	case 1205: // ER_LOCK_WAIT_TIMEOUT
+		return sqldb.Busy
+	}
+	return sqldb.Permanent
+}
+
+func (dialect) ColumnType(c sqldb.ColumnSpec) string {
+	if c.IsID() {
+		if c.IDs.Serial() {
+			return "integer"
+		}
+		return "varchar(36)"
+	}
+	switch c.Kind {
+	case db.KindInt:
+		if c.BigInt {
+			return "bigint"
+		}
+		return "integer"
+	case db.KindFloat:
+		return "double"
+	case db.KindBool:
+		return "boolean"
+	case db.KindTime:
+		return "timestamp(3)"
+	case db.KindJSON, db.KindStrings, db.KindInts:
+		return "json"
+	}
+	switch {
+	case c.IndexLength > 0:
+		return sqldb.Varchar(c.IndexLength)
+	case c.Unique:
+		return "varchar(255)"
+	case c.Ref != nil:
+		return "varchar(36)"
+	case c.Sortable, c.Index:
+		return "varchar(255)"
+	}
+	return "text"
+}
+
+func (dialect) PrimaryKey(ids db.IDs) string {
+	if ids.Serial() {
+		return "integer not null primary key auto_increment"
+	}
+	return "varchar(36) not null primary key"
+}
+
+func (dialect) Accepts(k db.Kind, reported string) bool {
+	var types []string
+	switch k {
+	case db.KindString:
+		types = []string{"varchar", "text", "uuid"}
+	case db.KindInt, db.KindFloat:
+		types = []string{"integer", "int", "bigint", "smallint", "decimal", "float", "double"}
+	case db.KindBool:
+		types = []string{"boolean", "tinyint"}
+	case db.KindTime:
+		types = []string{"timestamp", "datetime", "date"}
+	default:
+		types = []string{"json"}
+	}
+	return slices.Contains(types, reported)
+}
+
+func (dialect) DefaultSchema(context.Context, sqldb.Conn) (string, error) { return "", nil }
+
+func (dialect) SearchPath(context.Context, sqldb.Conn) ([]string, error) { return []string{""}, nil }
+
+const tablesQuery = `
+SELECT c.table_name, t.table_type = 'VIEW', c.column_name, c.data_type, c.is_nullable = 'YES',
+	c.column_default IS NOT NULL OR c.extra LIKE '%auto_increment%' OR c.extra LIKE '%generated%',
+	c.character_octet_length
+FROM information_schema.columns AS c
+INNER JOIN information_schema.tables AS t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+WHERE c.table_schema = COALESCE(NULLIF(?, ''), DATABASE())
+ORDER BY c.table_name, c.ordinal_position`
+
+func (dialect) Tables(ctx context.Context, c sqldb.Conn, schemas []string) ([]sqldb.TableInfo, error) {
+	return sqldb.EachSchema(schemas, func(s string) ([]sqldb.TableInfo, error) {
+		return sqldb.ReadTables(ctx, c, s, tablesQuery, s)
+	})
+}
+
+const indexesQuery = `
+SELECT table_name, index_name, column_name, non_unique = 0,
+	sub_part IS NULL AND COALESCE(LOWER(comment) <> 'disabled', TRUE)
+FROM information_schema.statistics
+WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE())
+ORDER BY table_name, index_name, seq_in_index`
+
+func (dialect) Indexes(ctx context.Context, c sqldb.Conn, schemas []string) ([]sqldb.IndexInfo, error) {
+	return sqldb.EachSchema(schemas, func(s string) ([]sqldb.IndexInfo, error) {
+		return sqldb.ReadIndexes(ctx, c, s, indexesQuery, s)
+	})
+}
+
+// Lock takes a named lock, because DDL commits the transaction.
+func (dialect) Lock(ctx context.Context, c sqldb.Conn) (func(context.Context) error, error) {
+	const name = "CONCAT('better-auth-', MD5(DATABASE()))"
+	got, err := sqldb.ReadString(ctx, c, "SELECT GET_LOCK("+name+", 30)")
+	if err == nil && got != "1" {
+		err = errors.New("mysql: another migration is running")
+	}
+	return func(ctx context.Context) error {
+		_, err := sqldb.ReadString(ctx, c, "SELECT RELEASE_LOCK("+name+")")
+		return err
+	}, err
+}
