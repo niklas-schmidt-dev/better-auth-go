@@ -35,7 +35,15 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # The races of the OAuth provider run on every database and take as long as
+        # everything else.
+        part: [provider, others]
+    env:
+      RESULTS: tests-${{ matrix.part }}.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,21 +63,27 @@ jobs:
       - name: Test
         run: |
           status=0
-          go test -race -json ./... > "$RUNNER_TEMP/tests.json" || status=$?
+          provider=github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider
+          case ${{ matrix.part }} in
+          provider) packages=$provider ;;
+          others) packages=$(go list ./... | grep -vxF "$provider") ;;
+          esac
+          go test -race -timeout 20m -json $packages > "$RUNNER_TEMP/$RESULTS" || status=$?
           # The output of failed tests and packages, then one line per package.
           jq -rs '
             (map(select(.Action == "fail") | "\(.Package)/\(.Test // "")") | unique) as $failed
-            | .[] | select(.Action == "output" and ("\(.Package)/\(.Test // "")" | IN($failed[]))) | .Output' "$RUNNER_TEMP/tests.json" | sed '/^$/d'
-          jq -r 'select((.Action == "pass" or .Action == "fail") and .Test == null) | "\(.Action)\t\(.Elapsed)s\t\(.Package)"' "$RUNNER_TEMP/tests.json"
+            | .[] | select(.Action == "output" and ("\(.Package)/\(.Test // "")" | IN($failed[]))) | .Output' "$RUNNER_TEMP/$RESULTS" | sed '/^$/d'
+          jq -r 'select((.Action == "pass" or .Action == "fail") and .Test == null) | "\(.Action)\t\(.Elapsed)s\t\(.Package)"' "$RUNNER_TEMP/$RESULTS"
           exit "$status"
       - name: Allocations of the hot paths
+        if: matrix.part == 'others'
         # The race detector allocates by itself, so the run above skips them.
         run: go test -run Allocations ./secret ./cookie ./internal/alloctest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
-          name: results-test
-          path: ${{ runner.temp }}/tests.json
+          name: results-test-${{ matrix.part }}
+          path: ${{ runner.temp }}/${{ env.RESULTS }}
           retention-days: 7
 
   # The test job runs the server and the plugins on SQLite.
@@ -154,7 +168,7 @@ jobs:
           merge-multiple: true
       - name: Every ledger entry names a case that exists and tests that passed
         run: |
-          go run ./tools/parity -results results/tests.json -results results/mssql.json
+          go run ./tools/parity -results results/tests-provider.json -results results/tests-others.json -results results/mssql.json
           sed -n '/^| Module/,$p' parity/REPORT.md >> "$GITHUB_STEP_SUMMARY"
       - name: The committed report is current
         run: git diff --exit-code parity/REPORT.md
