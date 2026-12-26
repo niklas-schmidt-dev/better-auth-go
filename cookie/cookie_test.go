@@ -459,18 +459,23 @@ func TestFindSession(t *testing.T) {
 
 func TestExpire(t *testing.T) {
 	t.Parallel()
-	h := http.Header{"Set-Cookie": {"keep=1; Path=/", "target=valid; Path=/", "target.0=chunk; Path=/", "target2=1"}}
-	if !Pending(h, "target") || Pending(h, "tar") {
-		t.Error("Pending does not match whole names")
+	h := http.Header{"Set-Cookie": {"keep=1; Path=/", "target=valid; Path=/", "target.0=chunk; Path=/", "target.12=chunk", "target2=1", "target.other=1", "target.01=1", "target.a.0=1"}}
+	for name, want := range map[string]bool{"target": true, "target.a": true, "tar": false, "target.a.0": true, "keep.1": false, "target2.0": false} {
+		if Pending(h, name) != want {
+			t.Errorf("Pending(%q) = %t", name, !want)
+		}
+	}
+	if Pending(http.Header{"Set-Cookie": {"target.other=1", "target."}}, "target") {
+		t.Error("Pending takes another cookie for a chunk")
 	}
 	if err := Expire(h, Cookie{Name: "target", Value: "x", Attributes: Attributes{Path: "/custom", HTTPOnly: true, MaxAge: time.Hour}}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"keep=1; Path=/", "target2=1", "target=; Max-Age=0; Path=/custom; HttpOnly"}
+	want := []string{"keep=1; Path=/", "target2=1", "target.other=1", "target.01=1", "target.a.0=1", "target=; Max-Age=0; Path=/custom; HttpOnly"}
 	if got := h.Values("Set-Cookie"); !slices.Equal(got, want) {
 		t.Errorf("Set-Cookie = %q, want %q", got, want)
 	}
-	if err := Add(h, Cookie{Name: "a b"}); !errors.Is(err, ErrInvalid) || len(h.Values("Set-Cookie")) != 3 {
+	if err := Add(h, Cookie{Name: "a b"}); !errors.Is(err, ErrInvalid) || len(h.Values("Set-Cookie")) != len(want) {
 		t.Errorf("Add of an invalid cookie = %v", err)
 	}
 }

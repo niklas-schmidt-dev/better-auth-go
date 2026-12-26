@@ -67,11 +67,14 @@ func (j Jar) GetChunked(name string) string {
 		value string
 	}
 	var chunks []chunk
+	size := 0
 	for name, value := range j.chunks(name) {
 		chunks = append(chunks, chunk{chunkIndex(name), value})
+		size += len(value)
 	}
 	slices.SortStableFunc(chunks, func(a, b chunk) int { return cmp.Compare(a.index, b.index) })
 	var b strings.Builder
+	b.Grow(size)
 	for _, c := range chunks {
 		b.WriteString(c.value)
 	}
@@ -96,13 +99,17 @@ func (j Jar) chunks(name string) iter.Seq2[string, string] {
 			return
 		}
 		for candidate, value := range j.All() {
-			if base, _, ok := cutLast(candidate, "."); ok && base == name && chunkIndex(candidate) >= 0 {
-				if !yield(candidate, value) {
-					return
-				}
+			if isChunk(candidate, name) && !yield(candidate, value) {
+				return
 			}
 		}
 	}
+}
+
+// isChunk reports whether candidate is name.0, name.1, ...
+func isChunk(candidate, name string) bool {
+	base, _, ok := cutLast(candidate, ".")
+	return ok && base == name && chunkIndex(candidate) >= 0
 }
 
 // chunkIndex returns n for the canonical name "x.n" and -1 for anything else.
