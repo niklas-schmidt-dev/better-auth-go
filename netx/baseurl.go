@@ -36,6 +36,17 @@ type BaseURL struct {
 	// TrustProxyHeaders accepts X-Forwarded-Host and X-Forwarded-Proto. Enable
 	// it only behind a proxy that overwrites both.
 	TrustProxyHeaders bool
+
+	hosts []hostPattern // AllowedHosts after Compile
+}
+
+// Compile parses AllowedHosts, which [BaseURL.Resolve] otherwise does for every
+// request. Call it again after changing them.
+func (b *BaseURL) Compile() {
+	b.hosts = make([]hostPattern, len(b.AllowedHosts))
+	for i, pattern := range b.AllowedHosts {
+		b.hosts[i] = parseHostPattern(pattern)
+	}
 }
 
 var (
@@ -86,8 +97,15 @@ func (b *BaseURL) Resolve(r *http.Request) (string, error) {
 
 func (b *BaseURL) resolveAllowed(r *http.Request) (string, error) {
 	host := b.Host(r)
-	for _, pattern := range b.AllowedHosts {
-		if host != "" && matchHost(host, pattern) {
+	bare := bareHost(host)
+	for i := range b.AllowedHosts {
+		var p hostPattern
+		if len(b.hosts) == len(b.AllowedHosts) {
+			p = b.hosts[i]
+		} else {
+			p = parseHostPattern(b.AllowedHosts[i])
+		}
+		if p.match(bare) {
 			return withPath(b.scheme(r)+"://"+host, b.Path)
 		}
 	}
@@ -235,17 +253,31 @@ func withPath(raw, path string) (string, error) {
 	return raw + path, nil
 }
 
-// matchHost reports whether host equals pattern or matches its wildcards. Case,
-// a scheme and a path are ignored in both.
-func matchHost(host, pattern string) bool {
-	host, pattern = bareHost(host), bareHost(pattern)
-	if host == "" || pattern == "" {
+// hostPattern is a host, possibly with wildcards. Case, a scheme and a path do not
+// matter.
+type hostPattern struct {
+	text string
+	glob *Glob // nil without a wildcard
+}
+
+func parseHostPattern(pattern string) hostPattern {
+	p := hostPattern{text: bareHost(pattern)}
+	if hasWildcard(p.text) {
+		p.glob = ParseGlob(p.text)
+	}
+	return p
+}
+
+// match takes the result of bareHost.
+func (p hostPattern) match(host string) bool {
+	switch {
+	case host == "" || p.text == "":
 		return false
+	case p.glob != nil:
+		return p.glob.Match(host)
+	default:
+		return host == p.text
 	}
-	if hasWildcard(pattern) {
-		return ParseGlob(pattern).Match(host)
-	}
-	return host == pattern
 }
 
 func bareHost(s string) string {

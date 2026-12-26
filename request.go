@@ -278,7 +278,7 @@ func (res *Response) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 			h[name] = append(slices.Clip(h[name]), values...)
 			continue
 		}
-		mergeHeader(h, http.Header{name: values})
+		mergeHeaderValues(h, name, values)
 	}
 	status := res.Status
 	if status == 0 {

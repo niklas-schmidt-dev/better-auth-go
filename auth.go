@@ -322,6 +322,7 @@ func (a *Auth) setupBaseURL() error {
 			return fmt.Errorf("DynamicBaseURL.Protocol %q must be HTTP, HTTPS or HTTPOrHTTPS", d.Protocol)
 		}
 		a.base.URL, a.base.AllowedHosts, a.base.Scheme, a.base.Fallback = "", d.AllowedHosts, string(d.Protocol), d.Fallback
+		a.base.Compile()
 		if d.Fallback != "" {
 			_, err := a.base.Static()
 			return err

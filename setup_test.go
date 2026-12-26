@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -443,6 +444,55 @@ func TestDynamicCookieDomain(t *testing.T) {
 		r := srv.Client().Get(t, "/ok", betterauthtest.WithHeader("Host", host)).Want(t, 200)
 		if c := r.Cookies(); len(c) != 1 || c[0].Domain != host || !c[0].Secure {
 			t.Errorf("%s: %+v", host, c)
+		}
+	}
+}
+
+// The middleware for the application itself finds and renews the same cookies as
+// the endpoints, also when their name and domain depend on the request.
+func TestDynamicBaseURLOfMiddleware(t *testing.T) {
+	t.Parallel()
+	const host = "auth.example.com"
+	for _, protocol := range []betterauth.Protocol{betterauth.HTTPS, betterauth.HTTPOrHTTPS} {
+		srv := betterauthtest.New(t, func(c *betterauth.Config) {
+			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{host, "*.example.org"}, Protocol: protocol}
+			c.Advanced.Cookies.CrossSubDomain = true
+			c.Session.UpdateAge = time.Hour
+			c.TrustedOriginsFunc = func(ctx context.Context) ([]string, error) {
+				if r, ok := betterauth.RequestFrom(ctx); ok && r.BaseURL() == "https://"+host+"/api/auth" {
+					return []string{"https://app.example.net"}, nil
+				}
+				return nil, nil
+			}
+		})
+		browser := betterauthtest.NewClient(srv.Auth, "https://"+host+"/api/auth", nil)
+		browser.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
+		if _, err := srv.DB().UpdateAll[betterauth.Session](t.Context(), db.Patch{"expiresAt": time.Now().Add(48 * time.Hour)}, db.Ne("id", "")); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "https://"+host+"/app", nil)
+		req.Header.Set("Cookie", browser.Header().Get("Cookie"))
+		w := httptest.NewRecorder()
+		srv.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).ServeHTTP(w, req)
+		renewed := w.Result().Cookies()
+		if w.Code != http.StatusNoContent || len(renewed) == 0 {
+			t.Errorf("protocol %q: status %d, cookies %v", protocol, w.Code, renewed)
+		}
+		for _, c := range renewed {
+			if c.Domain != host || !c.Secure || !strings.HasPrefix(c.Name, "__Secure-") {
+				t.Errorf("protocol %q: cookie %v", protocol, c)
+			}
+		}
+
+		for origin, status := range map[string]int{"https://app.example.net": http.StatusNoContent, "https://evil.example": http.StatusForbidden} {
+			req := httptest.NewRequest(http.MethodOptions, "https://"+host+"/api/auth/ok", nil)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			w := httptest.NewRecorder()
+			srv.CORS(srv.Auth).ServeHTTP(w, req)
+			if w.Code != status {
+				t.Errorf("protocol %q: a preflight request from %s is answered with %d", protocol, origin, w.Code)
+			}
 		}
 	}
 }
