@@ -125,6 +125,7 @@ func TestIndexDefinitions(t *testing.T) {
 			{Name: "member_code_lookup", Columns: []string{"code"}},
 			{Name: "member_slug_lookup", Columns: []string{"slug"}},
 			{Columns: []string{"a", "b", "id"}, Unique: true},
+			{Columns: []string{"b"}, Advisory: true},
 		},
 	}
 	schema, err := db.ResolveSchema(db.SchemaOptions{Plural: true}, table)
@@ -147,6 +148,7 @@ func TestIndexDefinitions(t *testing.T) {
 	want["members_user_id_idx"] = bson.M{"key": key("user_id")}
 	want["member_code_lookup"] = bson.M{"key": key("code")}
 	want["member_slug_lookup"] = bson.M{"key": key("slug")}
+	want["members_b_idx"] = bson.M{"key": key("b")}
 	want["members_a_b_id_uidx"] = bson.M{"key": key("a", "b", "_id"), "unique": true}
 	partial("handle", "$gte", "")
 	partial("badge", "$gte", math.Inf(-1))

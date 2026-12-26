@@ -1,5 +1,10 @@
 [
   {
+    "scenario": "*",
+    "where": "* structure.*.indexes.*_accountId_idx",
+    "reason": "Every social sign-in looks for the account by its id at the provider, so Go creates an index for that column. Nothing depends on it."
+  },
+  {
     "scenario": "basic/update user",
     "where": "step 9 update-user {\"name\":null} *",
     "reason": "The name is not nullable. Go answers 400; upstream passes the null on and fails with 500 at the constraint of the database."

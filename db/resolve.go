@@ -273,7 +273,7 @@ func (s Schema) resolveIndexes() error {
 		if t.Unmanaged {
 			continue
 		}
-		if o := owners[t.Name]; o != nil && len(o.Indexes)+len(t.Indexes) > 0 {
+		if o := owners[t.Name]; o != nil && o.needsIndexes()+t.needsIndexes() > 0 {
 			return fmt.Errorf(`db: database schema resolves more than one indexed logical table to %q; define table-level indexes through one logical schema key`, t.Name)
 		} else if o == nil {
 			owners[t.Name] = t
@@ -329,6 +329,28 @@ func (s Schema) resolveIndexes() error {
 	return nil
 }
 
+// needsIndexes returns how many indexes the table cannot do without.
+func (t *Table) needsIndexes() int {
+	n := 0
+	for i := range t.Indexes {
+		n += btoi(!t.Indexes[i].Advisory)
+	}
+	return n
+}
+
+// covers reports whether another index of the schema serves queries for the
+// columns.
+func (t *Table) covers(columns []string) bool {
+	if len(columns) == 1 {
+		if c := t.Column(columns[0]); c != nil && (c.Index || c.Unique) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(t.Indexes, func(o Index) bool {
+		return !o.Advisory && len(o.Columns) >= len(columns) && slices.Equal(o.Columns[:len(columns)], columns)
+	})
+}
+
 func (t *Table) resolveIndexes() error {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("db: index on table %q "+format, append([]any{t.Name}, args...)...)
@@ -336,8 +358,12 @@ func (t *Table) resolveIndexes() error {
 	var out []Index
 	for _, ix := range t.Indexes {
 		switch {
+		case ix.Advisory && t.covers(ix.Columns):
+			continue
 		case len(ix.Columns) == 0:
 			return fail("must include at least one column")
+		case ix.Advisory && ix.Unique:
+			return fail("cannot be both unique and advisory")
 		case len(ix.Columns) > maxIndexColumns:
 			return fail("can include at most %d columns so it works across supported databases", maxIndexColumns)
 		}
@@ -364,6 +390,10 @@ func (t *Table) resolveIndexes() error {
 		i := slices.IndexFunc(out, func(o Index) bool { return strings.EqualFold(o.Name, ix.Name) })
 		if i < 0 {
 			out = append(out, ix)
+		} else if ix.Advisory {
+			continue
+		} else if out[i].Advisory {
+			out[i] = ix
 		} else if o := out[i]; o.Unique != ix.Unique || !slices.Equal(o.Columns, ix.Columns) {
 			return fmt.Errorf("db: index name %q identifies more than one index on table %q", ix.Name, t.Name)
 		}

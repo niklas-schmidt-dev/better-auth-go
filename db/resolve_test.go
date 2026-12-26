@@ -210,6 +210,52 @@ func TestResolveSchemaRejects(t *testing.T) {
 	}
 }
 
+func TestAdvisoryIndex(t *testing.T) {
+	t.Parallel()
+	advisory := func(columns ...string) db.Index { return db.Index{Columns: columns, Advisory: true} }
+	table := func(name string, indexes ...db.Index) *db.Table {
+		indexed := text("c")
+		indexed.Index = true
+		return &db.Table{Key: name, Name: name, Columns: []*db.Column{text("a"), text("b"), indexed}, Indexes: indexes}
+	}
+	names := func(s db.Schema, key string) (out []string) {
+		for _, ix := range s.Table(key).Indexes {
+			out = append(out, ix.Name)
+		}
+		return out
+	}
+	for name, tt := range map[string]struct {
+		indexes []db.Index
+		options []db.Index
+		want    []string
+	}{
+		"alone":                   {[]db.Index{advisory("a")}, nil, []string{"t_a_idx"}},
+		"twice":                   {[]db.Index{advisory("a"), advisory("a")}, nil, []string{"t_a_idx"}},
+		"indexed column":          {[]db.Index{advisory("c")}, nil, nil},
+		"covered by an option":    {[]db.Index{advisory("a")}, []db.Index{{Name: "mine", Columns: []string{"a", "b"}}}, []string{"mine"}},
+		"not covered":             {[]db.Index{advisory("a")}, []db.Index{{Name: "mine", Columns: []string{"b", "a"}}}, []string{"t_a_idx", "mine"}},
+		"the name is used before": {[]db.Index{{Name: "t_a_idx", Columns: []string{"b"}}, advisory("a")}, nil, []string{"t_a_idx"}},
+		"the name is used after":  {[]db.Index{advisory("a")}, []db.Index{{Name: "t_a_idx", Columns: []string{"b"}}}, []string{"t_a_idx"}},
+	} {
+		s := resolve(t, db.SchemaOptions{Tables: map[string]db.TableOptions{"t": {Indexes: tt.options}}}, table("t", tt.indexes...))
+		if got := names(s, "t"); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+		if strings.HasPrefix(name, "the name") && s.Table("t").Indexes[0].Advisory {
+			t.Errorf("%s: the other index is lost", name)
+		}
+	}
+	// Tables that share storage may still have one.
+	other := table("u")
+	other.Name = "t"
+	resolve(t, db.SchemaOptions{}, table("t", advisory("a")), other)
+
+	unique := db.Index{Columns: []string{"a"}, Unique: true, Advisory: true}
+	if _, err := db.ResolveSchema(db.SchemaOptions{}, table("t", unique)); err == nil || !strings.Contains(err.Error(), "both unique and advisory") {
+		t.Errorf("unique: %v", err)
+	}
+}
+
 func TestIDStrategies(t *testing.T) {
 	t.Parallel()
 	insert := func(t *testing.T, ids db.IDs) (*env, string) {

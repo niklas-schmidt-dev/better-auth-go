@@ -679,6 +679,9 @@ func (c *check) tables(want map[string]table, got, before db.Schema) {
 			wanted = append(wanted, describe(ix.Fields, ix.Unique))
 		}
 		for _, ix := range g.Indexes {
+			if ix.Advisory {
+				continue // changes nothing but the speed
+			}
 			if slices.ContainsFunc(had.Indexes, func(o db.Index) bool { return slices.Equal(o.Columns, ix.Columns) }) {
 				continue
 			}

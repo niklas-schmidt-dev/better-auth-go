@@ -43,10 +43,15 @@ func populated(t *testing.T) *project {
 
 const refused = `Cannot add required column "plan" to populated table "account"`
 
-// TestGenerate compares the output with a snapshot of the TypeScript command line.
+// sqliteSchema is a snapshot of the TypeScript command line and the index that only
+// this one creates.
+func sqliteSchema(t *testing.T) string {
+	return read(t, "testdata/sqlite.sql") + "\n" + `create index "account_accountId_idx" on "account" ("accountId");` + "\n"
+}
+
 func TestGenerate(t *testing.T) {
 	t.Parallel()
-	want := read(t, "testdata/sqlite.sql")
+	want := sqliteSchema(t)
 	p := newProject(t)
 	if r := p.run(t, "generate").want(t, 0); r.stdout != want || r.stderr != "" {
 		t.Errorf("stdout = %s\nstderr = %s", r.stdout, r.stderr)
@@ -65,7 +70,7 @@ func TestGenerate(t *testing.T) {
 
 func TestGenerateFiles(t *testing.T) {
 	t.Parallel()
-	want := read(t, "testdata/sqlite.sql")
+	want := sqliteSchema(t)
 	p, dir := newProject(t), t.TempDir()
 	file := filepath.Join(dir, "sql", "auth.sql")
 	if r := p.run(t, "generate", "--output", file).want(t, 0, "Wrote "+file); r.stdout != "" {

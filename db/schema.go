@@ -103,6 +103,11 @@ type Index struct {
 	Name    string // derived from table and columns when empty; set in a resolved Schema
 	Columns []string
 	Unique  bool
+	// Advisory marks an index that only makes queries faster. A database that
+	// cannot index the columns as they are declared goes without it, as MySQL
+	// and SQL Server do for text of any length, and so does one that has an
+	// index for the same columns already.
+	Advisory bool
 }
 
 // Table describes one model. Key is the stable schema key ("user"); Name the

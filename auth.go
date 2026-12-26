@@ -429,9 +429,11 @@ func (a *Auth) setupDatabase(ctx context.Context) error {
 // coreTables returns the tables the configuration may need.
 func coreTables(c *Config) []*db.Table {
 	ordered := func(t *db.Table, order int) *db.Table { t.Order = order; return t }
+	accounts := db.TableOf[Account]()
+	accounts.Indexes = []db.Index{{Columns: []string{"accountId"}, Advisory: true}} // every social sign-in looks for one
 	tables := []*db.Table{
 		ordered(db.TableOf[User](), 1), ordered(db.TableOf[Session](), 2),
-		ordered(db.TableOf[Account](), 3), ordered(db.TableOf[Verification](), 4),
+		ordered(accounts, 3), ordered(db.TableOf[Verification](), 4),
 	}
 	if c.RateLimit.Storage == RateLimitDatabase {
 		tables = append(tables, db.TableOf[rateLimitRow]())

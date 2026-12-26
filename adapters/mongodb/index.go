@@ -102,6 +102,10 @@ func indexSpecs(t *db.Table) (columns, table []indexSpec) {
 			physical = append(physical, c.Physical())
 		}
 		s.name = cmp.Or(ix.Name, db.IndexName(t.Name, physical, ix.Unique))
+		if ix.Advisory {
+			columns = append(columns, s) // nothing has to wait for it
+			continue
+		}
 		table = append(table, s)
 	}
 	for _, c := range t.Columns {
