@@ -8,9 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 )
 
 // GetSessionInput has the options of [API.GetSession]. Which session it is
@@ -166,7 +165,7 @@ func (a *Auth) revokeOtherSessions(ctx context.Context, r *Request, _ *None) (St
 	}
 	sessions = slices.DeleteFunc(sessions, func(s Session) bool { return s.Token == r.session.Session.Token })
 	// One by one, so that a hook that keeps a session keeps only that.
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.SetLimit(4)
 	for i := range sessions {
 		g.Go(func() error { return a.Sessions.Delete(ctx, sessions[i].Token) })

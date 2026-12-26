@@ -7,11 +7,10 @@ import (
 	"net/http"
 	"slices"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
@@ -566,7 +565,7 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 	out := &FullOrganization{Organization: *p.public(o, organizationExtra)}
 	of := db.Eq("organizationId", o.ID)
 	// Inside a transaction these run one after the other.
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.Go(func() error {
 		query := []db.Query{of}
 		limit := int(in.MembersLimit)

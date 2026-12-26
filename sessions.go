@@ -8,9 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/keylock"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
@@ -745,7 +744,7 @@ func (s *Sessions) refreshUser(ctx context.Context, u *User) error {
 	}
 	defer unlock()
 	t := time.Now()
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.SetLimit(8)
 	for _, ref := range refs {
 		if ref.ExpiresAt <= t.UnixMilli() {

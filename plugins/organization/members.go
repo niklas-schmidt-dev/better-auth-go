@@ -7,11 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/listing"
@@ -563,7 +562,7 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 		page = append(page, listing.Sort(c, in.SortDirection))
 	}
 	out := ListMembersResult{}
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.Go(func() (err error) {
 		out.Total, err = p.Auth().DB().Count[Member](ctx, where...)
 		return err

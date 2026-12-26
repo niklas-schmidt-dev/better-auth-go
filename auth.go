@@ -22,6 +22,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/adapters/memory"
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/keylock"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
@@ -105,15 +106,23 @@ type Auth struct {
 	order     []string               // names in the order of registration
 	routes    routes
 
-	setupErrs  []error
-	background sync.WaitGroup
+	setupErrs []error
+
+	background struct {
+		mu      sync.Mutex
+		closing bool // no more goroutines
+		running sync.WaitGroup
+	}
+	closing  sync.Once
+	closed   chan struct{} // closed when everything is released
+	closeErr error
 }
 
 // New builds a server from cfg. It resolves the schema, connects to the
 // database and initializes plugins, but does not change the database; see
 // [Auth.PlanMigration].
 func New(ctx context.Context, cfg Config) (*Auth, error) {
-	a := &Auth{config: cfg, errorCodes: map[string][]*Error{}, endpoints: map[string]AnyEndpoint{}}
+	a := &Auth{config: cfg, errorCodes: map[string][]*Error{}, endpoints: map[string]AnyEndpoint{}, closed: make(chan struct{})}
 	a.config.Plugins = slices.Clone(cfg.Plugins)
 	if err := a.setup(ctx); err != nil {
 		// The database may be open and plugins may have started work already.
@@ -472,39 +481,67 @@ func (a *Auth) orderedEndpoints() []AnyEndpoint {
 	return out
 }
 
-// Close waits for background work until ctx is done and releases what plugins
-// hold. It does not close the database pool the application passed in.
+// Close waits for background work, then releases what plugins hold and stops the
+// work of the database adapter. It does not close the database pool the
+// application passed in. If ctx ends first, Close returns and the rest happens
+// when the work is done; another call waits for that. Everything is released
+// once, however often Close is called.
 func (a *Auth) Close(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() { a.background.Wait(); close(done) }()
-	var errs []error
+	a.closing.Do(func() {
+		a.background.mu.Lock()
+		a.background.closing = true
+		a.background.mu.Unlock()
+		ctx := context.WithoutCancel(ctx)
+		go func() {
+			defer close(a.closed)
+			a.background.running.Wait()
+			var errs []error
+			for _, f := range a.onClose {
+				if p := group.Catch(func() { errs = append(errs, f(ctx)) }); p != nil {
+					errs = append(errs, p)
+				}
+			}
+			a.closeErr = errors.Join(errs...)
+		}()
+	})
 	select {
-	case <-done:
+	case <-a.closed:
+		return a.closeErr
 	case <-ctx.Done():
-		errs = append(errs, context.Cause(ctx))
+		return context.Cause(ctx)
 	}
-	for _, f := range a.onClose {
-		errs = append(errs, f(ctx))
-	}
-	return errors.Join(errs...)
 }
 
 // Background runs work such as sending mail. By default it runs right away and
 // the response waits for it; with Advanced.RunInBackground it runs in a
 // goroutine that Close waits for. Errors are logged, since the operation that
-// caused the work has succeeded.
+// caused the work has succeeded, and so is a panic in the goroutine. Work that
+// starts after Close runs right away.
 func (a *Auth) Background(ctx context.Context, name string, f func(ctx context.Context) error) {
 	run := func(ctx context.Context) {
 		if err := f(ctx); err != nil {
 			a.log.ErrorContext(ctx, "background task failed", "task", name, "error", err)
 		}
 	}
-	if !a.config.Advanced.RunInBackground {
+	if !a.config.Advanced.RunInBackground || !a.goBackground(func() {
+		ctx := db.WithoutTx(context.WithoutCancel(ctx))
+		if p := group.Catch(func() { run(ctx) }); p != nil {
+			a.log.ErrorContext(ctx, "background task failed", "task", name, "error", p)
+		}
+	}) {
 		run(ctx)
-		return
 	}
-	ctx = db.WithoutTx(context.WithoutCancel(ctx))
-	a.background.Go(func() { run(ctx) })
+}
+
+// goBackground runs f in a goroutine, unless Close waits for them already.
+func (a *Auth) goBackground(f func()) bool {
+	a.background.mu.Lock()
+	defer a.background.mu.Unlock()
+	if a.background.closing {
+		return false
+	}
+	a.background.running.Go(f)
+	return true
 }
 
 // Config returns the configuration with defaults filled in. It must not be

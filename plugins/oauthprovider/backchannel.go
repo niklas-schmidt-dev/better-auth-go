@@ -8,11 +8,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
@@ -193,17 +193,17 @@ func (p *Plugin) applyEnd(ctx context.Context, e *endedSession) error {
 	if err != nil {
 		return err
 	}
-	var wg sync.WaitGroup
+	var work group.Group
 	for _, c := range e.clients {
-		wg.Go(func() {
+		work.Go(func() error {
 			err := p.tellClient(ctx, e, c, jwt.SignOptions{Key: key, Type: logoutTokenType})
 			if err != nil {
 				log.WarnContext(ctx, "back-channel logout failed", "client", c.client.ClientID, "error", err)
 			}
+			return nil
 		})
 	}
-	wg.Wait()
-	return nil
+	return work.Wait()
 }
 
 func (p *Plugin) tellClient(ctx context.Context, e *endedSession, c endedClient, o jwt.SignOptions) error {
