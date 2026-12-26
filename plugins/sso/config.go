@@ -195,7 +195,8 @@ type SAMLOptions struct {
 	LogoutRequestExpiresIn time.Duration
 	// RequireSignedLogoutRequests and RequireSignedLogoutResponses refuse messages
 	// without a valid signature. Without them anybody who knows the name of a user
-	// can end the session.
+	// can end the session. The server logs a warning if SingleLogout is on without
+	// the first one.
 	RequireSignedLogoutRequests  bool
 	RequireSignedLogoutResponses bool
 }
