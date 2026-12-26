@@ -351,7 +351,7 @@ func noProfile(err error) error { return fmt.Errorf("%w: %w", oauth.ErrNoProfile
 
 // fetch sends a request for profile data and decodes the response into out.
 // These requests follow redirects, since some providers move users to a
-// regional host.
+// regional host. The access token stays on the origin, see [oauth.Fetcher].
 func (p *provider) fetch(req *http.Request, out any) error {
 	f := oauth.Fetcher{Client: p.cfg.HTTPClient, FollowRedirects: true}
 	if err := f.JSON(req, out); err != nil {
