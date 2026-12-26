@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
@@ -52,18 +52,9 @@ func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput
 	if err := a.CheckPasswordLength(ctx, in.Password); err != nil {
 		return SignInEmailResult{}, err
 	}
-	user, accounts, err := a.Users.ByEmailWithAccounts(ctx, strings.ToLower(in.Email))
-	if err != nil && !errors.Is(err, db.ErrNotFound) {
+	user, hash, err := a.userWithPassword(ctx, strings.ToLower(in.Email))
+	if err != nil {
 		return SignInEmailResult{}, err
-	}
-	hash := ""
-	if user != nil {
-		i := slices.IndexFunc(accounts, func(acc Account) bool {
-			return acc.ProviderID == CredentialProvider && acc.AccountID == user.ID
-		})
-		if i >= 0 && accounts[i].Password != nil {
-			hash = *accounts[i].Password
-		}
 	}
 	if hash == "" {
 		// Takes as long as a wrong password, so that response times do not
@@ -104,6 +95,46 @@ func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput
 		r.ResponseHeader().Set("Location", callbackURL)
 	}
 	return SignInEmailResult{Redirect: callbackURL != "", Token: session.Token, URL: in.CallbackURL, User: a.PublicUser(user)}, nil
+}
+
+// userWithPassword returns the user with an address and the hash of their password. The
+// hash is empty if there is no such user, or one without a password.
+func (a *Auth) userWithPassword(ctx context.Context, email string) (u *User, hash string, err error) {
+	isCredential := func(acc *Account) bool { return acc.ProviderID == CredentialProvider && acc.AccountID == u.ID }
+	switch a.conn.Driver().Name() {
+	case "postgres", "mysql", "mssql":
+		// One query saves a round trip to these servers, which find the user first. MongoDB
+		// would look up the user of every account.
+		var acc *Account
+		acc, u, err = a.conn.FirstJoin[Account, User](ctx, db.On{Left: "userId", Right: "id"},
+			db.Eq("providerId", CredentialProvider), db.Joined(db.Eq("email", js.ToLower(email))))
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, "", nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if sameEmail(u.Email, email) && isCredential(acc) && acc.Password != nil {
+			return u, *acc.Password, nil
+		}
+		// The equality of the database may be looser, or the user has several such accounts.
+	}
+	u, accounts, err := a.Users.ByEmailWithAccounts(ctx, email)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	for i := range accounts {
+		if isCredential(&accounts[i]) {
+			if p := accounts[i].Password; p != nil {
+				hash = *p
+			}
+			break
+		}
+	}
+	return u, hash, nil
 }
 
 // RequireVerifiedEmail refuses to sign in a user whose address is not verified
