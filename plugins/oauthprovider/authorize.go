@@ -371,8 +371,7 @@ func (a *authorizer) grant(ctx context.Context) (RedirectResult, error) {
 		if err != nil {
 			return RedirectResult{}, err
 		}
-		if consent == nil || !containsAll(consent.Scopes, a.scopes) || !containsAll(consent.Resources, resources) ||
-			!containsAll(consent.UserInfo, a.claims.userInfoClaims(p.supportedClaims())) {
+		if consent == nil || !consent.covers(a.scopes, resources, a.claims.userInfoClaims(p.supportedClaims())) {
 			return askUser()
 		}
 	}

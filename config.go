@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
@@ -92,6 +93,10 @@ type Config struct {
 	Trace TraceFunc
 	// HTTPClient sends all outgoing requests that have no client of their own.
 	HTTPClient *http.Client
+	// LookupHost returns the addresses of a host before the server connects to it
+	// on behalf of somebody else, see [Auth.PublicClient]. The default is that of
+	// net.DefaultResolver.
+	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // DynamicBaseURLConfig is the base URL of a server that is reached under several

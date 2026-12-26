@@ -4,7 +4,7 @@ A Go server for [Better Auth](https://better-auth.com). Your frontend keeps the
 official JavaScript client. Your backend is Go, with no Node.js process next to
 it.
 
-It follows Better Auth **1.7.32** and uses the same routes, JSON, cookies,
+It follows Better Auth **1.8.0-beta.13** and uses the same routes, JSON, cookies,
 database tables and crypto formats. You can point a Go server at the database
 of an existing Better Auth installation, and sessions, passwords and passkeys
 keep working.
@@ -164,7 +164,7 @@ repository, so you can run them yourself.
 |---|---|
 | [conformance](conformance) | The official JavaScript client runs over 500 scenario runs against both servers. Status, headers, cookies, bodies, redirects, mails and database rows have to be equal. In some of them both servers share one database. |
 | [parity/REPORT.md](parity/REPORT.md) | Maps each of the 8179 test cases in the Better Auth repository to the Go test that covers it, or to the reason why it does not apply. |
-| [upstream/1.7.32/manifest.json](upstream/1.7.32/manifest.json) | Endpoints, input schemas, tables, error codes, cookies and rate limits, read from the npm package. A Go test compares them with this server. |
+| [upstream/1.8.0-beta.13/manifest.json](upstream/1.8.0-beta.13/manifest.json) | Endpoints, input schemas, tables, error codes, cookies and rate limits, read from the npm package. A Go test compares them with this server. |
 
 The servers differ on purpose in a few places, for example where upstream
 answers 500 to a wrong type and Go answers 400. The full list with reasons is

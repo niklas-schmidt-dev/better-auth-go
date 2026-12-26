@@ -205,6 +205,10 @@ type Policy struct {
 	UpdateUserInfo           bool
 	AllowIDPInitiated        bool
 	RequireNonce             bool
+	// RequireIssuedNonce accepts a directly posted ID token only with a nonce that
+	// the server has issued for it. The nonce works once, so somebody who gets hold
+	// of a token cannot use it again.
+	RequireIssuedNonce bool
 	// AccountFields computes additional account columns.
 	AccountFields func(ctx context.Context, tokens *Tokens, profile *Profile) (map[string]any, error)
 }

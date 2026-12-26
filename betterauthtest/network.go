@@ -2,10 +2,13 @@ package betterauthtest
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -64,6 +67,19 @@ func (n *Network) handler(host string) http.Handler {
 // Client returns an HTTP client that uses the network, for
 // betterauth.Config.HTTPClient and the clients of providers.
 func (n *Network) Client() *http.Client { return &http.Client{Transport: n} }
+
+// LookupHost gives every host with a handler the same public address, for
+// betterauth.Config.LookupHost.
+func (n *Network) LookupHost(_ context.Context, host string) ([]netip.Addr, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for known := range n.hosts {
+		if name, _, err := net.SplitHostPort(known); known == strings.ToLower(host) || err == nil && name == strings.ToLower(host) {
+			return []netip.Addr{netip.AddrFrom4([4]byte{93, 184, 215, 14})}, nil
+		}
+	}
+	return nil, &net.DNSError{Err: "betterauthtest: no handler for the host", Name: host, IsNotFound: true}
+}
 
 // Requests returns the requests to a host, or all with "", oldest first.
 func (n *Network) Requests(host string) []OutgoingRequest {

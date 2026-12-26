@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -52,7 +53,21 @@ func (env *Environment) Send(kind string, m Message) {
 
 // LookupTXT replaces net.LookupTXT.
 func (env *Environment) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, env.egress+"/dns/txt/"+name, nil)
+	return env.lookup(ctx, "txt", name)
+}
+
+// LookupIP replaces the lookup of addresses.
+func (env *Environment) LookupIP(ctx context.Context, name string) ([]netip.Addr, error) {
+	records, err := env.lookup(ctx, "ip", name)
+	addresses := make([]netip.Addr, 0, len(records))
+	for _, r := range records {
+		addresses = append(addresses, netip.MustParseAddr(r))
+	}
+	return addresses, err
+}
+
+func (env *Environment) lookup(ctx context.Context, kind, name string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, env.egress+"/dns/"+kind+"/"+name, nil)
 	if err != nil {
 		return nil, err
 	}

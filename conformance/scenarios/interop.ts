@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { Authenticator, totp } from "../src/authenticator.ts";
+import { decideDevice } from "../src/flows.ts";
 import { interop, password } from "../src/scenario.ts";
 import { SAMLIdentityProvider } from "../src/world/saml.ts";
 
@@ -93,6 +94,15 @@ for (const config of ["social-linking", "secure"]) {
 		t.check(t.data(await a.client.getAccessToken({ accountId: account.id })).accessToken === refreshed, "and encrypted for the first server");
 	});
 }
+
+interop("social-nonce", "issued nonces", async (t) => {
+	const { nonce } = t.status(await t.first.browser().request("/id-token/nonce", { json: { provider: "google" } }), 200).body;
+	const json = { provider: "google", idToken: { token: await t.world.idp.idToken("google-id", { ...t.world.idp.claims, nonce }, "https://accounts.google.com"), nonce } };
+	const b = t.second.browser();
+	t.status(await b.request("/sign-in/social", { json }), 200);
+	t.check(t.data(await b.client.getSession()).user.email === "idp.user@example.com", "the second server accepts the nonce");
+	t.status(await t.first.browser().request("/sign-in/social", { json }), 400);
+});
 
 interop("social-cookie-state", "encrypted cookies", async (t) => {
 	const a = t.first.browser();
@@ -266,8 +276,7 @@ interop("oauth-device", "codes and tokens", async (t) => {
 	const code = t.status(await t.first.browser().request("/device/code", { form: { client_id, scope: "openid offline_access" }, headers: machine }), 200).body;
 	const phone = t.second.browser();
 	await t.signUp(phone);
-	t.check(t.status(await phone.request("/device", { query: { user_code: code.user_code } }), 200).body.client_id === client_id, "the page shows the client");
-	t.status(await phone.request("/device/approve", { json: { userCode: code.user_code } }), 200);
+	await decideDevice(t, phone, code.user_code);
 	const tokens = t.status(await t.second.browser().request("/oauth2/token", { form: { grant_type, client_id, device_code: code.device_code }, headers: machine }), 200).body;
 	t.status(await t.first.browser().request("/oauth2/token", { form: { grant_type: "refresh_token", client_id, refresh_token: tokens.refresh_token }, headers: machine }), 200);
 });

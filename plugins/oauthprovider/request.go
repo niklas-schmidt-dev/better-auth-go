@@ -240,6 +240,10 @@ type CodeGrant struct {
 	Resources []string
 	// AuthTime is in milliseconds.
 	AuthTime int64
+	// AuthContext is that of the approval.
+	AuthContext AuthContext
+	// ServerData is CodeInput.ServerData.
+	ServerData map[string]any
 }
 
 type codeGrantJSON struct {

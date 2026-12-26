@@ -73,6 +73,9 @@ type Config struct {
 	DisableImplicitSignUp bool
 	// DisableIDTokenSignIn rejects directly posted ID tokens.
 	DisableIDTokenSignIn bool
+	// RequireIssuedNonce accepts a directly posted ID token only with a nonce from
+	// API.IssueIDTokenNonce, which works once.
+	RequireIssuedNonce bool
 	// RequireEmailVerification creates no session until the user's email address is
 	// verified. Some providers never report it as verified.
 	RequireEmailVerification bool

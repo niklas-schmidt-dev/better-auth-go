@@ -85,7 +85,6 @@ type Plugin struct {
 	API API
 
 	config Config
-	factor secondFactor // or nil
 }
 
 // New creates the plugin.
@@ -112,7 +111,6 @@ func (*Plugin) ID() string { return "anonymous" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.factor, _ = reg.Plugin[secondFactor]()
 	reg.Tables(&db.Table{Key: "user", Columns: []*db.Column{{
 		Name: column, Kind: db.KindBool, Nullable: true, ReadOnly: true,
 		Default: func() any { return false }, DefaultConst: true,

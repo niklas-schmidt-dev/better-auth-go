@@ -76,9 +76,9 @@ func TestSignInMethods(t *testing.T) {
 		texts betterauthtest.Recorder[phonenumber.Message]
 		otps  betterauthtest.Recorder[twofactor.Message]
 	}
-	idToken := func(t *testing.T, s *server) string {
+	idToken := func(t *testing.T, s *server, claims object) string {
 		s.Google.SetUser(object{"sub": "1", "email": ada.Email, "email_verified": true, "name": ada.Name})
-		token, err := s.Google.IDToken(nil)
+		token, err := s.Google.IDToken(claims)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,14 +111,15 @@ func TestSignInMethods(t *testing.T) {
 			c.Post(t, "/phone-number/verify", object{"phoneNumber": phone, "code": s.texts.Last(t).Code}).Want(t, 200)
 		},
 		"/sign-in/social": func(t *testing.T, s *server, c *betterauthtest.Client) {
-			c.Post(t, "/sign-in/social", object{"provider": "google", "idToken": object{"token": idToken(t, s)}}).Want(t, 200)
+			c.Post(t, "/sign-in/social", object{"provider": "google", "idToken": object{"token": idToken(t, s, nil)}}).Want(t, 200)
 		},
 		"/callback/{id}": func(t *testing.T, s *server, c *betterauthtest.Client) {
-			idToken(t, s)
+			idToken(t, s, nil)
 			c.SignInSocial(t, "google", "/home")
 		},
 		"/one-tap/callback": func(t *testing.T, s *server, c *betterauthtest.Client) {
-			c.Post(t, "/one-tap/callback", object{"idToken": idToken(t, s)}).Want(t, 200)
+			nonce := c.Post(t, "/one-tap/nonce", nil).Want(t, 200).Decode[betterauth.NonceResult](t).Nonce
+			c.Post(t, "/one-tap/callback", object{"idToken": idToken(t, s, object{"nonce": nonce}), "nonce": nonce}).Want(t, 200)
 		},
 		"/magic-link/verify": func(t *testing.T, s *server, c *betterauthtest.Client) {
 			c.Post(t, "/sign-in/magic-link", object{"email": ada.Email}).Want(t, 200)

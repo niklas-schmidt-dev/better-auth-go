@@ -732,7 +732,7 @@ func TestReuseInterval(t *testing.T) {
 		e := start(t, func(c *config) {
 			anyResource(c)
 			c.ReuseInterval = 30 * time.Second
-			c.ResponseFields = func(ctx context.Context, in oauthprovider.ResponseInput) (map[string]any, error) {
+			c.ResponseFields = func(ctx context.Context, in oauthprovider.Issuance) (map[string]any, error) {
 				if in.GrantType != oauth.GrantRefreshToken {
 					return nil, nil
 				}
@@ -1161,7 +1161,7 @@ func TestResponseFields(t *testing.T) {
 	t.Parallel()
 	e := start(t, func(c *config) {
 		withScopes("service:read")(c)
-		c.ResponseFields = func(_ context.Context, in oauthprovider.ResponseInput) (map[string]any, error) {
+		c.ResponseFields = func(_ context.Context, in oauthprovider.Issuance) (map[string]any, error) {
 			return map[string]any{"server_time": "2024-01-01", "grant": in.GrantType, "code": in.Code != nil, "access_token": "ignored", "token_type": "ignored", "scope": "ignored"}, nil
 		}
 	})

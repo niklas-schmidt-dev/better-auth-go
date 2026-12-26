@@ -235,6 +235,29 @@ func (p *Plugin) deleteTokens(ctx context.Context, of ...db.Query) error {
 	return nil
 }
 
+// revokeConsent ends the grants that were made under a consent. If it fails, the
+// tokens are still there, and so has to be the consent.
+func (p *Plugin) revokeConsent(ctx context.Context, c *Consent) error {
+	reference := db.Eq("referenceId", text(c.ReferenceID))
+	if text(c.ReferenceID) == "" {
+		reference = db.Or(db.Eq("referenceId", nil), db.Eq("referenceId", ""))
+	}
+	return p.revokeGrants(ctx, db.Eq("clientId", c.ClientID), db.Eq("userId", text(c.UserID)), reference)
+}
+
+// revokeUser ends all grants of a user.
+func (p *Plugin) revokeUser(ctx context.Context, userID string) error {
+	return p.revokeGrants(ctx, db.Eq("userId", userID))
+}
+
+func (p *Plugin) revokeGrants(ctx context.Context, of ...db.Query) error {
+	if err := p.deleteTokens(ctx, of...); err != nil {
+		return err
+	}
+	_, err := p.Auth().DB().Delete[AccessToken](ctx, of...)
+	return err
+}
+
 // forgetGrants ends everything that whoever has registered a user with the address
 // of somebody else has granted to clients.
 func (p *Plugin) forgetGrants(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
@@ -242,14 +265,10 @@ func (p *Plugin) forgetGrants(ctx context.Context, u *betterauth.Update[betterau
 	if err != nil {
 		return err
 	}
-	of := db.Eq("userId", user.ID)
-	if err := p.deleteTokens(ctx, of); err != nil {
+	if err := p.revokeUser(ctx, user.ID); err != nil {
 		return err
 	}
-	if _, err := p.Auth().DB().Delete[AccessToken](ctx, of); err != nil {
-		return err
-	}
-	_, err = p.Auth().DB().Delete[Consent](ctx, of)
+	_, err = p.Auth().DB().Delete[Consent](ctx, db.Eq("userId", user.ID))
 	return err
 }
 

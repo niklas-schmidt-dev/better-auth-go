@@ -251,6 +251,53 @@ scenario("social", "sign in with an id token", async (t) => {
 	t.data(await linker.client.listAccounts());
 });
 
+scenario("social-nonce", "id token with an issued nonce", async (t) => {
+	const issue = async (provider: string, label?: string) => t.browser().request("/id-token/nonce", { json: { provider }, label });
+	const nonceFor = async (provider = "google"): Promise<string> => t.status(await issue(provider), 200).body.nonce;
+	const token = (claims: Record<string, unknown> = {}) => t.world.idp.idToken("google-id", { ...t.world.idp.claims, ...claims }, "https://accounts.google.com");
+	const signIn = async (idToken: Record<string, unknown>, label: string, provider = "google") => t.browser().request("/sign-in/social", { json: { provider, idToken }, label });
+
+	const nonce = await nonceFor();
+	t.check(/^[a-zA-Z0-9]{32}$/.test(nonce), `the form of the nonce, got ${nonce}`);
+	const first = { token: await token({ nonce }), nonce };
+	t.status(await signIn(first, "issued nonce"), 200);
+	t.status(await signIn(first, "nonce used twice"), 400);
+	await signIn({ token: await token() }, "no nonce");
+	await signIn({ token: await token({ nonce: "" }), nonce: "" }, "empty nonce");
+	await signIn({ token: await token({ nonce: "n1" }), nonce: "n1" }, "malformed nonce");
+	const unknown = "a".repeat(32);
+	await signIn({ token: await token({ nonce: unknown }), nonce: unknown }, "unknown nonce");
+	const foreign = await nonceFor("apple");
+	await signIn({ token: await token({ nonce: foreign }), nonce: foreign }, "nonce for another provider");
+
+	// An attempt that fails uses the nonce up.
+	const spent = await nonceFor();
+	t.status(await signIn({ token: await token({ nonce: "other" }), nonce: spent }, "token for another nonce"), 401);
+	t.status(await signIn({ token: await token({ nonce: spent }), nonce: spent }, "after a failed attempt"), 400);
+	const old = await nonceFor();
+	await t.advance("6m");
+	const late = await token({ nonce: old });
+	t.status(await signIn({ token: late, nonce: old }, "expired nonce"), 400);
+
+	const linker = t.browser();
+	await t.signUp(linker, "carol@example.com");
+	const link = async (idToken: Record<string, unknown>, label: string) => linker.request("/link-social", { json: { provider: "google", idToken }, label });
+	const carol = { sub: "carol", email: "carol@example.com" };
+	await link({ token: await token(carol) }, "link without a nonce");
+	const linking = await nonceFor();
+	const linked = { token: await token({ ...carol, nonce: linking }), nonce: linking };
+	t.status(await link(linked, "link"), 200);
+	await link(linked, "link again");
+	t.data(await linker.client.listAccounts());
+
+	await issue("facebook", "provider without the option");
+	await issue("github", "provider that is not configured");
+	await issue("nobody", "provider that does not exist");
+	await t.browser().request("/id-token/nonce", { json: {}, label: "no provider" });
+	await signIn({ token: "opaque", nonce: "n1" }, "opaque token with a nonce", "facebook");
+	t.observe("nonces that are left", (await t.db.rows("verification")).map((row) => row.value).sort());
+});
+
 scenario("social", "account info and delete user", async (t) => {
 	const browser = t.browser();
 	await social(t, browser, "github");

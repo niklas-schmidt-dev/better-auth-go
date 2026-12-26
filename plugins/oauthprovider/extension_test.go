@@ -99,7 +99,7 @@ func newWallet(t *testing.T) *wallet {
 		ClientAuth: map[string]oauthprovider.ClientAuthenticator{walletMethod: {
 			AssertionTypes: []string{walletType},
 			Authenticate: func(ctx context.Context, a oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
-				_ = w.audiences.Record(ctx, a.Audience)
+				_ = w.audiences.Record(ctx, strings.Join(a.Audiences, " "))
 				if a.Token != "assertion:"+a.ClientID {
 					return nil, oauthprovider.Error(401, "invalid_client", "invalid test assertion")
 				}

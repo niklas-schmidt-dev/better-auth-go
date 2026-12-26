@@ -132,6 +132,7 @@ func (p *provider) Policy() oauth.Policy {
 		DisableSignUp:            p.cfg.DisableSignUp,
 		DisableImplicitSignUp:    p.cfg.DisableImplicitSignUp,
 		DisableIDTokenSignIn:     p.cfg.DisableIDTokenSignIn,
+		RequireIssuedNonce:       p.cfg.RequireIssuedNonce,
 		RequireEmailVerification: p.cfg.RequireEmailVerification,
 		UpdateUserInfo:           p.cfg.UpdateUserInfo,
 		AccountFields:            p.cfg.AccountFields,

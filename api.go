@@ -19,6 +19,10 @@ type API struct {
 	// ID token. CallbackOAuth is where the provider sends the user afterwards.
 	SignInSocial  *Endpoint[SignInSocialInput, SignInSocialResult]
 	CallbackOAuth *Endpoint[OAuthCallbackInput, None]
+	// IssueIDTokenNonce returns a nonce for an ID token of a provider with
+	// oauth.Policy.RequireIssuedNonce. The application passes it to the SDK of the
+	// provider, and then with the token to SignInSocial or LinkSocialAccount.
+	IssueIDTokenNonce *Endpoint[IDTokenNonceInput, NonceResult]
 
 	// GetSession returns the session of the request, or nil.
 	GetSession          *Endpoint[GetSessionInput, *GetSessionResult]

@@ -1,10 +1,7 @@
 [
   {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "should list all accounts", "go": ".:TestListAccounts"},
   {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "does not link a provider when the initiating session was revoked during the redirect", "go": [".:TestLinkSession/ends_during_the_redirect", ".:TestOAuthStateSealed"]},
-  {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "links a provider when the state carries no initiating session token", "go": ".:TestLinkSession/is_not_in_the_state"},
   {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "rejects social-link initiation from a revoked cached session", "go": ".:TestLinkSession/lives_on_in_the_cache_only"},
-  {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "links an ID token with a live session", "go": ".:TestLinkSession/lives_on_in_the_cache_only"},
-  {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "refuses to link an ID token from a revoked cached session", "go": ".:TestLinkSession/lives_on_in_the_cache_only"},
   {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "links a provider after the OAuth link-token key rotates", "go": ".:TestLinkSession/secret_rotates_during_the_redirect"},
   {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "should link first account", "go": ".:TestLinkSocial/same_address"},
   {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "should encrypt access token and refresh token", "go": ".:TestTokenEncryption"},
@@ -170,5 +167,17 @@
   {"file": "packages/better-auth/src/social.test.ts", "title": "includes `include_granted_scopes=true` when explicitly enabled", "go": ".:TestSignInSocialRequest/granted_scopes"},
   {"file": "packages/better-auth/src/social.test.ts", "title": "lets additionalParams disable `include_granted_scopes` for a single flow", "go": ".:TestSignInSocialRequest/granted_scopes"},
   {"file": "packages/better-auth/src/social.test.ts", "title": "omits `include_granted_scopes` from the authorization URL when disabled", "go": ".:TestSignInSocialRequest/granted_scopes"},
-  {"file": "packages/better-auth/src/social.test.ts", "title": "lets additionalParams re-enable `include_granted_scopes` for a single flow", "go": ".:TestSignInSocialRequest/granted_scopes"}
+  {"file": "packages/better-auth/src/social.test.ts", "title": "lets additionalParams re-enable `include_granted_scopes` for a single flow", "go": ".:TestSignInSocialRequest/granted_scopes"},
+  {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "account > refuses a link whose state carries no initiating session token", "go": ".:TestLinkSession/is_not_in_the_state"},
+  {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "account > links with an ID token from a live session", "go": ".:TestLinkSession/lives_on_in_the_cache_only"},
+  {"file": "packages/better-auth/src/api/routes/account.test.ts", "title": "account > refuses ID-token linking from a revoked cached session", "go": ".:TestLinkSession/lives_on_in_the_cache_only"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > signs in with an issued nonce that matches the token's nonce claim", "go": ".:TestIDTokenNonce/works_once"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > rejects a sign-in without a nonce", "go": ".:TestIDTokenNonce/not_issued"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > rejects a nonce the server did not issue, even when it matches the claim", "go": ".:TestIDTokenNonce/not_issued"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > consumes the nonce, so the same token and nonce cannot be used twice", "go": ".:TestIDTokenNonce/works_once"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > rejects a token whose nonce claim differs from the issued nonce", "go": ".:TestIDTokenNonce/another_claim"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > does not issue nonces for a provider that has not opted in", "go": ".:TestIDTokenNonce/other_providers"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > requires an issued nonce when linking an account with an id token", "go": ".:TestIDTokenNonce/link"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce > issues and consumes nonces through secondary storage", "go": ".:TestIDTokenNonce/secondary_storage"},
+  {"file": "packages/better-auth/src/api/routes/id-token-nonce.test.ts", "title": "server-issued id_token nonce vetoed by a verification hook > refuses to return a nonce that was not stored", "go": ".:TestIDTokenNonce/refused_by_a_hook"}
 ]

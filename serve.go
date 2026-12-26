@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -329,19 +330,43 @@ func (a *Auth) run(ctx context.Context, r *Request) (out any, err error) {
 		}
 		r.fail(r.err)
 	}
-	for _, h := range a.after {
+	if err := a.runAfter(ctx, r, a.after); err != nil {
+		return nil, err
+	}
+	var last []hook
+	for _, h := range a.afterAll {
+		if h.match(r) {
+			last = append(last, h)
+		}
+	}
+	if len(last) > 1 {
+		// What the endpoint has set, such as a session cookie, would be of no use.
+		r.response = nil
+		return nil, StatusError(http.StatusInternalServerError, "Several plugins want to complete this request.").
+			Because(fmt.Errorf("Registry.AfterAll: hooks of %s and %s match", last[0].source, last[1].source))
+	}
+	if err := a.runAfter(ctx, r, last); err != nil {
+		return nil, err
+	}
+	return r.result, r.err
+}
+
+// runAfter runs the hooks that match. Its error is a failure, while an answer of a
+// hook becomes the outcome of the request.
+func (a *Auth) runAfter(ctx context.Context, r *Request, hooks []hook) error {
+	for _, h := range hooks {
 		if !h.match(r) {
 			continue
 		}
 		if err := a.runHook(ctx, r, "after", h); err != nil {
 			if !isPublic(err) {
-				return nil, err
+				return err
 			}
 			r.result, r.err = nil, err
 			r.fail(err)
 		}
 	}
-	return r.result, r.err
+	return nil
 }
 
 // runBefore runs a hook with response headers of its own. If it refuses the

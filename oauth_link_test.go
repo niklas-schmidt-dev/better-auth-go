@@ -428,7 +428,14 @@ func TestLinkSession(t *testing.T) {
 		if _, err := srv.Verifications.Update(t.Context(), id, db.Patch{"value": string(value)}); err != nil {
 			t.Fatal(err)
 		}
-		oauthWant(t, browser.Open(t, oauthApprove(t, srv, start)), "/done")
+		oauthWant(t, browser.Open(t, oauthApprove(t, srv, start)), "/failed?error=unable_to_link_account")
+	})
+	t.Run("only in cookies", func(t *testing.T) {
+		t.Parallel()
+		srv := betterauthtest.New(t, func(c *betterauth.Config) { different(c); c.Database = nil })
+		browser := srv.SignIn(t)
+		// There is no session that could have ended, so its token stays out of the state.
+		oauthWant(t, browser.Open(t, oauthApprove(t, srv, oauthBegin(t, browser, "/link-social", "google", nil))), "/done")
 	})
 	t.Run("secret rotates during the redirect", func(t *testing.T) {
 		t.Parallel()

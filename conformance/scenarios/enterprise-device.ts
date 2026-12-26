@@ -1,4 +1,5 @@
 import type { Browser } from "../src/browser.ts";
+import { decideDevice } from "../src/flows.ts";
 import { type Context, scenario } from "../src/scenario.ts";
 
 const grant = "urn:ietf:params:oauth:grant-type:device_code";
@@ -12,7 +13,7 @@ async function tv(t: Context, admin: Browser, body: Record<string, unknown> = {}
 async function approved(t: Context, device: Browser, phone: Browser, form: Record<string, string>, headers: Record<string, string | null> = machine): Promise<string> {
 	const started = t.status(await device.request("/device/code", { form, headers }), 200).body;
 	await phone.request("/device", { query: { user_code: started.user_code } });
-	t.status(await phone.request("/device/approve", { json: { userCode: started.user_code } }), 200);
+	await decideDevice(t, phone, started.user_code);
 	return started.device_code;
 }
 
@@ -78,7 +79,8 @@ scenario("oauth-device", "polls and their refusals", async (t) => {
 	await poll("pending", { client_id: open.client_id, device_code: denied.device_code });
 	await poll("too fast", { client_id: open.client_id, device_code: denied.device_code });
 	await phone.request("/device", { query: { user_code: denied.user_code } });
-	await phone.request("/device/deny", { json: { userCode: denied.user_code } });
+	await phone.request("/device/approve", { json: { userCode: denied.user_code }, label: "approve without consent" });
+	await decideDevice(t, phone, denied.user_code, false);
 	await t.advance("3s");
 	await poll("denied", { client_id: open.client_id, device_code: denied.device_code });
 	const late = await approved(t, device, phone, { client_id: open.client_id });

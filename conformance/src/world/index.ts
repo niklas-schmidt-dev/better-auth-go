@@ -13,6 +13,10 @@ export type Handler = (request: WorldRequest) => WorldResponse | Promise<WorldRe
 
 const uninteresting = new Set(["host", "connection", "accept-encoding", "accept-language", "content-length", "transfer-encoding", "sec-fetch-mode", "keep-alive", "traceparent"]);
 
+const publicAddress = "93.184.215.14";
+/** A name with a private address, which no server may send requests to. */
+export const internalHost = "internal.example.com";
+
 /** The internet as a group of servers sees it. Every request they send ends
  * here as /<scheme>/<host>/<path> and is recorded. Unknown hosts answer 404. */
 export class World {
@@ -23,7 +27,11 @@ export class World {
 	otherIdp!: IdentityProvider;
 	stripe!: Stripe;
 	saml!: SAMLIdentityProvider;
+	/** TXT records by name. */
 	dns = new Map<string, string[]>();
+	/** Addresses of host names. Without an entry, a host that answers requests
+	 * has a public address and every other name does not exist. */
+	addresses = new Map<string, string[]>();
 	private handlers = new Map<string, Handler>();
 	private readonly server: HTTPServer;
 	now: () => number = Date.now;
@@ -37,7 +45,8 @@ export class World {
 			const text = Buffer.concat(chunks).toString();
 			const [, scheme, host, ...rest] = request.url!.split("/");
 			if (scheme === "dns") {
-				const records = this.dns.get(rest.join("/"));
+				const [type, name] = [host, rest.join("/")];
+				const records = type === "ip" ? (this.addresses.get(name) ?? (this.handlers.has(name) ? [publicAddress] : undefined)) : this.dns.get(name);
 				response.writeHead(records ? 200 : 404, { "content-type": "application/json" });
 				return response.end(JSON.stringify(records ?? []));
 			}
@@ -101,6 +110,7 @@ export class World {
 		this.now = now;
 		this.requests = [];
 		this.dns.clear();
+		this.addresses = new Map([[internalHost, ["10.0.0.7"]]]);
 		this.handlers.clear();
 		this.idp = new IdentityProvider("idp.example.com", now);
 		this.otherIdp = new IdentityProvider("other-idp.example.com", now);

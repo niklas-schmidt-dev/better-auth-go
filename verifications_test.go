@@ -1,9 +1,11 @@
 package betterauth_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync"
@@ -397,6 +399,84 @@ func TestVerificationsCleanup(t *testing.T) {
 		for range 2 {
 			got, err := srv.Verifications.Get(t.Context(), "kept")
 			wantVerification(t, got, err, "x")
+		}
+	})
+}
+
+// Flows that only take values clean up as well.
+func TestVerificationsCleanupOnTake(t *testing.T) {
+	t.Parallel()
+	take := func(t *testing.T, srv *betterauthtest.Instance, ctx context.Context) {
+		t.Helper()
+		got, err := srv.Verifications.Take(ctx, "used")
+		wantVerification(t, got, err, "fresh")
+	}
+	prepare := func(t *testing.T, configure func(*betterauth.Config)) *betterauthtest.Instance {
+		t.Helper()
+		srv := betterauthtest.Options{DisableTestUser: true}.New(t, configure)
+		addVerification(t, srv, "abandoned", "x", -time.Second)
+		addVerification(t, srv, "used", "fresh", time.Minute)
+		return srv
+	}
+	left := func(t *testing.T, srv *betterauthtest.Instance) int {
+		t.Helper()
+		n, err := srv.DB().Count[betterauth.Verification](t.Context(), db.Eq("identifier", "abandoned"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, disabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "removes", true: "keeps"}[disabled], func(t *testing.T) {
+			t.Parallel()
+			srv := prepare(t, func(c *betterauth.Config) { c.Verification.DisableCleanup = disabled })
+			take(t, srv, t.Context())
+			if got := left(t, srv) == 1; got != disabled {
+				t.Errorf("left: %t", got)
+			}
+		})
+	}
+	t.Run("in a transaction", func(t *testing.T) {
+		t.Parallel()
+		var log bytes.Buffer
+		srv := prepare(t, func(c *betterauth.Config) {
+			c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+			c.DatabaseHooks.Verification.AfterDelete = func(ctx context.Context, v *betterauth.Verification) error {
+				if v.Identifier != "abandoned" {
+					return nil
+				}
+				if db.InTransaction(ctx) {
+					t.Error("cleaned up inside the transaction")
+				}
+				return errors.New("delete hook failed")
+			}
+		})
+		err := srv.DB().InTx(t.Context(), func(ctx context.Context) error {
+			take(t, srv, ctx)
+			if n, err := srv.DB().Count[betterauth.Verification](ctx, db.Eq("identifier", "abandoned")); n != 1 || err != nil {
+				t.Errorf("%d rows inside the transaction, %v", n, err)
+			}
+			return nil
+		})
+		if err != nil || left(t, srv) != 0 || !strings.Contains(log.String(), "failed to remove expired verification values") {
+			t.Errorf("error %v, left %d, log %s", err, left(t, srv), &log)
+		}
+	})
+	t.Run("fails", func(t *testing.T) {
+		t.Parallel()
+		var log bytes.Buffer
+		srv := prepare(t, func(c *betterauth.Config) {
+			c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+			c.DatabaseHooks.Verification.BeforeDelete = func(_ context.Context, v *betterauth.Verification) error {
+				if v.Identifier == "abandoned" {
+					return errors.New("sweep failed")
+				}
+				return nil
+			}
+		})
+		take(t, srv, t.Context())
+		if !strings.Contains(log.String(), "failed to remove expired verification values") {
+			t.Errorf("log %s", &log)
 		}
 	})
 }

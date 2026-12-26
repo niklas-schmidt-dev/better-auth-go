@@ -126,6 +126,7 @@ func (o Options) New(tb testing.TB, configure ...func(*betterauth.Config)) *Inst
 		},
 		RateLimit:  betterauth.RateLimitConfig{Enabled: betterauth.Off},
 		HTTPClient: srv.Network.Client(),
+		LookupHost: srv.Network.LookupHost,
 		Logger:     slog.New(slog.NewTextHandler(tb.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	for _, f := range configure {

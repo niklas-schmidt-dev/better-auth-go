@@ -199,7 +199,7 @@ func TestParseEnvelope(t *testing.T) {
 
 func TestDerive(t *testing.T) {
 	t.Parallel()
-	purposes := []Purpose{PurposeOAuthStateCookie, PurposeOAuthProxyState, PurposeOAuthProxyPackage, PurposeOAuthProxyProfile, PurposeOAuthLinkSessionToken}
+	purposes := []Purpose{PurposeOAuthStateCookie, PurposeOAuthProxyState, PurposeOAuthProxyPackage, PurposeOAuthProxyProfile, PurposeOAuthLinkSessionToken, PurposeOAuthAccessTokenSubject}
 	single := must(New(secretA))
 	oldKeys := versioned("", Version{1, secretA})
 	rotated := versioned(secretA, Version{2, secretB}, Version{1, secretA})

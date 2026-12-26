@@ -57,6 +57,24 @@ type Issue struct {
 	// Confirmation binds the tokens to a key that the client has proven to have.
 	// Without it a DPoP proof of the request does.
 	Confirmation *Confirmation
+	// AuthContext is that of the approval. The zero value means that nothing is known.
+	AuthContext AuthContext
+	// Actor is who acts for the user. Tokens with an actor or with details come
+	// without a refresh token.
+	Actor   *Actor
+	Details []Detail
+	// NotAfter ends the access token earlier than the configuration says, for a
+	// grant that is derived from another token.
+	NotAfter time.Time
+	// DisableIDToken issues neither an ID token nor a refresh token, for a grant that
+	// is no sign-in.
+	DisableIDToken bool
+	// Request is what the user has approved, for BeforeIssue.
+	Request any
+	// Consume uses up what the client has presented, such as a device code. It is
+	// called once BeforeIssue has agreed, and an error stops everything. Without it
+	// the caller has to do that before.
+	Consume func(ctx context.Context) error
 
 	grantType string
 	code      *CodeGrant
@@ -114,8 +132,9 @@ func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, in *Issue) (T
 		return TokenResponse{}, err
 	}
 	if p.config.ResponseFields != nil {
-		fields, err := p.config.ResponseFields(ctx, ResponseInput{
-			GrantType: in.grantType, Client: in.Client, User: in.User, Scopes: i.policy.scopes, Code: in.code,
+		fields, err := p.config.ResponseFields(ctx, Issuance{
+			GrantType: in.grantType, Client: in.Client, User: in.User, Scopes: i.policy.scopes, Resources: in.Resources, Code: in.code,
+			ReferenceID: in.ReferenceID, SessionID: in.SessionID, AuthTime: in.AuthTime, Confirmation: i.confirmation,
 		})
 		if err != nil {
 			return TokenResponse{}, err
@@ -461,6 +480,15 @@ func (i *issuance) idToken(ctx context.Context, additional map[string]any) (stri
 		}
 	}
 	return signer.sign(claims)
+}
+
+// idTokenAlgorithms are those a client may register for its ID tokens. The first
+// one is the default.
+func (p *Plugin) idTokenAlgorithms() []jose.Algorithm {
+	if p.config.OpaqueTokens {
+		return []jose.Algorithm{jose.HS256}
+	}
+	return p.jwt.Algorithms()
 }
 
 type idTokenSigner struct {

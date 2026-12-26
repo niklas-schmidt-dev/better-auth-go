@@ -309,7 +309,7 @@ func TestProtect(t *testing.T) {
 		if w := call(t, h, "Authorization", "DPoP "+token, "DPoP", used); w.Code != 401 || !strings.HasPrefix(w.Header().Get("WWW-Authenticate"), `DPoP error="invalid_dpop_proof"`) {
 			t.Errorf("status %d, headers %v", w.Code, w.Header())
 		}
-		wantRefused(t, call(t, h, "Authorization", "DPoP "+token), 401, "DPoP proof header is required", `DPoP error="invalid_dpop_proof", error_description="DPoP proof header is required", `+algorithms)
+		wantRefused(t, call(t, h, "Authorization", "DPoP "+token), 401, "DPoP proof header is required", `DPoP error="invalid_dpop_proof", error_description="DPoP proof header is required", `+metadata+", "+algorithms)
 		t.Run("handler asks for more", func(t *testing.T) {
 			v, err := e.p.AccessTokenVerifier(oauth.AccessTokenConfig{PublicURL: "https://api.example.com", DPoP: oauth.DPoPPolicy{Algorithms: []jose.Algorithm{jose.ES256}}})
 			if err != nil {
@@ -319,14 +319,17 @@ func TestProtect(t *testing.T) {
 				v.WriteError(w, r, oauth.InsufficientScope("", "tools:admin"))
 			}))
 			const message = "access token is missing required scope: tools:admin"
-			wantRefused(t, call(t, h, "Authorization", "DPoP "+token, "DPoP", proof(resource, token)), 403, message, `DPoP error="insufficient_scope", scope="tools:admin", error_description="`+message+`", algs="ES256"`)
+			wantRefused(t, call(t, h, "Authorization", "DPoP "+token, "DPoP", proof(resource, token)), 403, message, `DPoP error="insufficient_scope", scope="tools:admin", error_description="`+message+`", `+metadata+`, algs="ES256"`)
 		})
 		w := call(t, protect(t, unreachable(t), func(c *oauth.AccessTokenConfig) { c.DPoP.Algorithms = []jose.Algorithm{jose.ES256} }), "Authorization", "DPoP "+token)
-		wantRefused(t, w, 401, "DPoP proof header is required", `DPoP error="invalid_dpop_proof", error_description="DPoP proof header is required", algs="ES256"`)
+		wantRefused(t, w, 401, "DPoP proof header is required", `DPoP error="invalid_dpop_proof", error_description="DPoP proof header is required", `+metadata+`, algs="ES256"`)
 	})
 
 	session := e.user.Get(t, "/token").Decode[map[string]string](t)["token"]
 	weak := e.machine(t, "tools:read")
+	none := func(scope string) string {
+		return "Bearer " + metadata + scope + ", DPoP " + metadata + scope + ", " + algorithms
+	}
 	invalid := func(message string) string {
 		return `Bearer error="invalid_token", error_description="` + message + `", ` + metadata
 	}
@@ -337,21 +340,21 @@ func TestProtect(t *testing.T) {
 		message       string
 		challenge     string
 	}{
-		"no token":              {nil, "", 401, "missing authorization header", "Bearer " + metadata},
-		"no token, hint":        {func(c *oauth.AccessTokenConfig) { c.ChallengeScopes = []string{"openid", "tools:read"} }, "", 401, "missing authorization header", "Bearer " + metadata + `, scope="openid tools:read"`},
-		"no token, scopes":      {scopes("tools:read", "tools:call"), "", 401, "missing authorization header", "Bearer " + metadata + `, scope="tools:read tools:call"`},
+		"no token":              {nil, "", 401, "missing authorization header", none("")},
+		"no token, hint":        {func(c *oauth.AccessTokenConfig) { c.ChallengeScopes = []string{"openid", "tools:read"} }, "", 401, "missing authorization header", none(`, scope="openid tools:read"`)},
+		"no token, scopes":      {scopes("tools:read", "tools:call"), "", 401, "missing authorization header", none(`, scope="tools:read tools:call"`)},
 		"garbage":               {nil, "Bearer invalid-token", 401, "no token payload", invalid("no token payload")},
 		"session token":         {nil, "Bearer " + session, 401, "invalid access token", invalid("invalid access token")},
-		"other scheme":          {nil, "Basic access-token", 401, "authorization scheme must be Bearer or DPoP", invalid("authorization scheme must be Bearer or DPoP")},
-		"only a scheme":         {nil, "Bearer", 401, "authorization scheme must be Bearer or DPoP", invalid("authorization scheme must be Bearer or DPoP")},
-		"scheme and a space":    {nil, "Bearer ", 401, "authorization scheme must be Bearer or DPoP", invalid("authorization scheme must be Bearer or DPoP")},
+		"other scheme":          {nil, "Basic access-token", 401, "authorization scheme must be Bearer or DPoP", none("")},
+		"only a scheme":         {nil, "Bearer", 401, "authorization scheme must be Bearer or DPoP", none("")},
+		"scheme and a space":    {nil, "Bearer ", 401, "authorization scheme must be Bearer or DPoP", none("")},
 		"more than a token":     {nil, "Bearer " + weak + " trailing", 401, "no token payload", invalid("no token payload")},
-		"only the DPoP scheme":  {nil, "DPoP ", 401, "authorization scheme must be Bearer or DPoP", invalid("authorization scheme must be Bearer or DPoP")},
+		"only the DPoP scheme":  {nil, "DPoP ", 401, "authorization scheme must be Bearer or DPoP", none("")},
 		"other resource":        {func(c *oauth.AccessTokenConfig) { c.Expect.Audiences = []string{"https://other.example.com/x"} }, "Bearer " + weak, 401, "invalid access token", `Bearer error="invalid_token", error_description="invalid access token", resource_metadata="https://other.example.com/.well-known/oauth-protected-resource/x"`},
 		"other issuer":          {func(c *oauth.AccessTokenConfig) { c.Expect.Issuers = []string{betterauthtest.BaseURL} }, "Bearer " + weak, 401, "invalid access token", invalid("invalid access token")},
 		"missing scope":         {scopes("tools:read", "tools:call"), "Bearer " + weak, 403, "access token is missing required scope: tools:call", `Bearer error="insufficient_scope", scope="tools:call", ` + metadata + `, error_description="access token is missing required scope: tools:call"`},
-		"bearer token as DPoP":  {nil, "DPoP " + weak, 401, "DPoP authorization requires a DPoP-bound access token", `DPoP error="invalid_token", error_description="DPoP authorization requires a DPoP-bound access token", ` + algorithms},
-		"missing scope as DPoP": {scopes("tools:call"), "DPoP " + weak, 403, "access token is missing required scope: tools:call", `DPoP error="insufficient_scope", scope="tools:call", error_description="access token is missing required scope: tools:call", ` + algorithms},
+		"bearer token as DPoP":  {nil, "DPoP " + weak, 401, "DPoP authorization requires a DPoP-bound access token", `DPoP error="invalid_token", error_description="DPoP authorization requires a DPoP-bound access token", ` + metadata + ", " + algorithms},
+		"missing scope as DPoP": {scopes("tools:call"), "DPoP " + weak, 403, "access token is missing required scope: tools:call", `DPoP error="insufficient_scope", scope="tools:call", error_description="access token is missing required scope: tools:call", ` + metadata + ", " + algorithms},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -594,7 +597,7 @@ func TestSeparateServer(t *testing.T) {
 	if w := call(t, h, "Authorization", "Bearer "+sign(nil)); w.Code != 200 || w.Body.String() != `{"aud":"https://api.example.com/mcp","client":"client-1","scopes":["tools:read"],"sub":"user-1"}` {
 		t.Errorf("status %d, body %s", w.Code, w.Body)
 	}
-	wantRefused(t, call(t, h), 401, "missing authorization header", "Bearer "+challenge)
+	wantRefused(t, call(t, h), 401, "missing authorization header", "Bearer "+challenge+", DPoP "+challenge+`, algs="EdDSA ES256 ES512 PS256 RS256"`)
 	wantRefused(t, call(t, h, "Authorization", "Bearer "+sign(object{"scope": []string{"tools:read"}})), 401, "access token scope claim is invalid", `Bearer error="invalid_token", error_description="access token scope claim is invalid", `+challenge)
 
 	h = protect(func(c *oauth.AccessTokenConfig) { c.Scopes = []string{"tools:call"} })

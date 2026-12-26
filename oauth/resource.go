@@ -20,6 +20,9 @@ const (
 	CodeInvalidToken      = "invalid_token"
 	CodeInsufficientScope = "insufficient_scope"
 	CodeInvalidDPoPProof  = "invalid_dpop_proof"
+	// CodeUseDPoPNonce asks for the same request with the nonce in the header
+	// DPoP-Nonce.
+	CodeUseDPoPNonce = "use_dpop_nonce"
 )
 
 // TokenError is a rejected access token or proof. Any other error of this file
@@ -156,6 +159,10 @@ type AccessTokenConfig struct {
 	// Introspection checks opaque tokens. With Keys, it also checks JWTs again
 	// so that revocation takes effect.
 	Introspection *Introspection
+	// Introspect returns what an introspection endpoint would answer. It is for an
+	// API in the process of the authorization server, and replaces both of the
+	// others.
+	Introspect func(ctx context.Context, token string) (map[string]any, error)
 	// Expect names the accepted issuers and audiences, both required, and
 	// further checks. Type and Algorithms only apply to JWTs.
 	Expect jose.Expect
@@ -200,8 +207,10 @@ type AccessTokenVerifier struct {
 func NewAccessTokenVerifier(cfg AccessTokenConfig) (*AccessTokenVerifier, error) {
 	nonEmpty := func(s string) bool { return s != "" }
 	switch {
-	case cfg.Keys == nil && cfg.Introspection == nil:
-		return nil, errors.New("oauth: access token verification needs Keys or Introspection")
+	case cfg.Introspect != nil && (cfg.Keys != nil || cfg.Introspection != nil):
+		return nil, errors.New("oauth: access token verification with Introspect uses neither Keys nor Introspection")
+	case cfg.Keys == nil && cfg.Introspection == nil && cfg.Introspect == nil:
+		return nil, errors.New("oauth: access token verification needs Keys, Introspection or Introspect")
 	case !slices.ContainsFunc(cfg.Expect.Issuers, nonEmpty):
 		return nil, errors.New("oauth: access token verification needs an issuer")
 	case !slices.ContainsFunc(cfg.Expect.Audiences, nonEmpty):
@@ -266,7 +275,8 @@ func (v *AccessTokenVerifier) VerifyRequest(ctx context.Context, r ResourceReque
 		return nil, &TokenError{Status: http.StatusUnauthorized, Description: "missing authorization header"}
 	}
 	if auth.Scheme == "" {
-		return nil, invalidToken("authorization scheme must be Bearer or DPoP", nil)
+		// The same as no credentials (RFC 6750 §3.1).
+		return nil, &TokenError{Status: http.StatusUnauthorized, Description: "authorization scheme must be Bearer or DPoP"}
 	}
 	verified, err := v.verify(ctx, auth.Token)
 	if err != nil {
@@ -299,7 +309,7 @@ func (v *AccessTokenVerifier) verify(ctx context.Context, token string) (*Access
 			return nil, fmt.Errorf("oauth: access token keys: %w", err)
 		}
 	}
-	if v.cfg.Introspection != nil {
+	if v.cfg.Introspection != nil || v.cfg.Introspect != nil {
 		var err error
 		if claims, err = v.introspect(ctx, token); err != nil {
 			return nil, err
@@ -338,8 +348,32 @@ func claimsError(err error) error {
 	return invalidToken("invalid access token", err)
 }
 
-func (v *AccessTokenVerifier) introspect(ctx context.Context, token string) (map[string]any, error) {
-	in := v.cfg.Introspection
+func (v *AccessTokenVerifier) introspect(ctx context.Context, token string) (claims map[string]any, err error) {
+	optionalAudience := false
+	if in := v.cfg.Introspection; in != nil {
+		claims, err = in.ask(ctx, token)
+		optionalAudience = in.AllowMissingAudience
+	} else {
+		claims, err = v.cfg.Introspect(ctx, token)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if active, _ := claims["active"].(bool); !active {
+		return nil, invalidToken("token inactive", nil)
+	}
+	expect := v.cfg.Expect
+	expect.Type, expect.Algorithms = "", nil
+	if claims["aud"] == nil && optionalAudience {
+		expect.Audiences = nil
+	}
+	if err := expect.CheckClaims(claims); err != nil {
+		return nil, claimsError(err)
+	}
+	return claims, nil
+}
+
+func (in *Introspection) ask(ctx context.Context, token string) (claims map[string]any, err error) {
 	body := netx.Params("client_id", in.ClientID, "client_secret", in.ClientSecret,
 		"token", token, "token_type_hint", "access_token")
 	req, err := postForm(ctx, in.URL, body)
@@ -347,20 +381,8 @@ func (v *AccessTokenVerifier) introspect(ctx context.Context, token string) (map
 		return nil, fmt.Errorf("oauth: introspection endpoint: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	var claims map[string]any
 	if err := (Fetcher{Client: in.HTTPClient}).JSON(req, &claims); err != nil {
 		return nil, fmt.Errorf("oauth: introspection failed: %w", err)
-	}
-	if active, _ := claims["active"].(bool); !active {
-		return nil, invalidToken("token inactive", nil)
-	}
-	expect := v.cfg.Expect
-	expect.Type, expect.Algorithms = "", nil
-	if claims["aud"] == nil && in.AllowMissingAudience {
-		expect.Audiences = nil
-	}
-	if err := expect.CheckClaims(claims); err != nil {
-		return nil, claimsError(err)
 	}
 	return claims, nil
 }
@@ -385,13 +407,18 @@ func AccessTokenFrom(ctx context.Context) (*AccessToken, bool) {
 }
 
 // RequireToken lets only requests with a valid access token reach next and
-// answers all others with a WWW-Authenticate challenge.
+// answers all others with a WWW-Authenticate challenge. With DPoP.Nonces the
+// answers to requests with a proof carry the next nonce, so next must not allow
+// anybody to cache them.
 func (v *AccessTokenVerifier) RequireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, err := v.VerifyRequest(r.Context(), v.ResourceRequest(r))
 		if err != nil {
 			v.WriteError(w, r, err)
 			return
+		}
+		if v.cfg.DPoP.Nonces != nil && ConfirmationThumbprint(token.Claims["cnf"]) != "" {
+			v.cfg.DPoP.Nonces.SetHeader(w.Header())
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accessTokenKey{}, token)))
 	})
@@ -429,6 +456,9 @@ func (v *AccessTokenVerifier) WriteError(w http.ResponseWriter, r *http.Request,
 		if e.Code != "" {
 			answer.Description = e.Description
 		}
+		if e.Code == CodeUseDPoPNonce && v.cfg.DPoP.Nonces != nil {
+			v.cfg.DPoP.Nonces.SetHeader(w.Header())
+		}
 		// A new token does not help with a refusal for other reasons.
 		if e.Status != http.StatusForbidden || e.Code == CodeInsufficientScope {
 			w.Header().Set("WWW-Authenticate", e.Challenge(r.Header.Get("Authorization"), ChallengeOptions{
@@ -437,7 +467,7 @@ func (v *AccessTokenVerifier) WriteError(w http.ResponseWriter, r *http.Request,
 				DPoPAlgorithms:   v.cfg.DPoP.Algorithms,
 			}))
 			// Browsers hide the header from cross-origin callers otherwise.
-			w.Header().Add("Access-Control-Expose-Headers", "WWW-Authenticate")
+			exposeHeaders(w.Header(), "WWW-Authenticate")
 		}
 	} else {
 		v.cfg.Logger.ErrorContext(r.Context(), "access token could not be verified", "error", err)
@@ -463,50 +493,59 @@ type ChallengeOptions struct {
 
 // Challenge returns the WWW-Authenticate value that tells the client how to
 // recover from e. The failed request's Authorization header decides between a
-// Bearer and a DPoP challenge.
+// Bearer and a DPoP challenge. A request without credentials gets both.
 func (e *TokenError) Challenge(authorization string, opts ChallengeOptions) string {
-	scheme := ParseAuthorization(authorization).Scheme
-	needsDPoP := e.Code == CodeInvalidDPoPProof || e.Code == CodeInvalidToken && strings.Contains(e.Description, "DPoP")
-	if scheme == SchemeDPoP || scheme == SchemeBearer && needsDPoP {
-		algorithms := opts.DPoPAlgorithms
-		if len(algorithms) == 0 {
-			algorithms = DPoPAlgorithms()
-		}
-		names := make([]string, len(algorithms))
-		for i, alg := range algorithms {
-			names[i] = string(alg)
-		}
-		return challengeValue(SchemeDPoP,
-			"error", or(e.Code, CodeInvalidToken),
-			"scope", strings.Join(e.Scopes, " "),
-			"error_description", describe(e.Description),
-			"algs", strings.Join(names, " "),
-		)
+	algorithms := opts.DPoPAlgorithms
+	if len(algorithms) == 0 {
+		algorithms = DPoPAlgorithms()
 	}
-	// A request without credentials gets no error code (RFC 6750 section 3.1).
-	var code, description string
-	if e.Code == CodeInvalidToken || e.Code == CodeInsufficientScope {
-		code, description = e.Code, describe(e.Description)
+	names := make([]string, len(algorithms))
+	for i, alg := range algorithms {
+		names[i] = string(alg)
 	}
-	scopes := e.Scopes
-	if len(scopes) == 0 {
-		scopes = opts.Scopes
-	}
+	algs := strings.Join(names, " ")
 	metadata := opts.ResourceMetadata
 	if len(metadata) == 0 {
 		metadata = []string{""}
 	}
-	scope := strings.Join(scopes, " ")
-	challenges := make([]string, len(metadata))
-	for i, u := range metadata {
-		// The order has no meaning, but the two differ in Better Auth.
-		params := []string{"error", code, "error_description", description, "resource_metadata", u, "scope", scope}
-		if code == CodeInsufficientScope {
-			params = []string{"error", code, "scope", scope, "resource_metadata", u, "error_description", description}
+	// One challenge for each resource. The order of the parameters has no meaning,
+	// and is that of Better Auth.
+	challenge := func(scheme string, params func(metadata string) []string) string {
+		list := make([]string, len(metadata))
+		for i, u := range metadata {
+			list[i] = challengeValue(scheme, params(u)...)
 		}
-		challenges[i] = challengeValue(SchemeBearer, params...)
+		return strings.Join(list, ", ")
 	}
-	return strings.Join(challenges, ", ")
+	insufficient := e.Code == CodeInsufficientScope
+	scope, description := strings.Join(opts.Scopes, " "), describe(e.Description)
+	if len(e.Scopes) > 0 {
+		scope = strings.Join(e.Scopes, " ")
+	}
+
+	scheme := ParseAuthorization(authorization).Scheme
+	needsDPoP := e.Code == CodeInvalidDPoPProof || e.Code == CodeUseDPoPNonce || e.Code == CodeInvalidToken && strings.Contains(e.Description, "DPoP")
+	switch {
+	case scheme == SchemeDPoP || scheme == SchemeBearer && needsDPoP:
+		if !insufficient {
+			scope = ""
+		}
+		return challenge(SchemeDPoP, func(u string) []string {
+			return []string{"error", or(e.Code, CodeInvalidToken), "scope", scope, "error_description", description, "resource_metadata", u, "algs", algs}
+		})
+	case insufficient:
+		return challenge(SchemeBearer, func(u string) []string {
+			return []string{"error", e.Code, "scope", scope, "resource_metadata", u, "error_description", description}
+		})
+	case e.Code == CodeInvalidToken:
+		return challenge(SchemeBearer, func(u string) []string {
+			return []string{"error", e.Code, "error_description", description, "resource_metadata", u, "scope", scope}
+		})
+	}
+	// Without credentials there is no error code (RFC 6750 §3.1), and the client
+	// chooses the scheme it has a token for (RFC 9449 §7.1).
+	return challenge(SchemeBearer, func(u string) []string { return []string{"resource_metadata", u, "scope", scope} }) + ", " +
+		challenge(SchemeDPoP, func(u string) []string { return []string{"resource_metadata", u, "scope", scope, "algs", algs} })
 }
 
 func challengeValue(scheme string, params ...string) string {

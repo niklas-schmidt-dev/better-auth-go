@@ -19,6 +19,7 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 const testKeysURL = "https://issuer.example/jwks"
@@ -32,7 +33,7 @@ func newVerifier(t *testing.T, change func(*oauth.AccessTokenConfig)) *oauth.Acc
 	if change != nil {
 		change(&cfg)
 	}
-	if cfg.Keys == nil && cfg.Introspection == nil {
+	if cfg.Keys == nil && cfg.Introspection == nil && cfg.Introspect == nil {
 		cfg.Keys = publicSet(t, rsaKey())
 	}
 	v, err := oauth.NewAccessTokenVerifier(cfg)
@@ -68,7 +69,10 @@ func TestNewAccessTokenVerifier(t *testing.T) {
 		change func(*oauth.AccessTokenConfig)
 		want   string
 	}{
-		"no keys":            {func(c *oauth.AccessTokenConfig) { c.Keys = nil }, "needs Keys or Introspection"},
+		"no keys": {func(c *oauth.AccessTokenConfig) { c.Keys = nil }, "needs Keys, Introspection or Introspect"},
+		"two ways": {func(c *oauth.AccessTokenConfig) {
+			c.Introspect = func(context.Context, string) (map[string]any, error) { return nil, nil }
+		}, "uses neither Keys nor Introspection"},
 		"no issuer":          {func(c *oauth.AccessTokenConfig) { c.Expect.Issuers = nil }, "needs an issuer"},
 		"no audience":        {func(c *oauth.AccessTokenConfig) { c.Expect.Audiences = []string{""} }, "needs an audience"},
 		"scope with a space": {func(c *oauth.AccessTokenConfig) { c.Scopes = []string{"files:read invalid"} }, "invalid required scope"},
@@ -249,8 +253,8 @@ func TestVerifyRequest(t *testing.T) {
 		"bearer":              {authorization: "Bearer " + free, ok: true},
 		"lower case scheme":   {authorization: "bearer   " + free, ok: true},
 		"no credentials":      {description: "missing authorization header"},
-		"no scheme":           {authorization: free, code: oauth.CodeInvalidToken, description: "authorization scheme must be Bearer or DPoP"},
-		"other scheme":        {authorization: "Basic abc", code: oauth.CodeInvalidToken, description: "authorization scheme must be Bearer or DPoP"},
+		"no scheme":           {authorization: free, description: "authorization scheme must be Bearer or DPoP"},
+		"other scheme":        {authorization: "Basic abc", description: "authorization scheme must be Bearer or DPoP"},
 		"bound token":         {authorization: "DPoP " + bound, proof: newProof(t, ecKey(), bound), ok: true},
 		"bound without proof": {authorization: "DPoP " + bound, code: oauth.CodeInvalidDPoPProof, description: "DPoP proof header is required"},
 		"bound as bearer":     {authorization: "Bearer " + bound, code: oauth.CodeInvalidToken, description: "DPoP-bound access token requires the DPoP authorization scheme"},
@@ -381,6 +385,32 @@ func TestIntrospection(t *testing.T) {
 			}
 		})
 	}
+	t.Run("in this process", func(t *testing.T) {
+		v := newVerifier(t, func(c *oauth.AccessTokenConfig) {
+			c.Expect.Type = "at+jwt" // of a JWT, which the answer is not
+			c.Introspect = func(_ context.Context, token string) (map[string]any, error) {
+				switch token {
+				case "good":
+					return answer, nil
+				case "for another API":
+					return active(map[string]any{"aud": "https://api.example/other"}), nil
+				case "broken":
+					return nil, errRefused
+				}
+				return map[string]any{"active": false}, nil
+			}
+		})
+		token, err := v.VerifyRequest(t.Context(), bearer("good"))
+		if err != nil || token.Subject != "user-1" || token.ClientID != "client-1" {
+			t.Errorf("token = %+v, error = %v", token, err)
+		}
+		_, err = v.VerifyRequest(t.Context(), bearer("for another API"))
+		wantUnauthorized(t, err, "invalid access token")
+		_, err = v.VerifyRequest(t.Context(), bearer("unknown"))
+		wantUnauthorized(t, err, "token inactive")
+		_, err = v.VerifyRequest(t.Context(), bearer("broken"))
+		wantOutage(t, err)
+	})
 	t.Run("DPoP-bound token", func(t *testing.T) {
 		v, _ := setup(t, options{body: active(map[string]any{
 			"aud": testAudience, "cnf": map[string]any{"jkt": thumbprint(t, ecKey())}})})
@@ -785,8 +815,17 @@ func TestMiddleware(t *testing.T) {
 	}
 	const metadata = `resource_metadata="https://api.example/.well-known/oauth-protected-resource"`
 	const algs = `algs="EdDSA ES256 ES512 PS256 RS256"`
+	const missing = "Bearer " + metadata + `, scope="read write", DPoP ` + metadata + `, scope="read write", ` + algs
 
 	srv := protect(t, func(c *oauth.AccessTokenConfig) { c.ChallengeScopes = []string{"read", "write"} }, nil)
+	bound := sign(t, rsaKey(), static("cnf", map[string]any{"jkt": thumbprint(t, ecKey())})())
+	proof := func(url, nonce string) string {
+		proof, err := oauth.NewDPoPProof(ecKey(), oauth.DPoPProofRequest{Method: "GET", URL: url, AccessToken: bound, Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
 	for name, tt := range map[string]struct {
 		path, authorization string
 		proofs              []string
@@ -795,9 +834,14 @@ func TestMiddleware(t *testing.T) {
 	}{
 		"valid token": {authorization: "Bearer " + sign(t, rsaKey(), nil), status: 200, body: "hello user-1"},
 		"no token": {
-			status: 401, challenge: "Bearer " + metadata + `, scope="read write"`,
+			status: 401, challenge: missing,
 			body: `{"message":"missing authorization header"}`,
 		},
+		"no scheme": {
+			authorization: sign(t, rsaKey(), nil), status: 401, challenge: missing,
+			body: `{"message":"authorization scheme must be Bearer or DPoP"}`,
+		},
+		"other scheme": {authorization: "Basic dXNlcjpwYXNz", status: 401, challenge: missing},
 		"invalid token": {
 			authorization: "Bearer " + sign(t, otherRSAKey(), nil), status: 401,
 			challenge: `Bearer error="invalid_token", error_description="invalid access token", ` + metadata + `, scope="read write"`,
@@ -812,20 +856,27 @@ func TestMiddleware(t *testing.T) {
 		},
 		"DPoP scheme with a bearer token": {
 			authorization: "DPoP " + sign(t, rsaKey(), nil), status: 401,
-			challenge: `DPoP error="invalid_token", error_description="DPoP authorization requires a DPoP-bound access token", ` + algs,
+			challenge: `DPoP error="invalid_token", error_description="DPoP authorization requires a DPoP-bound access token", ` + metadata + ", " + algs,
 			body: `{"message":"DPoP authorization requires a DPoP-bound access token","error":"invalid_token",` +
 				`"error_description":"DPoP authorization requires a DPoP-bound access token"}`,
 		},
 		"bound token as bearer": {
 			authorization: "Bearer " + sign(t, rsaKey(), static("cnf", map[string]any{"jkt": "x"})()), status: 401,
-			challenge: `DPoP error="invalid_token", error_description="DPoP-bound access token requires the DPoP authorization scheme", ` + algs,
+			challenge: `DPoP error="invalid_token", error_description="DPoP-bound access token requires the DPoP authorization scheme", ` + metadata + ", " + algs,
 		},
 		"expired token with DPoP": {
 			authorization: "DPoP " + sign(t, rsaKey(), static("exp", 1)()), status: 401,
-			challenge: `DPoP error="invalid_token", error_description="token expired", ` + algs,
+			challenge: `DPoP error="invalid_token", error_description="token expired", ` + metadata + ", " + algs,
+		},
+		"missing scope with DPoP": {
+			path: "/admin", authorization: "DPoP " + bound, proofs: []string{}, status: 403,
+			challenge: `DPoP error="insufficient_scope", scope="admin", error_description="access token is missing required scope: admin", ` + metadata + ", " + algs,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tt.proofs != nil {
+				tt.proofs = []string{proof(srv.URL+tt.path, "")}
+			}
 			res, body := send(t, srv, tt.path, tt.authorization, tt.proofs...)
 			if res.StatusCode != tt.status || res.Header.Get("WWW-Authenticate") != tt.challenge {
 				t.Errorf("status %d, challenge\n got %s\nwant %s", res.StatusCode, res.Header.Get("WWW-Authenticate"), tt.challenge)
@@ -848,14 +899,7 @@ func TestMiddleware(t *testing.T) {
 		}
 	})
 	t.Run("DPoP", func(t *testing.T) {
-		bound := sign(t, rsaKey(), static("cnf", map[string]any{"jkt": thumbprint(t, ecKey())})())
-		proof := func(origin string) string {
-			proof, err := oauth.NewDPoPProof(ecKey(), oauth.DPoPProofRequest{Method: "GET", URL: origin + "/items?page=2", AccessToken: bound})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return proof
-		}
+		proof := func(origin string) string { return proof(origin+"/items?page=2", "") }
 		if res, body := send(t, srv, "/items?page=2", "DPoP "+bound, proof(srv.URL)); res.StatusCode != 200 {
 			t.Errorf("status %d: %s", res.StatusCode, body)
 		}
@@ -868,6 +912,43 @@ func TestMiddleware(t *testing.T) {
 		}
 		if res, _ := send(t, proxied, "/items", "DPoP "+bound, proof(proxied.URL)); res.StatusCode != 401 {
 			t.Errorf("proof for the internal URL: status %d", res.StatusCode)
+		}
+	})
+	t.Run("nonces", func(t *testing.T) {
+		keys, err := secret.New("a secret for nonces")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := protect(t, func(c *oauth.AccessTokenConfig) {
+			c.DPoP = oauth.DPoPPolicy{Nonces: oauth.NewDPoPNonces(keys, 0), Algorithms: []jose.Algorithm{jose.ES256}}
+		}, nil)
+		res, body := send(t, srv, "/", "DPoP "+bound, proof(srv.URL+"/", ""))
+		want := `DPoP error="use_dpop_nonce", error_description="DPoP proof must include a server-provided nonce", ` + metadata + `, algs="ES256"`
+		if res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != want || !strings.Contains(body, `"error":"use_dpop_nonce"`) {
+			t.Errorf("status %d, challenge %s, body %s", res.StatusCode, res.Header.Get("WWW-Authenticate"), body)
+		}
+		hasNonce := func(res *http.Response, exposed string) string {
+			t.Helper()
+			nonce := res.Header.Get("DPoP-Nonce")
+			if nonce == "" || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Access-Control-Expose-Headers") != exposed {
+				t.Errorf("header = %v", res.Header)
+			}
+			return nonce
+		}
+		nonce := hasNonce(res, "DPoP-Nonce, WWW-Authenticate")
+		res, _ = send(t, srv, "/", "DPoP "+bound, proof(srv.URL+"/", nonce))
+		if res.StatusCode != 200 {
+			t.Errorf("with the nonce: status %d", res.StatusCode)
+		}
+		next := hasNonce(res, "DPoP-Nonce")
+		if res, _ = send(t, srv, "/", "DPoP "+bound, proof(srv.URL+"/", next)); res.StatusCode != 200 {
+			t.Errorf("with the next nonce: status %d", res.StatusCode)
+		}
+		if res, _ = send(t, srv, "/", "Bearer "+sign(t, rsaKey(), nil)); res.StatusCode != 200 || res.Header.Get("DPoP-Nonce") != "" {
+			t.Errorf("bearer token: status %d, header %v", res.StatusCode, res.Header)
+		}
+		if res, _ = send(t, srv, "/", "DPoP "+bound); res.StatusCode != 401 || res.Header.Get("DPoP-Nonce") != "" || res.Header.Get("Cache-Control") != "" {
+			t.Errorf("without a proof: status %d, header %v", res.StatusCode, res.Header)
 		}
 	})
 	t.Run("outage", func(t *testing.T) {
@@ -886,7 +967,7 @@ func TestMiddleware(t *testing.T) {
 	})
 	t.Run("no metadata", func(t *testing.T) {
 		srv := protect(t, func(c *oauth.AccessTokenConfig) { c.ResourceMetadata = nil }, nil)
-		if res, _ := send(t, srv, "/", ""); res.Header.Get("WWW-Authenticate") != "Bearer" {
+		if res, _ := send(t, srv, "/", ""); res.Header.Get("WWW-Authenticate") != "Bearer, DPoP "+algs {
 			t.Errorf("challenge = %q", res.Header.Get("WWW-Authenticate"))
 		}
 	})

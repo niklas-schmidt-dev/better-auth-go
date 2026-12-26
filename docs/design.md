@@ -71,7 +71,7 @@ transliteration of it. Two rules decide every question:
 | `cookie` | JavaScript-compatible cookie parsing, serialization, signing, chunking |
 | `bind` | input decoding and validation from struct tags |
 | `opt` | optional values |
-| `netx` | base URL, host, origin and IP rules |
+| `netx` | base URL, host, origin and IP rules, connections to public hosts only |
 | `internal/jsonx` | JSON encoding options shared by all responses |
 | `plugins/<name>` | one package per plugin |
 | `betterauthtest` | test instance, client, fake OAuth provider |
@@ -166,6 +166,9 @@ func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput
   body, origin and CSRF checks, `Registry.Middleware`, before hooks (which see and
   may change the undecoded body), decoding, endpoint middleware, handler, after
   hooks. Calls from Go begin with the before hooks.
+- Order of after hooks: configuration, `Registry.Gate`, plugins, `Registry.AfterAll`.
+  A gate decides whether a sign-in is complete, so that no other hook reacts to a
+  session that is taken back. It does not depend on the order of the plugins.
 - `*Request` holds per-request state: headers, cookies, resolved base URL,
   current session, new session, response headers, result. It is never shared
   between requests and is available from the context: `RequestFrom(ctx)`. The

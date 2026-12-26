@@ -40,6 +40,7 @@ func base(env *Environment) betterauth.Config {
 		EmailPassword:  betterauth.EmailPasswordConfig{Enabled: true},
 		RateLimit:      betterauth.RateLimitConfig{Enabled: betterauth.Off},
 		HTTPClient:     env.HTTPClient,
+		LookupHost:     env.LookupIP,
 		Logger:         slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
 }

@@ -195,6 +195,8 @@ var (
 var (
 	ErrProviderNotFound           = NewError("PROVIDER_NOT_FOUND", "Provider not found")
 	ErrIDTokenNotSupported        = NewError("ID_TOKEN_NOT_SUPPORTED", "id_token not supported")
+	ErrInvalidIDTokenNonce        = NewError("INVALID_ID_TOKEN_NONCE", "Missing, expired, or unknown id_token nonce")
+	ErrIDTokenNonceNotEnabled     = NewError("ID_TOKEN_NONCE_NOT_ENABLED", "Issued id_token nonces are not enabled for this provider")
 	ErrFailedToGetUserInfo        = NewError("FAILED_TO_GET_USER_INFO", "Failed to get user info")
 	ErrUserEmailNotFound          = NewError("USER_EMAIL_NOT_FOUND", "User email not found")
 	ErrAccountNotFound            = NewError("ACCOUNT_NOT_FOUND", "Account not found")
@@ -236,7 +238,7 @@ func coreErrors() []*Error {
 		ErrInvalidPassword, ErrPasswordTooShort, ErrPasswordTooLong, ErrPasswordAlreadySet, ErrCredentialAccountNotFound,
 		ErrFailedToGetSession, ErrSessionNotFresh, ErrSessionExpired, ErrMethodNotAllowedDeferSessionRequired,
 		ErrUserNotFound, ErrInvalidUser, ErrFailedToUpdateUser, ErrFailedToDeleteUser, ErrEmailMismatch, ErrEmailAlreadyVerified, ErrEmailCanNotBeUpdated, ErrChangeEmailDisabled, ErrVerificationEmailNotEnabled, ErrFailedToCreateVerification, ErrInvalidToken, ErrTokenExpired,
-		ErrProviderNotFound, ErrIDTokenNotSupported, ErrFailedToGetUserInfo, ErrUserEmailNotFound, ErrAccountNotFound, ErrSocialAccountAlreadyLinked, ErrFailedToUnlinkLastAccount,
+		ErrProviderNotFound, ErrIDTokenNotSupported, ErrInvalidIDTokenNonce, ErrIDTokenNonceNotEnabled, ErrFailedToGetUserInfo, ErrUserEmailNotFound, ErrAccountNotFound, ErrSocialAccountAlreadyLinked, ErrFailedToUnlinkLastAccount,
 		ErrInvalidOrigin, ErrMissingOrNullOrigin, ErrCrossSiteNavigationLoginBlocked, ErrInvalidCallbackURL, ErrInvalidErrorCallbackURL, ErrInvalidNewUserCallbackURL, ErrInvalidRedirectURL, ErrCallbackURLRequired,
 		ErrValidationError, ErrMissingField, ErrFieldNotAllowed,
 		errAsyncValidationNotSupported, errBodyMustBeAnObject, errLinkedAccountAlreadyExists, errUserAlreadyExists, errUserAlreadyHasPassword,

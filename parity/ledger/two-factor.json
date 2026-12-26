@@ -104,5 +104,6 @@
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two-factor password length > enable should ignore an overlong optional password for a passwordless user", "go": "plugins/twofactor:TestPasswordless/allowed"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two-factor password length > enable should reject a password longer than maxPasswordLength before hashing", "go": "plugins/twofactor:TestPasswordLength"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two-factor password length > get-totp-uri should reject a password longer than maxPasswordLength before hashing", "go": "plugins/twofactor:TestPasswordLength"},
-  {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "trusted device on a custom-gated sign-in path > skips the second factor and renews trust on a trusted device", "go": "plugins/twofactor:TestOtherSignIns"}
+  {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "trusted device on a custom-gated sign-in path > skips the second factor and renews trust on a trusted device", "go": "plugins/twofactor:TestOtherSignIns"},
+  {"file": "packages/better-auth/src/plugins/two-factor/two-factor.security.test.ts", "title": "two-factor security: challenge precedes other plugin after hooks > hides the challenged session from plugin after hooks (${order})", "go": ["plugins/twofactor:TestGate/other_first", "plugins/twofactor:TestGate/two-factor_first"]}
 ]

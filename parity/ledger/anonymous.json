@@ -22,6 +22,5 @@
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should reject an untrusted origin without Fetch Metadata", "go": "plugins/anonymous:TestOrigins/foreign,_old_browser"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should accept a request from the app's own origin", "go": "plugins/anonymous:TestOrigins/own"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should accept a request without origin headers", "go": "plugins/anonymous:TestOrigins/no_browser"},
-  {"file": "packages/better-auth/src/plugins/anonymous/two-factor.test.ts", "title": "does not link or delete the anonymous user (%s)", "go": ["plugins/anonymous:TestSecondFactor/anonymous_first", "plugins/anonymous:TestSecondFactor/two-factor_first"]},
-  {"file": "packages/better-auth/src/plugins/anonymous/two-factor.test.ts", "title": "links the anonymous account when a trusted device completes two-factor sign-in (%s)", "go": ["plugins/anonymous:TestSecondFactor/anonymous_first", "plugins/anonymous:TestSecondFactor/two-factor_first"]}
+  {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "anonymous linking with two-factor > does not link before the second factor is verified (%s)", "go": ["plugins/anonymous:TestSecondFactor/anonymous_first", "plugins/anonymous:TestSecondFactor/two-factor_first"]}
 ]

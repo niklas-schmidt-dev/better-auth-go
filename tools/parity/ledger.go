@@ -144,6 +144,8 @@ func (it *item) category() string {
 type ledger struct {
 	items  []*item
 	byFile map[string][]*item
+	// ahead are entries for cases that only the stable release has.
+	ahead []*entry
 }
 
 func newLedger(cases []upstream.Case, scope []upstream.Area) *ledger {
@@ -196,6 +198,30 @@ func (l *ledger) find(file, title string) []*item {
 		}
 	}
 	return nil
+}
+
+// has reports whether there is a case, or for the title "*" a file, that the
+// entry can mean.
+func (l *ledger) has(e *entry) bool {
+	if e.Title == "*" {
+		return l.byFile[e.File] != nil
+	}
+	return l.find(e.File, e.Title) != nil
+}
+
+// splitAhead takes the entries out whose case is newer than the stable release
+// that the beta is based on, and not in the beta yet. The branch beta has the
+// fixes of all stable releases, so the behavior behind them stays. A case that
+// base has as well was removed by the beta: its entry is a problem.
+func (l *ledger) splitAhead(entries []*entry, stable, base *ledger) (rest []*entry) {
+	for _, e := range entries {
+		if !l.has(e) && stable.has(e) && !base.has(e) {
+			l.ahead = append(l.ahead, e)
+		} else {
+			rest = append(rest, e)
+		}
+	}
+	return rest
 }
 
 // assign gives every entry its case. Several entries with the same title
@@ -282,14 +308,19 @@ func (l *ledger) assignAll(group []*entry) (problems []string) {
 // packages lists the Go packages the entries name.
 func (l *ledger) packages() []string {
 	set := map[string]bool{}
-	for _, it := range l.items {
-		if it.entry == nil {
-			continue
-		}
-		for _, name := range it.entry.Go {
+	add := func(e *entry) {
+		for _, name := range e.Go {
 			pkg, _, _ := strings.Cut(name, ":")
 			set[pkg] = true
 		}
+	}
+	for _, it := range l.items {
+		if it.entry != nil {
+			add(it.entry)
+		}
+	}
+	for _, e := range l.ahead {
+		add(e)
 	}
 	return slices.Sorted(maps.Keys(set))
 }
@@ -297,21 +328,39 @@ func (l *ledger) packages() []string {
 // verify checks the tests that entries name.
 func (l *ledger) verify(tests *goTests) (problems []string) {
 	seen := map[string]bool{}
-	for _, it := range l.items {
-		if it.entry == nil {
-			continue
-		}
-		for _, name := range it.entry.Go {
+	check := func(e *entry) (ok bool) {
+		ok = true
+		for _, name := range e.Go {
 			if err := tests.check(name); err != nil {
-				it.broken = true
-				if message := fmt.Sprintf("%s: %s: %v", it.entry, name, err); !seen[message] {
+				ok = false
+				if message := fmt.Sprintf("%s: %s: %v", e, name, err); !seen[message] {
 					seen[message] = true
 					problems = append(problems, message)
 				}
 			}
 		}
+		return ok
+	}
+	for _, it := range l.items {
+		it.broken = it.entry != nil && !check(it.entry)
+	}
+	for _, e := range l.ahead {
+		check(e)
 	}
 	return problems
+}
+
+// printAhead lists the entries that splitAhead took out.
+func (l *ledger) printAhead(out io.Writer) {
+	file := ""
+	for _, e := range l.ahead {
+		if e.File != file {
+			file = e.File
+			fmt.Fprintln(out, file)
+		}
+		fmt.Fprintf(out, "  %s\n", e.Title)
+	}
+	fmt.Fprintf(out, "%d entries are ahead of this version\n", len(l.ahead))
 }
 
 func (l *ledger) printMissing(out io.Writer, text string) {

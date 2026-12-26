@@ -18,6 +18,10 @@ const pathDeviceCode = "/device/code"
 const (
 	columnDeviceClient    = "oauthClientId"
 	columnDeviceResources = "resources"
+	columnDeviceReference = "referenceId"
+	columnDeviceAuthTime  = "authTime"
+	columnDeviceACR       = "acr"
+	columnDeviceAMR       = "amr"
 )
 
 // DeviceAuthorization is the device authorization plugin with tokens of the
@@ -58,6 +62,10 @@ func NewDeviceAuthorization(c deviceauthorization.Config) *DeviceAuthorization {
 		Columns: []*db.Column{
 			{Name: columnDeviceResources, Kind: db.KindStrings, Nullable: true, Optional: true},
 			{Name: columnDeviceClient, Kind: db.KindString, Nullable: true, Optional: true},
+			{Name: columnDeviceReference, Kind: db.KindString, Nullable: true, Optional: true},
+			{Name: columnDeviceAuthTime, Kind: db.KindTime, Nullable: true, Optional: true},
+			{Name: columnDeviceACR, Kind: db.KindString, Nullable: true, Optional: true},
+			{Name: columnDeviceAMR, Kind: db.KindStrings, Nullable: true, Optional: true},
 		},
 		AuthorizeRequest: d.authorizeRequest, CheckSession: d.checkSession, Describe: d.describe,
 		Errors: deviceErrors,

@@ -107,9 +107,7 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 	if c.Registration.Enabled {
 		m.RegistrationEndpoint = endpointURL(r, pathRegister)
 	}
-	idAlgorithms := []jose.Algorithm{jose.HS256}
 	if !c.OpaqueTokens {
-		idAlgorithms = p.jwt.Algorithms()
 		keys := p.jwt.Config().Keys
 		if m.JWKSURI = keys.RemoteURL; m.JWKSURI == "" {
 			m.JWKSURI = endpointURL(r, keys.Path)
@@ -118,7 +116,7 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 	if openID {
 		m.OpenIDMetadata = &OpenIDMetadata{
 			Claims: p.supportedClaims(), ClaimsParameter: true, UserInfoEndpoint: endpointURL(r, pathUserInfo),
-			SubjectTypes: []string{subjectPublic}, ACRValues: []string{acr}, IDTokenAlgorithms: idAlgorithms,
+			SubjectTypes: []string{subjectPublic}, ACRValues: []string{acr}, IDTokenAlgorithms: p.idTokenAlgorithms(),
 			EndSessionEndpoint: endpointURL(r, pathEndSession), Prompts: []string{promptLogin, promptConsent, promptCreate, promptSelectAccount, promptNone},
 		}
 		if c.PairwiseSecret != "" {

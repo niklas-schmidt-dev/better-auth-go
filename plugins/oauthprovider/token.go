@@ -336,6 +336,10 @@ type ClientAuthOptions struct {
 	GrantType string
 	// AllowPublic accepts clients that only send their id.
 	AllowPublic bool
+	// ClientID is the client that the request belongs to, if the endpoint knows it
+	// already. The request does not have to name it then, and must not name
+	// another one.
+	ClientID string
 }
 
 // AuthenticatedClient is a client whose credentials are right.
@@ -355,7 +359,13 @@ func (p *Plugin) AuthenticateClient(ctx context.Context, r *betterauth.Request, 
 	if path == "" {
 		path = pathToken
 	}
-	c, err := p.credentials(ctx, r, in, endpointURL(r, path))
+	var c *credentials
+	var err error
+	if o.ClientID == "" {
+		c, err = p.credentials(ctx, r, in, endpointURL(r, path))
+	} else {
+		c, err = p.credentialsOf(ctx, r, in, endpointURL(r, path), o.ClientID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +394,9 @@ func (p *Plugin) AuthenticateClient(ctx context.Context, r *betterauth.Request, 
 func (p *Plugin) IssueTokens(ctx context.Context, r *betterauth.Request, grantType string, in Issue) (TokenResponse, error) {
 	if grantType == "" || in.Client == nil {
 		return TokenResponse{}, errors.New("oauthprovider: IssueTokens needs a grant type and a client")
+	}
+	if err := in.pending(); err != nil {
+		return TokenResponse{}, err
 	}
 	in.grantType = grantType
 	return p.issue(ctx, r, &in)

@@ -31,7 +31,7 @@ const durationKey = /^(max-?age|expires_?in|(x-)?retry-?after|try_?again_?in)$/i
 const codeKey = /^(otp|code|user_?code|backup_?codes?|start|totp|pin|nonce|verification_uri_complete)$/i;
 const isoDate = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d(:?\d\d)?)?$/;
 const httpDate = /^[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT$/;
-const token = /(?<date>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))|(?<jwt>eyJ[\w-]+(?:\.[\w-]*){2,4})|(?<base64>[A-Za-z0-9+/]{20,}={1,2})|(?<run>[A-Za-z0-9_-]{8,})|(?<digits>\d{4,})/g;
+const token = /(?<code>(?<=[?&]user_code=)[A-Z0-9-]+)|(?<date>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))|(?<jwt>eyJ[\w-]+(?:\.[\w-]*){2,4})|(?<base64>[A-Za-z0-9+/]{20,}={1,2})|(?<run>[A-Za-z0-9_-]{8,})|(?<digits>\d{4,})/g;
 
 type Side = { startedAt: number };
 
@@ -284,6 +284,8 @@ export class Comparer {
 				const [t, u] = [openJWT(part.text), openJWT(twin.text)];
 				if (t && u) this.value(`${where}<jwt>`, t, u);
 				else this.add(where, wholeX, wholeY);
+			} else if (part.kind === "code" && part.text.length === twin.text.length) {
+				this.bind(where, part.text, twin.text, "user_code");
 			} else if (part.text.length === twin.text.length && (isRandom(part.text) || isRandom(twin.text))) {
 				// One of the two is enough: a random string may look like a word.
 				this.bind(where, part.text, twin.text, key);
@@ -297,7 +299,8 @@ export class Comparer {
 		const forward = this.forward.get(x);
 		const backward = this.backward.get(y);
 		if (!forward && !backward) {
-			if (!this.sameAlphabet(key || where, x, y)) return this.add(where, x, y, "another alphabet");
+			// Ids of different tables may have different sources.
+			if (!this.sameAlphabet(where.startsWith("table ") ? where : key || where, x, y)) return this.add(where, x, y, "another alphabet");
 			this.forward.set(x, { value: y, where });
 			this.backward.set(y, { value: x, where });
 		} else if (forward?.value !== y) {
@@ -360,7 +363,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const isRecent = (ms: number, side: Side) => Math.abs(ms - side.startedAt) < 20 * 365 * 86_400_000;
 const show = (cookie: SetCookie) => `${cookie.name}=${cookie.value}${Object.entries(cookie.attributes).map(([k, v]) => `; ${k}${v === true ? "" : `=${v}`}`).join("")}`;
 
-type Part = { kind: "literal" | "date" | "jwt" | "base64" | "run" | "digits"; text: string };
+type Part = { kind: "literal" | "code" | "date" | "jwt" | "base64" | "run" | "digits"; text: string };
 
 function split(text: string): Part[] {
 	if (isCiphertext(text)) return [{ kind: "base64", text }];
@@ -426,6 +429,7 @@ function opened(text: string, key: string): Opened | undefined {
 		const message = openSAML(text);
 		if (message) return { kind: "saml", value: message };
 	}
+	if (key === "oauth_query" && text.includes("=")) return { kind: "query", value: parameters(text) };
 	if (/^[[{]/.test(text)) {
 		try {
 			return { kind: "json", value: JSON.parse(text) };
@@ -433,12 +437,7 @@ function opened(text: string, key: string): Opened | undefined {
 	}
 	const url = text.match(/^((?:[a-z][a-z0-9+.-]*:\/\/|\/)[^?#\s]*)(?:\?([^#\s]*))?(?:#(\S*))?$/i);
 	if (url && (url[2] || url[3])) {
-		const params: Record<string, unknown> = {};
-		for (const [prefix, query] of [["", url[2]], ["#", url[3]]] as const) {
-			if (!query) continue;
-			for (const [key, value] of new URLSearchParams(query)) params[prefix + key] = prefix + key in params ? [params[prefix + key], value].flat() : value;
-		}
-		return { kind: "url", path: url[1]!, value: params };
+		return { kind: "url", path: url[1]!, value: { ...parameters(url[2]), ...parameters(url[3], "#") } };
 	}
 	const jwt = /^eyJ[\w-]+(\.[\w-]*){2,4}$/.test(text) && openJWT(text);
 	if (jwt) return { kind: "jwt", value: jwt };
@@ -459,6 +458,12 @@ function opened(text: string, key: string): Opened | undefined {
 		} catch {}
 	}
 	return undefined;
+}
+
+function parameters(query = "", prefix = ""): Record<string, unknown> {
+	const params: Record<string, unknown> = {};
+	for (const [key, value] of new URLSearchParams(query)) params[prefix + key] = prefix + key in params ? [params[prefix + key], value].flat() : value;
+	return params;
 }
 
 function openJWT(text: string) {

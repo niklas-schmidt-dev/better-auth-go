@@ -9,15 +9,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// secondFactor is implemented by plugins that ask for more after a sign-in, such
-// as twofactor.Plugin.
-type secondFactor interface {
-	betterauth.Plugin
-	// RequiresSecondFactor reports whether the sign-in that r has just performed
-	// waits for another step.
-	RequiresSecondFactor(ctx context.Context, r *betterauth.Request) (bool, error)
-}
-
 const stateMember = "anonymousUserId"
 
 // rememberInState keeps the anonymous user in the state of an OAuth flow. The
@@ -88,12 +79,6 @@ func (p *Plugin) link(ctx context.Context, r *betterauth.Request) error {
 	old, err := p.previous(ctx, r)
 	if err != nil || old == nil {
 		return err
-	}
-	if p.factor != nil {
-		// The user is not signed in yet.
-		if waits, err := p.factor.RequiresSecondFactor(ctx, r); waits || err != nil {
-			return err
-		}
 	}
 	if p.config.OnLink != nil {
 		if err := p.config.OnLink(ctx, Link{Anonymous: old, New: &next.SessionUser}); err != nil {

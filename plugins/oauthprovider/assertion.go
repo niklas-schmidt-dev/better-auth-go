@@ -142,11 +142,12 @@ func audienceOf(v any) []string {
 }
 
 // ConsumeAssertion checks the claims of a client assertion whose signature has
-// been verified: it has to be made for the audience, expire soon, and be used
-// for the first time (RFC 7523 §3). The namespace separates the ids of
-// assertions, such as "method:clientID".
-func (p *Plugin) ConsumeAssertion(ctx context.Context, namespace string, claims map[string]any, audience string) error {
-	if audience == "" || !slices.Contains(audienceOf(claims["aud"]), audience) {
+// been verified: it has to be made for one of the audiences, see
+// Assertion.Audiences, expire soon, and be used for the first time (RFC 7523 §3).
+// The namespace separates the ids of assertions, such as "method:clientID".
+func (p *Plugin) ConsumeAssertion(ctx context.Context, namespace string, claims map[string]any, audiences ...string) error {
+	accepted := func(aud string) bool { return aud != "" && slices.Contains(audiences, aud) }
+	if !slices.ContainsFunc(audienceOf(claims["aud"]), accepted) {
 		return badRequest(codeInvalidClient, "client assertion aud does not match the endpoint")
 	}
 	lifetime, tolerance := p.config.Assertions.MaxLifetime.Seconds(), p.config.Assertions.Leeway.Seconds()

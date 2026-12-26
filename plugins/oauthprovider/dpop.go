@@ -21,7 +21,133 @@ func (p *Plugin) replays() oauth.ReplayStore {
 }
 
 func (p *Plugin) dpopPolicy(replays oauth.ReplayStore) oauth.DPoPPolicy {
-	return oauth.DPoPPolicy{MaxAge: p.config.DPoP.MaxAge, Algorithms: p.config.DPoP.Algorithms, Replays: replays}
+	return oauth.DPoPPolicy{MaxAge: p.config.DPoP.MaxAge, Algorithms: p.config.DPoP.Algorithms, Replays: replays, Nonces: p.nonces()}
+}
+
+// nonces returns nil if proofs need none.
+func (p *Plugin) nonces() *oauth.DPoPNonces {
+	if !p.config.DPoP.Nonce.Required {
+		return nil
+	}
+	return oauth.NewDPoPNonces(p.Auth().Keys(), p.config.DPoP.Nonce.ExpiresIn)
+}
+
+type arrivalKey struct{}
+
+// arrival is the time that proofs and nonces of a request are checked against. It
+// is the same for all of them: a nonce that is good before a code is used up must
+// not expire until the proof is verified.
+func arrival(r *betterauth.Request) time.Time {
+	at, ok := r.Value(arrivalKey{}).(time.Time)
+	if !ok {
+		at = time.Now()
+		r.SetValue(arrivalKey{}, at)
+	}
+	return at
+}
+
+// IssueNonce puts a nonce for the next DPoP proof into the response. It does
+// nothing without Config.DPoP.Nonce.
+func (p *Plugin) IssueNonce(r *betterauth.Request) {
+	if n := p.nonces(); n != nil {
+		n.SetHeader(r.ResponseHeader())
+	}
+}
+
+// ChallengeNonce refuses a request whose DPoP proof has no current nonce, with a
+// new one. Call it before the request uses up something that works once, so that
+// the client can repeat it. It does not verify the proof, and lets requests without
+// one pass.
+func (p *Plugin) ChallengeNonce(r *betterauth.Request) error {
+	proof, n := dpopProof(r), p.nonces()
+	if n == nil || proof == "" {
+		return nil
+	}
+	return p.proofRefused(n.Check(proof, arrival(r)))
+}
+
+// proofRefused turns a refusal of package oauth into an answer for the client.
+func (p *Plugin) proofRefused(err error) error {
+	rejected, ok := errors.AsType[*oauth.TokenError](err)
+	if !ok {
+		return err
+	}
+	if n := p.nonces(); n != nil && rejected.Code == oauth.CodeUseDPoPNonce {
+		h := http.Header{}
+		n.SetHeader(h)
+		e := badRequest(rejected.Code, rejected.Description)
+		for name := range h {
+			e = e.WithHeader(name, h.Get(name))
+		}
+		return e
+	}
+	return badRequest(codeInvalidProof, rejected.Description)
+}
+
+// ProofOptions configure [Plugin.VerifyProof].
+type ProofOptions struct {
+	// Required refuses a request without a proof.
+	Required bool
+	// Thumbprint is the key that an earlier request has proven to have. The proof
+	// then is required and has to be made with that key.
+	Thumbprint string
+}
+
+// VerifyProof checks the DPoP proof of a request to an endpoint of an extension.
+// It returns nil if there is none. The proof cannot be used again: do not call
+// this if [Plugin.IssueTokens] or [Plugin.ResolveConfirmation] follow, unless they
+// get the key as Confirmation.
+func (p *Plugin) VerifyProof(ctx context.Context, r *betterauth.Request, o ProofOptions) (*oauth.DPoPProof, error) {
+	proof := dpopProof(r)
+	switch {
+	case proof == "" && (o.Required || o.Thumbprint != ""):
+		return nil, badRequest(codeInvalidProof, "DPoP proof header is required")
+	case proof == "":
+		return nil, nil
+	case r.HTTP == nil:
+		return nil, badRequest(codeInvalidProof, "DPoP proof requires an HTTP request context")
+	}
+	verified, err := p.dpopPolicy(p.replays()).VerifyProof(ctx, oauth.DPoPCheck{
+		Proof: proof, Method: r.HTTP.Method, URL: publicURL(r, r.Path), Thumbprint: o.Thumbprint, Time: arrival(r),
+	})
+	if err != nil {
+		return nil, p.proofRefused(err)
+	}
+	p.IssueNonce(r)
+	return verified, nil
+}
+
+// ConfirmationRequest is the input of [Plugin.ResolveConfirmation].
+type ConfirmationRequest struct {
+	Client    *Client
+	Scopes    []string
+	Resources []string
+	// Confirmation is what the client has proven when it authenticated, see
+	// AuthenticatedClient. It takes the place of a proof.
+	Confirmation *Confirmation
+	// Thumbprint is the key the tokens have to stay bound to.
+	Thumbprint string
+}
+
+// ResolveConfirmation returns what the tokens for a request will be bound to, or
+// nil. A grant calls it before it uses up a code and passes the result on to
+// [Plugin.IssueTokens], so that the client can try again with another proof.
+func (p *Plugin) ResolveConfirmation(ctx context.Context, r *betterauth.Request, in ConfirmationRequest) (*Confirmation, error) {
+	if in.Confirmation != nil {
+		if in.Thumbprint != "" && in.Confirmation.Thumbprint != in.Thumbprint {
+			return nil, badRequest(codeInvalidProof, "DPoP proof key does not match the bound token")
+		}
+		return in.Confirmation, nil
+	}
+	policy, err := p.policy(ctx, r, in.Client.ClientID, in.Resources, in.Scopes)
+	if err != nil {
+		return nil, err
+	}
+	b, err := p.bind(ctx, r, bindingRequest{client: in.Client, required: policy.dpopRequired, code: in.Thumbprint})
+	if err != nil {
+		return nil, err
+	}
+	return b.confirmation, b.claim(ctx)
 }
 
 func dpopProof(r *betterauth.Request) string {
@@ -89,14 +215,12 @@ func (p *Plugin) bind(ctx context.Context, r *betterauth.Request, b bindingReque
 		path = pathToken
 	}
 	verified, err := p.dpopPolicy(later).VerifyProof(ctx, oauth.DPoPCheck{
-		Proof: proof, Method: http.MethodPost, URL: publicURL(r, path), Thumbprint: expected,
+		Proof: proof, Method: http.MethodPost, URL: publicURL(r, path), Thumbprint: expected, Time: arrival(r),
 	})
-	if rejected, ok := errors.AsType[*oauth.TokenError](err); ok {
-		return nil, badRequest(codeInvalidProof, rejected.Description)
-	}
 	if err != nil {
-		return nil, err
+		return nil, p.proofRefused(err)
 	}
+	p.IssueNonce(r)
 	return &binding{
 		confirmation: &Confirmation{Thumbprint: verified.Thumbprint},
 		claim: func(ctx context.Context) error {

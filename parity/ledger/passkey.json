@@ -14,11 +14,9 @@
   {"file": "packages/passkey/src/open-api.test.ts", "title": "passkey open-api > should place passkey query parameters at the operation level", "go": "plugins/passkey:TestOpenAPI"},
   {"file": "packages/passkey/src/open-api.test.ts", "title": "passkey open-api > should require the registration response in the request body", "go": "plugins/passkey:TestOpenAPI"},
   {"file": "packages/passkey/src/open-api.test.ts", "title": "passkey open-api > should describe the optional registration session response", "go": "plugins/passkey:TestOpenAPI"},
-  {"file": "packages/passkey/src/passkey-algorithms.test.ts", "title": "passkey registration algorithms > offers the default algorithms and still accepts ES512 by default", "go": ["plugins/passkey:TestCreationOptions", "plugins/passkey:TestAlgorithms/ES512"]},
   {"file": "packages/passkey/src/passkey-algorithms.test.ts", "title": "passkey registration algorithms > offers the configured algorithms in preference order", "go": "plugins/passkey:TestAlgorithms/configured"},
   {"file": "packages/passkey/src/passkey-algorithms.test.ts", "title": "passkey registration algorithms > registers $algorithm and signs in under $policy", "go": ["plugins/passkey:TestAlgorithms/narrowed_later", "plugins/passkey:TestAlgorithms/ES384"]},
   {"file": "packages/passkey/src/passkey-algorithms.test.ts", "title": "passkey registration algorithms > refuses %s when the plugin is created", "go": "plugins/passkey:TestInvalidConfig"},
-  {"file": "packages/passkey/src/passkey-algorithms.test.ts", "title": "passkey registration algorithms > rejects a credential whose algorithm is excluded", "go": ["plugins/passkey:TestAlgorithms/configured", "plugins/passkey:TestAlgorithms/not_accepted_by_default"]},
   {"file": "packages/passkey/src/passkey-origin.test.ts", "title": "passkey expected origin > verifies authentication against the server origin, not the Origin header", "go": "plugins/passkey:TestOrigin/own,_not_the_header"},
   {"file": "packages/passkey/src/passkey-origin.test.ts", "title": "passkey expected origin > verifies registration against the server origin, not the Origin header", "go": "plugins/passkey:TestOrigin/own,_not_the_header"},
   {"file": "packages/passkey/src/passkey-origin.test.ts", "title": "passkey expected origin > ignores a sibling origin even when a wildcard trusted origin admits it over HTTP", "go": "plugins/passkey:TestOrigin/own,_not_the_header"},
@@ -80,8 +78,5 @@
   {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey registration naming (afterVerification fallback) > falls back to the returned name when the client sends only whitespace", "go": "plugins/passkey:TestAfterRegistration/name"},
   {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey registration naming (afterVerification fallback) > keeps the client-provided name over the returned one, but still runs the hook", "go": "plugins/passkey:TestAfterRegistration/name"},
   {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey expirationTime per-request > should compute expirationTime per-request, not at init time", "go": "plugins/passkey:TestChallenge/expires"},
-  {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey expirationTime per-request > should compute expirationTime per-request for authentication options", "go": "plugins/passkey:TestChallenge/expires"},
-  {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey user verification policy at registration > enforces user verification when required", "go": "plugins/passkey:TestUserVerification/required_not_verified"},
-  {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey user verification policy at registration > keeps user verification optional by default", "go": "plugins/passkey:TestUserVerification/default_not_verified"},
-  {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey user verification policy at registration > does not enforce user verification when discouraged", "go": "plugins/passkey:TestUserVerification/discouraged_not_verified"}
+  {"file": "packages/passkey/src/passkey.test.ts", "title": "passkey expirationTime per-request > should compute expirationTime per-request for authentication options", "go": "plugins/passkey:TestChallenge/expires"}
 ]

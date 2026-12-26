@@ -81,7 +81,7 @@ export const networks: Record<string, Network> = {
 	microsoft: { idToken: { oid: "00000000-0000-0000-66f3-3332eca7ea81", tid: "9188040d-6c67-4c5b-b112-36a304b66dad", ver: "2.0" }, issuer: "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0", token: "login.microsoftonline.com/common/oauth2/v2.0/token", jwks: "login.microsoftonline.com/common/discovery/v2.0/keys", profile: { "graph.microsoft.com/v1.0/me/photos/48x48/$value": () => "JPEG" } },
 	naver: { token: "nid.naver.com/oauth2.0/token", profile: { "openapi.naver.com/v1/nid/me": (c) => ({ resultcode: "00", message: "success", response: { id: c.sub, nickname: c.preferred_username, name: c.name, email: c.email, gender: "U", age: "30-39", birthday: "01-01", birthyear: "1990", profile_image: c.picture, mobile: "010-0000-0000" } }) } },
 	notion: { token: "api.notion.com/v1/oauth/token", profile: { "api.notion.com/v1/users/me": (c) => ({ object: "user", id: "bot", type: "bot", bot: { owner: { type: "user", user: { object: "user", id: c.sub, type: "person", name: c.name, avatar_url: c.picture, person: { email: c.email } } } } }) } },
-	paybin: { issuer: "https://idp.paybin.io", token: "idp.paybin.io/oauth2/token" },
+	paybin: { issuer: "https://idp.paybin.io", token: "idp.paybin.io/oauth/token", profile: { "idp.paybin.io/oauth/userinfo": standard } },
 	paypal: {
 		issuer: "https://www.paypal.com",
 		token: "api-m.paypal.com/v1/oauth2/token",
@@ -101,7 +101,11 @@ export const networks: Record<string, Network> = {
 	},
 	spotify: { token: "accounts.spotify.com/api/token", profile: { "api.spotify.com/v1/me": (c) => ({ id: c.preferred_username, display_name: c.name, email: c.email, images: [{ url: c.picture, height: 64, width: 64 }] }) } },
 	tiktok: { token: "open.tiktokapis.com/v2/oauth/token/", profile: { "open.tiktokapis.com/v2/user/info/": (c) => ({ data: { user: { open_id: "723f24d7-e717-40f8-a2b6-cb8464cd23b4", union_id: "c9c60f44-a68e-4f5d-84dd-ce22faeb0ba1", avatar_large_url: c.picture, avatar_url: c.picture, display_name: c.name, username: c.preferred_username } }, error: { code: "ok", message: "", log_id: "1" } }) } },
-	twitch: { issuer: "https://id.twitch.tv/oauth2", token: "id.twitch.tv/oauth2/token" },
+	twitch: {
+		issuer: "https://id.twitch.tv/oauth2",
+		token: "id.twitch.tv/oauth2/token",
+		profile: { "api.twitch.tv/helix/users": (c) => ({ data: [{ id: c.sub, login: c.preferred_username, display_name: c.name, type: "", broadcaster_type: "", description: "", profile_image_url: c.picture, offline_image_url: "", email: c.email, created_at: "2016-12-14T20:32:28Z" }] }) },
+	},
 	twitter: { token: "api.x.com/2/oauth2/token", profile: { "api.x.com/2/users/me": (c) => ({ data: { id: "2244994945", name: c.name, username: c.preferred_username, profile_image_url: c.picture, confirmed_email: c.email_verified ? c.email : undefined } }) } },
 	vercel: { issuer: "https://vercel.com", token: "api.vercel.com/login/oauth/token", profile: { "api.vercel.com/login/oauth/userinfo": standard } },
 	vk: { token: "id.vk.com/oauth2/auth", profile: { "id.vk.com/oauth2/user_info": (c) => ({ user: { user_id: "1234567890", first_name: c.given_name, last_name: c.family_name, avatar: c.picture, email: c.email, sex: 2, verified: false, birthday: "01.01.2000" } }) } },

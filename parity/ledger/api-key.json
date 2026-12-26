@@ -217,12 +217,7 @@
   {"file": "packages/api-key/src/org-api-key.test.ts", "title": "member role with read-only permission should be limited", "go": "plugins/apikey:TestOrganizationPermissions/role_member"},
   {"file": "packages/api-key/src/org-api-key.test.ts", "title": "should return error when organization plugin is not installed", "go": "plugins/apikey:TestWithoutOrganizationPlugin"},
   {"file": "packages/api-key/src/session-expires-in.test.ts", "title": "uses session.expiresIn as seconds for a key with no expiresAt", "go": "plugins/apikey:TestSession"},
-  {"file": "packages/api-key/src/session-routes.test.ts", "title": "invites an organization member", "go": "plugins/apikey:TestOrganizationSessions"},
-  {"file": "packages/api-key/src/session-routes.test.ts", "title": "starts TOTP enrollment", "go": "plugins/apikey:TestSessionOnOtherPlugins"},
-  {"file": "packages/api-key/src/session-routes.test.ts", "title": "finishes TOTP enrollment", "go": "plugins/apikey:TestSessionOnOtherPlugins"},
   {"file": "packages/api-key/src/session-routes.test.ts", "title": "keeps the key session when TOTP enrollment finishes", "go": "plugins/apikey:TestSessionOnOtherPlugins"},
   {"file": "packages/api-key/src/session-routes.test.ts", "title": "does not write the cookie cache when verifying the email", "go": "plugins/apikey:TestSessionOnOtherPlugins"},
-  {"file": "packages/api-key/src/session-routes.test.ts", "title": "generates backup codes once TOTP enrollment is finished", "go": "plugins/apikey:TestSessionOnOtherPlugins"},
-  {"file": "packages/api-key/src/session-routes.test.ts", "title": "replaces the phone number", "go": "plugins/apikey:TestSessionOnOtherPlugins"},
   {"file": "packages/api-key/src/session-routes.test.ts", "title": "does not write session cookies when updating the user", "go": "plugins/apikey:TestSession"}
 ]

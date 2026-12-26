@@ -90,6 +90,16 @@
     "reason": "As above."
   },
   {
+    "scenario": "open-api*/*",
+    "where": "* body.*paths./id-token/nonce.post.*.provider.*",
+    "reason": "As above."
+  },
+  {
+    "scenario": "open-api*/*",
+    "where": "* body.*paths./delete-anonymous-user.post.responses.400.content.application/json.*required",
+    "reason": "The list of required members belongs to the schema. The beta still puts it next to that; 1.7.31 has corrected it."
+  },
+  {
     "scenario": "open-api-plugins/*",
     "where": "* body.*paths./admin/update-user.*.data.propertyNames.type",
     "reason": "Names of JSON members are strings. Upstream declares any."
@@ -163,5 +173,105 @@
     "scenario": "social/failed callbacks",
     "where": "step 18 callback: other provider *",
     "reason": "A state belongs to the provider its flow has started with. The callback of another one answers state_mismatch and keeps it for the right one."
+  },
+  {
+    "scenario": "api-key*/a key instead of a session",
+    "where": "* set-cookie better-auth.*",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older. A session made from an API key gets no cookies."
+  },
+  {
+    "scenario": "api-key/create, use, update, delete",
+    "where": "step 14 GET /api/auth/get-session body.session.expiresAt",
+    "reason": "Fixed in 1.7.32. 1.8.0-beta.13 is older. The session of a key lasts session.expiresIn seconds, not milliseconds."
+  },
+  {
+    "scenario": "api-key-admin/limits",
+    "where": "step 11 after a refused use body.remaining",
+    "reason": "Fixed in 1.7.32. 1.8.0-beta.13 is older. A request over the rate limit does not count as a use of the key. The steps after it follow from that."
+  },
+  {
+    "scenario": "api-key-*/limits",
+    "where": "step 12 call verifyApiKey body.key.remaining",
+    "reason": "As above."
+  },
+  {
+    "scenario": "api-key-*/limits",
+    "where": "step 13 in the next window[2]",
+    "reason": "As above."
+  },
+  {
+    "scenario": "api-key-*/limits",
+    "where": "step 14 call verifyApiKey body.*",
+    "reason": "As above."
+  },
+  {
+    "scenario": "api-key-*/limits",
+    "where": "step 15 used up[*",
+    "reason": "As above."
+  },
+  {
+    "scenario": "api-key-fallback/interop: keys in redis",
+    "where": "* body.remaining",
+    "reason": "As above."
+  },
+  {
+    "scenario": "api-key-fallback/interop: keys in redis",
+    "where": "table apikey.remaining",
+    "reason": "As above."
+  },
+  {
+    "scenario": "two-factor/totp",
+    "where": "step 9 POST /api/auth/two-factor/get-totp-uri body.totpURI*",
+    "reason": "Fixed in 1.7.32. 1.8.0-beta.13 is older. The address has the issuer of the plugin."
+  },
+  {
+    "scenario": "last-login-method-stored/column and custom cookie",
+    "where": "step 3 POST /api/auth/sign-in/username set-cookie app.last_method",
+    "reason": "Fixed in 1.7.32. 1.8.0-beta.13 is older. The sign-in with a user name is remembered."
+  },
+  {
+    "scenario": "last-login-method-stored/column and custom cookie",
+    "where": "* body.user.lastLoginMethod",
+    "reason": "As above."
+  },
+  {
+    "scenario": "last-login-method-stored/column and custom cookie",
+    "where": "table user.lastLoginMethod",
+    "reason": "As above."
+  },
+  {
+    "scenario": "admin/filters",
+    "where": "step 41 GET /api/auth/admin/list-users body.*",
+    "reason": "Fixed in 1.7.32. 1.8.0-beta.13 is older. In filters, % and _ stand for themselves."
+  },
+  {
+    "scenario": "admin/filters",
+    "where": "step 42 GET /api/auth/admin/list-users body.*",
+    "reason": "As above."
+  },
+  {
+    "scenario": "oauth-provider/discovery documents",
+    "where": "* body.revocation_endpoint_auth_methods_supported",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older. Public clients may revoke their tokens."
+  },
+  {
+    "scenario": "mcp/protected resource metadata",
+    "where": "* body.revocation_endpoint_auth_methods_supported",
+    "reason": "As above."
+  },
+  {
+    "scenario": "oauth-provider/*",
+    "where": "* /api/auth/oauth2/end-session header.content-security-policy",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older. Browsers apply form-action to the redirects after the form as well."
+  },
+  {
+    "scenario": "oauth-provider/end session",
+    "where": "step 8 no hint header.content-security-policy",
+    "reason": "As above."
+  },
+  {
+    "scenario": "oauth-provider/authorization request errors",
+    "where": "step 7 authorize: no redirect_uri header.location<url>.error_description",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older."
   }
 ]

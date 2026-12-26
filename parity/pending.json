@@ -1,1 +1,107 @@
-{}
+{
+	"all-plugins": [
+		"endpoint oauth2PushedAuthorizationRequest: missing, want POST /oauth2/par oauth-provider"
+	],
+	"ciba": [
+		"not registered in registry_test.go"
+	],
+	"electron": [
+		"endpoint electronToken: no-store is false, want true",
+		"endpoint electronTransferUser: no-store is false, want true",
+		"endpoint electronTransferUser: does not use NeedStoredSession"
+	],
+	"generic-oauth": [
+		"error code PUSHED_AUTHORIZATION_REQUEST_FAILED: missing"
+	],
+	"mcp": [
+		"endpoint oauth2PushedAuthorizationRequest: missing",
+		"endpoint adminCreateOAuthClient: body.frontchannel_logout_session_required: missing",
+		"endpoint adminCreateOAuthClient: body.frontchannel_logout_uri: missing",
+		"endpoint adminCreateOAuthClient: body.id_token_signed_response_alg: missing",
+		"endpoint adminCreateOAuthClient: body.require_pushed_authorization_requests: missing",
+		"endpoint adminCreateOAuthResource: body.accessTokenFormat: missing",
+		"endpoint adminUpdateOAuthClient: body.update.backchannel_logout_uri: string, want null or string",
+		"endpoint adminUpdateOAuthClient: body.update.frontchannel_logout_session_required: missing",
+		"endpoint adminUpdateOAuthClient: body.update.frontchannel_logout_uri: missing",
+		"endpoint adminUpdateOAuthClient: body.update.id_token_signed_response_alg: missing",
+		"endpoint adminUpdateOAuthClient: body.update.require_pushed_authorization_requests: missing",
+		"endpoint adminUpdateOAuthResource: body.accessTokenFormat: missing",
+		"endpoint createOAuthClient: body.frontchannel_logout_session_required: missing",
+		"endpoint createOAuthClient: body.frontchannel_logout_uri: missing",
+		"endpoint createOAuthClient: body.require_pushed_authorization_requests: missing",
+		"endpoint oauth2Consent: body.reference_id: missing",
+		"endpoint registerOAuthClient: body.frontchannel_logout_session_required: missing",
+		"endpoint registerOAuthClient: body.frontchannel_logout_uri: missing",
+		"endpoint registerOAuthClient: body.id_token_signed_response_alg: missing",
+		"endpoint registerOAuthClient: body.require_pushed_authorization_requests: missing",
+		"endpoint registerOAuthClient: body: accepts other members is false, want true",
+		"endpoint updateOAuthClient: body.update.backchannel_logout_uri: string, want null or string",
+		"endpoint updateOAuthClient: body.update.frontchannel_logout_session_required: missing",
+		"endpoint updateOAuthClient: body.update.frontchannel_logout_uri: missing",
+		"endpoint updateOAuthClient: body.update.id_token_signed_response_alg: missing"
+	],
+	"oauth-provider": [
+		"endpoint oauth2PushedAuthorizationRequest: missing",
+		"endpoint adminCreateOAuthClient: body.frontchannel_logout_session_required: missing",
+		"endpoint adminCreateOAuthClient: body.frontchannel_logout_uri: missing",
+		"endpoint adminCreateOAuthClient: body.id_token_signed_response_alg: missing",
+		"endpoint adminCreateOAuthClient: body.require_pushed_authorization_requests: missing",
+		"endpoint adminCreateOAuthResource: body.accessTokenFormat: missing",
+		"endpoint adminUpdateOAuthClient: body.update.backchannel_logout_uri: string, want null or string",
+		"endpoint adminUpdateOAuthClient: body.update.frontchannel_logout_session_required: missing",
+		"endpoint adminUpdateOAuthClient: body.update.frontchannel_logout_uri: missing",
+		"endpoint adminUpdateOAuthClient: body.update.id_token_signed_response_alg: missing",
+		"endpoint adminUpdateOAuthClient: body.update.require_pushed_authorization_requests: missing",
+		"endpoint adminUpdateOAuthResource: body.accessTokenFormat: missing",
+		"endpoint createOAuthClient: body.frontchannel_logout_session_required: missing",
+		"endpoint createOAuthClient: body.frontchannel_logout_uri: missing",
+		"endpoint createOAuthClient: body.require_pushed_authorization_requests: missing",
+		"endpoint oauth2Consent: body.reference_id: missing",
+		"endpoint registerOAuthClient: body.frontchannel_logout_session_required: missing",
+		"endpoint registerOAuthClient: body.frontchannel_logout_uri: missing",
+		"endpoint registerOAuthClient: body.id_token_signed_response_alg: missing",
+		"endpoint registerOAuthClient: body.require_pushed_authorization_requests: missing",
+		"endpoint registerOAuthClient: body: accepts other members is false, want true",
+		"endpoint updateOAuthClient: body.update.backchannel_logout_uri: string, want null or string",
+		"endpoint updateOAuthClient: body.update.frontchannel_logout_session_required: missing",
+		"endpoint updateOAuthClient: body.update.frontchannel_logout_uri: missing",
+		"endpoint updateOAuthClient: body.update.id_token_signed_response_alg: missing"
+	],
+	"organization": [
+		"endpoint createInvitation: does not use NeedStoredSession"
+	],
+	"organization (additional-fields)": [
+		"endpoint createInvitation: does not use NeedStoredSession"
+	],
+	"organization (dynamic-access-control)": [
+		"endpoint createInvitation: does not use NeedStoredSession"
+	],
+	"organization (teams)": [
+		"endpoint createInvitation: does not use NeedStoredSession"
+	],
+	"phone-number": [
+		"cookie phone_credential_proof: missing"
+	],
+	"sso": [
+		"endpoint registerSSOProvider: body.oidcConfig.clientAssertionAudience: missing",
+		"endpoint updateSSOProvider: body.oidcConfig.clientAssertionAudience: missing"
+	],
+	"sso (domain-verification)": [
+		"endpoint registerSSOProvider: body.oidcConfig.clientAssertionAudience: missing",
+		"endpoint updateSSOProvider: body.oidcConfig.clientAssertionAudience: missing"
+	],
+	"sso (shared-redirect)": [
+		"endpoint registerSSOProvider: body.oidcConfig.clientAssertionAudience: missing",
+		"endpoint updateSSOProvider: body.oidcConfig.clientAssertionAudience: missing"
+	],
+	"sso (single-logout)": [
+		"endpoint registerSSOProvider: body.oidcConfig.clientAssertionAudience: missing",
+		"endpoint updateSSOProvider: body.oidcConfig.clientAssertionAudience: missing"
+	],
+	"two-factor": [
+		"endpoint enableTwoFactor: does not use NeedStoredSession"
+	],
+	"two-factor (otp)": [
+		"endpoint enableTwoFactor: does not use NeedStoredSession"
+	]
+}

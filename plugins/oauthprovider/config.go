@@ -57,10 +57,26 @@ type Config struct {
 	UserInfoClaims    func(ctx context.Context, in UserInfoInput) (map[string]any, error)
 	// ResponseFields adds members to the token response. It cannot replace the
 	// standard ones.
-	ResponseFields func(ctx context.Context, in ResponseInput) (map[string]any, error)
+	ResponseFields func(ctx context.Context, in Issuance) (map[string]any, error)
+	// BeforeIssue refuses tokens with an error, which the client gets if it is one
+	// of [Error]. It runs for every grant after everything has been checked and
+	// before a device code or something like it is used up. An authorization code
+	// is used up by then.
+	BeforeIssue func(ctx context.Context, in Issuance) error
+	// BeforeAuthorization decides about an authorization request that is valid,
+	// each time the browser comes with it: before the user signs in, and again
+	// after every page. With login true the user has to sign in again. An [Error]
+	// goes to the client.
+	BeforeAuthorization func(ctx context.Context, a AuthorizationAttempt) (login bool, err error)
+	// AuthContext says how users have signed in. Without it ID tokens have the acr
+	// "0".
+	AuthContext AuthContextConfig
 	// PairwiseSecret gives clients that ask for it an own identifier per user, so
 	// that they cannot compare notes. It needs 32 characters and must not change.
 	PairwiseSecret string
+	// PairwiseAccessTokens puts the identifier for the client into JWT access
+	// tokens as well. The user id is in them only encrypted.
+	PairwiseAccessTokens bool
 
 	// GrantTypes are authorization_code, client_credentials and refresh_token by
 	// default. Extensions add theirs.
@@ -96,6 +112,9 @@ type Config struct {
 	// CachedResources are identifiers of resources that are kept in memory until
 	// this server changes them.
 	CachedResources []string
+	// AccessTokenFormat is that of access tokens for resources without their own
+	// setting, FormatJWT by default. Tokens for no resource are always opaque.
+	AccessTokenFormat TokenFormat
 	// CheckResource replaces the rule that identifiers are absolute URIs.
 	CheckResource func(ctx context.Context, identifier string) (bool, error)
 	// AuthorizeResource decides who may manage resources. Without it every user
@@ -108,12 +127,25 @@ type Config struct {
 	// treated as theft and ends all grants of the user to the client, which is also
 	// what a negative value says.
 	ReuseInterval time.Duration
+	// RevocableJWTs lets clients revoke JWT access tokens, also by revoking the
+	// refresh token of the same grant. This server then looks into the database
+	// for every token it checks. An API that checks tokens by itself does not learn
+	// about it.
+	RevocableJWTs bool
+	// DisableRevokeOnPasswordReset keeps the grants of a user whose password is
+	// reset. Otherwise they end if EmailPassword.RevokeSessionsOnReset is set.
+	DisableRevokeOnPasswordReset bool
+	// OnTokenRevoked is told that a client has revoked a token, or used a code or
+	// refresh token twice. Errors are logged.
+	OnTokenRevoked func(ctx context.Context, t RevokedToken) error
 	// OpaqueTokens issues only opaque access tokens and signs ID tokens with the
 	// client secret. The provider then works without the jwt plugin.
 	OpaqueTokens bool
 	DPoP         DPoP
-	// ResolveRequestURI returns the parameters behind a request_uri, for pushed
-	// authorization requests (RFC 9126), or nil if there are none.
+	// PushedRequests configures pushed authorization requests (RFC 9126).
+	PushedRequests PushedRequests
+	// ResolveRequestURI returns the parameters behind a request_uri that does not
+	// come from PushedRequests, or nil if there are none.
 	ResolveRequestURI func(ctx context.Context, u RequestURI) (netx.Query, error)
 
 	// ClientSecretStorage is the form in which client secrets are stored. The
@@ -156,9 +188,93 @@ type Interaction struct {
 	User    *betterauth.User
 	Session *betterauth.Session
 	Scopes  []string
+	// Query is a copy of the request, with the parameters the client has added.
+	Query netx.Query
 	// Continued is true when the user returns from the page. The browser can
 	// claim that at any time, so check the state of the session.
 	Continued bool
+	// Consent is set for PostLogin.Reference when the user accepts.
+	Consent *ConsentChoice
+}
+
+// ConsentChoice is what the user has chosen on the consent page.
+type ConsentChoice struct {
+	// ReferenceID is the reference_id of the page, or "". Check that the user may
+	// consent for it.
+	ReferenceID string
+}
+
+// AuthorizationAttempt is a valid authorization request that a browser has come
+// with.
+type AuthorizationAttempt struct {
+	// Query is a copy of the parameters, without credentials and request_uri.
+	Query  netx.Query
+	Client *Client
+	// Session is nil before the user has signed in.
+	Session *betterauth.SessionUser
+	// Pushed is true for a request that was pushed to this server.
+	Pushed bool
+}
+
+// AuthContextConfig says how strong a sign-in was, for the claims acr and amr of
+// ID tokens (OpenID Connect Core §2).
+type AuthContextConfig struct {
+	// Supported are the values of acr that Resolve may return. The discovery
+	// documents list them.
+	Supported []string
+	// Resolve judges a session when the user approves a request. It needs
+	// Supported.
+	Resolve func(ctx context.Context, in AuthContextInput) (AuthContext, error)
+}
+
+// AuthContextInput is a session to judge.
+type AuthContextInput struct {
+	User    *betterauth.User
+	Session *betterauth.Session
+	Client  *Client
+	Scopes  []string
+	// Requested are the acr values the client prefers, the best one first.
+	Requested []string
+	// AMR is what the caller of [Plugin.IssueCode] says.
+	AMR []string
+}
+
+// AuthContext describes a sign-in.
+type AuthContext struct {
+	// ACR is the authentication context class, "0" by default.
+	ACR string
+	// AMR are the methods, such as "pwd" and "otp" (RFC 8176).
+	AMR []string
+}
+
+// PushedRequests lets clients send authorization requests directly to the server,
+// so that the browser carries only a reference.
+type PushedRequests struct {
+	Enabled bool
+	// Required refuses all other requests. A client can ask for that itself.
+	Required bool
+	// ExpiresIn is how long the browser may take to come with the reference. It must
+	// be below ten minutes. The default is one minute.
+	ExpiresIn time.Duration
+}
+
+// RevokedToken is a token or grant that has just been revoked.
+type RevokedToken struct {
+	// Kind is KindAccessToken for a single token. With KindRefreshToken and KindCode
+	// the whole grant has ended.
+	Kind TokenKind
+	// Reused is true for a code or refresh token that was used twice, and false if
+	// the client has asked for the revocation.
+	Reused   bool
+	ClientID string
+	UserID   string // for a refresh token
+	// GrantID is empty for an access token, and for refresh tokens of older
+	// versions.
+	GrantID string
+	// TokenID is the jti of a JWT access token.
+	TokenID string
+	// ExpiresAt is when the last of the revoked access tokens has expired.
+	ExpiresAt time.Time
 }
 
 // SignUp configures prompt=create.
@@ -281,7 +397,28 @@ type Registration struct {
 	// SecretExpiresIn is announced to clients as the lifetime of their secret. It
 	// is not enforced.
 	SecretExpiresIn time.Duration
+	// AllowEndSession lets a client sign users out, as Client.EnableEndSession says.
+	// It is asked once, when the client is created by somebody who is no
+	// administrator. By default no such client may.
+	AllowEndSession func(ctx context.Context, c NewClient) (bool, error)
 }
+
+// NewClient is a client that is about to be created.
+type NewClient struct {
+	ClientID string
+	Source   ClientSource
+	// Metadata is what the client claims about itself.
+	Metadata *ClientMetadata
+}
+
+// ClientSource says how a client comes to the server.
+type ClientSource string
+
+const (
+	SourceRegistration ClientSource = "dynamic"                // API.Register
+	SourceDocument     ClientSource = "clientMetadataDocument" // Plugin.RegisterDiscovered
+	SourceUser         ClientSource = "createOAuthClient"      // API.CreateClient
+)
 
 // ApplicationType decides which redirect URIs a client may have.
 type ApplicationType string
@@ -305,6 +442,8 @@ type InitialToken struct {
 type InitialGrant struct {
 	// ReferenceID owns the client. It may be empty.
 	ReferenceID string
+	// MachineScopes are Client.MachineScopes of the new client.
+	MachineScopes []string
 }
 
 // Assertions configures private_key_jwt.
@@ -312,6 +451,10 @@ type Assertions struct {
 	MaxLifetime time.Duration // default 5 minutes
 	// Leeway accepts clocks that are off, by at most one minute.
 	Leeway time.Duration
+	// AcceptEndpoint accepts assertions that are made for the URL of an endpoint,
+	// and not only those for the issuer alone. Use it only until your clients have
+	// changed: with it, another server can get an assertion that works here.
+	AcceptEndpoint bool
 }
 
 // ResourceConfig is a resource to create at startup. Zero values follow the
@@ -326,6 +469,8 @@ type ResourceConfig struct {
 	// creates keys for its own algorithm and those in its Keys.Additional.
 	Algorithm jose.Algorithm
 	KeyID     string
+	// AccessTokenFormat overrides Config.AccessTokenFormat.
+	AccessTokenFormat TokenFormat
 	// AllowedScopes limits the scopes of tokens. nil allows all.
 	AllowedScopes []string
 	Claims        map[string]any
@@ -348,15 +493,27 @@ const (
 
 // Lifetimes are the default lifetimes of codes and tokens.
 type Lifetimes struct {
-	AccessToken  time.Duration // default 1 hour
-	MachineToken time.Duration // without a user, default 1 hour
-	IDToken      time.Duration // default 10 hours
-	RefreshToken time.Duration // default 30 days, from each use
-	Code         time.Duration // default 10 minutes
+	AccessToken time.Duration // default 1 hour
+	// ForGrant replaces AccessToken. It decides for each token of a user, and may
+	// return at most MaxAccessToken.
+	ForGrant       func(ctx context.Context, in LifetimeInput) (time.Duration, error)
+	MaxAccessToken time.Duration // default 1 hour
+	MachineToken   time.Duration // without a user, default 1 hour
+	IDToken        time.Duration // default 10 hours
+	RefreshToken   time.Duration // default 30 days, from each use
+	Code           time.Duration // default 10 minutes
 	// SignedQuery is how long a user may stay on a page such as the login.
 	SignedQuery time.Duration // default Code
 	// Scopes shortens access tokens that have certain scopes.
 	Scopes map[string]time.Duration
+}
+
+// LifetimeInput describes an access token that is about to be issued.
+type LifetimeInput struct {
+	GrantType string
+	Client    *Client
+	User      *betterauth.User
+	Scopes    []string
 }
 
 // DPoP configures the proofs of RFC 9449. Whether a proof is needed depends on
@@ -364,6 +521,15 @@ type Lifetimes struct {
 type DPoP struct {
 	MaxAge     time.Duration    // default 5 minutes
 	Algorithms []jose.Algorithm // default oauth.DPoPAlgorithms
+	Nonce      DPoPNonce
+}
+
+// DPoPNonce configures nonces of this server in proofs (RFC 9449 §8), so that no
+// proof can be made in advance.
+type DPoPNonce struct {
+	// Required refuses proofs without one. The client gets it with the refusal.
+	Required  bool
+	ExpiresIn time.Duration // default 5 minutes
 }
 
 // TokenKind says what a stored hash belongs to.
@@ -374,6 +540,7 @@ const (
 	KindAccessToken  TokenKind = "access_token"
 	KindRefreshToken TokenKind = "refresh_token"
 	KindCode         TokenKind = "authorization_code"
+	KindRequestURI   TokenKind = "request_uri"
 )
 
 // Token is a code or token as it is issued, to be hashed.
@@ -415,6 +582,7 @@ var ErrForeignToken = errors.New("oauthprovider: not a refresh token of this ser
 type RateLimits struct {
 	Token      betterauth.RateLimitRule // 20
 	Authorize  betterauth.RateLimitRule // 30
+	Push       betterauth.RateLimitRule // 20
 	Introspect betterauth.RateLimitRule // 100
 	Revoke     betterauth.RateLimitRule // 30
 	Register   betterauth.RateLimitRule // 5
@@ -449,10 +617,17 @@ func (c *Config) applyDefaults() {
 	c.Assertions.MaxLifetime = cmp.Or(c.Assertions.MaxLifetime, 5*time.Minute)
 	c.Assertions.Leeway = min(max(c.Assertions.Leeway, 0), maxLeeway)
 	c.Registration.ApplicationType = cmp.Or(c.Registration.ApplicationType, ApplicationWeb)
+	l.MaxAccessToken = cmp.Or(l.MaxAccessToken, time.Hour)
+	c.PushedRequests.ExpiresIn = cmp.Or(c.PushedRequests.ExpiresIn, time.Minute)
+	c.DPoP.Nonce.ExpiresIn = cmp.Or(c.DPoP.Nonce.ExpiresIn, oauth.DefaultDPoPNonceLifetime)
+	c.AccessTokenFormat = cmp.Or(c.AccessTokenFormat, FormatJWT)
 }
 
 // check finds settings that cannot work.
 func (c *Config) check() error {
+	if err := c.pending(); err != nil {
+		return err
+	}
 	if c.LoginPage == "" || c.ConsentPage == "" {
 		return errors.New("LoginPage and ConsentPage are required")
 	}

@@ -130,7 +130,11 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.After(func(r *betterauth.Request) bool { return strings.HasPrefix(r.Path, "/callback/") }, p.joinByDomain)
 	reg.OnInit(func(context.Context) error {
 		p.organizations = p.Auth().Schema().Table("member") != nil && p.Auth().Schema().Table("organization") != nil
-		p.fetch = newFetcher(p.Auth().HTTPClient(), p.config.LookupHost)
+		lookup := p.config.LookupHost
+		if lookup == nil {
+			lookup = p.Auth().Config().LookupHost
+		}
+		p.fetch = newFetcher(p.Auth().HTTPClient(), lookup)
 		return nil
 	})
 	reg.OnClose(func(context.Context) error { p.fetch.close(); return nil })

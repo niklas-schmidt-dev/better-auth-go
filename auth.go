@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -30,7 +31,7 @@ import (
 )
 
 // UpstreamVersion is the Better Auth release this version is compatible with.
-const UpstreamVersion = "1.7.32"
+const UpstreamVersion = "1.8.0-beta.13"
 
 // Auth is a server. It implements http.Handler, is immutable after New and safe
 // for concurrent use.
@@ -54,7 +55,7 @@ type Auth struct {
 	sessionColumns, verificationColumns []*db.Column
 	check                               *db.SchemaCheck
 	kv                                  db.KV
-	client                              *http.Client
+	client, publicClient                *http.Client
 	cookies                             cookie.Scheme
 
 	// hasDatabase is false if users and accounts only live in memory, and
@@ -87,19 +88,23 @@ type Auth struct {
 	disabled, exempt pathSet // DisabledPaths and OriginCheckExempt
 
 	before, after []hook
-	middleware    []pathMiddleware
-	wrappers      []wrapper
-	handler       http.Handler // the wrappers around the endpoints, or nil without any
-	limits        []pathLimit
-	limiter       *rateLimiter
-	dbHooks       []sourcedHooks
-	errorCodes    map[string][]*Error
+	// gates come before the after hooks of plugins, and one of afterAll behind them.
+	gates, afterAll []hook
+	middleware      []pathMiddleware
+	wrappers        []wrapper
+	handler         http.Handler // the wrappers around the endpoints, or nil without any
+	limits          []pathLimit
+	limiter         *rateLimiter
+	dbHooks         []sourcedHooks
+	errorCodes      map[string][]*Error
 	// longestSession is what plugins have told with Registry.SessionLifetime.
 	longestSession time.Duration
 	onInit         []func(context.Context) error
 	onClaim        []func(context.Context, *Update[User]) error
-	checkUser      []func(context.Context, *User) error
-	onClose        []func(context.Context) error
+	// onPasswordReset holds the functions of Registry.OnPasswordReset.
+	onPasswordReset []func(context.Context, string) error
+	checkUser       []func(context.Context, *User) error
+	onClose         []func(context.Context) error
 
 	endpoints map[string]AnyEndpoint // by name
 	order     []string               // names in the order of registration
@@ -127,6 +132,7 @@ func (a *Auth) setup(ctx context.Context) error {
 	c.applyDefaults()
 	a.log = c.Logger
 	a.client = c.HTTPClient
+	a.publicClient = a.newPublicClient()
 
 	a.hasDatabase, a.stateful = c.Database != nil, !c.stateless()
 	if a.stateful {
@@ -179,7 +185,7 @@ func (a *Auth) setup(ctx context.Context) error {
 		a.before = append(a.before, hook{"user", Always, c.Hooks.Before})
 	}
 	if c.Hooks.After != nil {
-		a.after = append(a.after, hook{"user", Always, c.Hooks.After})
+		a.gates = append(a.gates, hook{"user", Always, c.Hooks.After}) // the first of all
 	}
 	for _, p := range c.Plugins {
 		if p == nil {
@@ -199,6 +205,7 @@ func (a *Auth) setup(ctx context.Context) error {
 			return fmt.Errorf("plugin %s: %w", id, err)
 		}
 	}
+	a.after = append(a.gates, a.after...)
 	a.dbHooks = append(a.dbHooks, sourcedHooks{"user", c.DatabaseHooks})
 	if err := errors.Join(append(a.setupErrs, c.check())...); err != nil {
 		return err
@@ -486,6 +493,9 @@ func (a *Auth) Close(ctx context.Context) error {
 	for _, f := range a.onClose {
 		errs = append(errs, f(ctx))
 	}
+	if a.publicClient != nil {
+		a.publicClient.CloseIdleConnections()
+	}
 	return errors.Join(errs...)
 }
 
@@ -543,6 +553,23 @@ func (a *Auth) Logger() *slog.Logger { return a.log }
 
 // HTTPClient returns the client for outgoing requests.
 func (a *Auth) HTTPClient() *http.Client { return a.client }
+
+// PublicClient returns the client for requests to URLs that somebody else has
+// chosen, such as those of registered OAuth clients. It is [Auth.HTTPClient] with
+// a [netx.PublicTransport], so it refuses hosts that only this server may reach.
+// Names below Config.TrustedOrigins may have an internal address; origins that
+// belong to one request do not count. It does not follow redirects.
+func (a *Auth) PublicClient() *http.Client { return a.publicClient }
+
+func (a *Auth) newPublicClient() *http.Client {
+	c := *a.client
+	c.Transport = &netx.PublicTransport{
+		Base: c.Transport, Lookup: a.config.LookupHost,
+		Trusts: func(u *url.URL) bool { return a.origins.Trusts(u.String()) },
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
 
 // NewCookie returns a cookie with the server's prefix and attributes. A maxAge
 // of 0 makes it a browser-session cookie.

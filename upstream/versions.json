@@ -1,5 +1,5 @@
 {
-  "track": "stable",
+  "track": "beta",
   "stable": {
     "version": "1.7.32",
     "commit": "5ee18a9c2e01f481a444436ad7d6eee6181df87a",
@@ -12,6 +12,7 @@
   "beta": {
     "version": "1.8.0-beta.13",
     "commit": "d29ccd3e7d0958c5ed08644d052a63f3681756af",
+    "base": "1.7.30",
     "extraPackages": [
       "@better-auth/ciba"
     ],

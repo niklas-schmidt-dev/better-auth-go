@@ -3,6 +3,11 @@ package onetap_test
 import (
 	"context"
 	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -44,9 +49,23 @@ func token(t *testing.T, srv *betterauthtest.Instance, claims map[string]any) st
 	return s
 }
 
+func issue(t *testing.T, srv *betterauthtest.Instance) string {
+	t.Helper()
+	return srv.Client().Post(t, "/one-tap/nonce", nil).Want(t, 200).Decode[betterauth.NonceResult](t).Nonce
+}
+
+// signed returns the body of a callback: a token with these claims and a nonce.
+func signed(t *testing.T, srv *betterauthtest.Instance, claims map[string]any) map[string]any {
+	t.Helper()
+	nonce := issue(t, srv)
+	all := map[string]any{"nonce": nonce}
+	maps.Copy(all, claims)
+	return map[string]any{"idToken": token(t, srv, all), "nonce": nonce}
+}
+
 func tap(t *testing.T, srv *betterauthtest.Instance, claims map[string]any) *betterauthtest.Reply {
 	t.Helper()
-	return srv.Client().Post(t, "/one-tap/callback", map[string]any{"idToken": token(t, srv, claims)})
+	return srv.Client().Post(t, "/one-tap/callback", signed(t, srv, claims))
 }
 
 // localUser creates a user with a password and the address of the Google user.
@@ -81,8 +100,9 @@ func TestSignIn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			browser := srv.Client()
-			idToken := token(t, srv, map[string]any{"email": "Google-User@Example.com"})
-			res := browser.Post(t, "/one-tap/callback", map[string]any{"idToken": idToken, "callbackURL": "/dashboard"}).
+			body := signed(t, srv, map[string]any{"email": "Google-User@Example.com"})
+			body["callbackURL"] = "/dashboard"
+			res := browser.Post(t, "/one-tap/callback", body).
 				Want(t, 200).Decode[betterauth.SignInResult](t)
 			u := res.User
 			if res.Token == "" || u.Email != googleEmail || !u.EmailVerified || u.Name != "Google User" || *u.Image != "https://lh3.googleusercontent.com/photo.jpg" {
@@ -158,18 +178,69 @@ func TestRefusedTokens(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, onetap.Config{})
 		for _, forged := range []string{"garbage", "", betterauthtest.ForgedIDToken(map[string]any{"aud": "test"})} {
-			srv.Client().Post(t, "/one-tap/callback", map[string]any{"idToken": forged}).Want(t, 400)
+			r := srv.Client().Post(t, "/one-tap/callback", map[string]any{"idToken": forged, "nonce": issue(t, srv)}).Want(t, 400)
+			if r.Message() != invalid {
+				t.Errorf("message %q", r.Message())
+			}
 		}
 	})
 	t.Run("too old", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv := newServer(t, onetap.Config{})
-			old := token(t, srv, map[string]any{"exp": time.Now().Add(24 * time.Hour).Unix()})
-			time.Sleep(2 * time.Hour)
-			srv.Client().Post(t, "/one-tap/callback", map[string]any{"idToken": old}).Want(t, 400)
+			r := tap(t, srv, map[string]any{"exp": time.Now().Add(24 * time.Hour).Unix(), "iat": time.Now().Add(-2 * time.Hour).Unix()})
+			if r.Want(t, 400).Message() != invalid {
+				t.Errorf("message %q", r.Message())
+			}
 		})
 	})
+}
+
+func TestNonce(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, onetap.Config{}, google(func(c *social.GoogleConfig) { c.RequireIssuedNonce = true }))
+	send := func(claim any, nonce any) *betterauthtest.Reply {
+		return srv.Client().Post(t, "/one-tap/callback", map[string]any{"idToken": token(t, srv, map[string]any{"nonce": claim}), "nonce": nonce})
+	}
+	r := srv.Client().Post(t, "/one-tap/nonce", nil).Want(t, 200)
+	nonce := r.Decode[betterauth.NonceResult](t).Nonce
+	if r.Header.Get("Cache-Control") != "no-store" || !regexp.MustCompile(`^[a-zA-Z0-9]{32}$`).MatchString(nonce) {
+		t.Errorf("nonce %q, header %v", nonce, r.Header)
+	}
+	v, err := srv.Verifications.Get(t.Context(), "one-tap-nonce:"+nonce)
+	if err != nil || v.Value != "one-tap-nonce" || time.Until(v.ExpiresAt).Round(time.Second) != 5*time.Minute {
+		t.Errorf("stored %+v, %v", v, err)
+	}
+	send(nonce, nonce).Want(t, 200)
+	send(nonce, nonce).WantError(t, 400, betterauth.ErrInvalidIDTokenNonce)
+	send(nil, nil).WantError(t, 400, betterauth.ErrValidationError)
+	unknown := strings.Repeat("a", 32)
+	for _, nonce := range []string{"", "short", unknown, unknown + "a", strings.Repeat("-", 32)} {
+		send(nonce, nonce).WantError(t, 400, betterauth.ErrInvalidIDTokenNonce)
+	}
+	// One for another endpoint.
+	foreign := srv.Client().Post(t, "/id-token/nonce", map[string]any{"provider": "google"}).Want(t, 200).Decode[betterauth.NonceResult](t).Nonce
+	send(foreign, foreign).WantError(t, 400, betterauth.ErrInvalidIDTokenNonce)
+	// A wrong token uses the nonce up.
+	nonce = issue(t, srv)
+	if r := send(unknown, nonce).Want(t, 400); r.Message() != "invalid id token" {
+		t.Errorf("message %q", r.Message())
+	}
+	send(nonce, nonce).WantError(t, 400, betterauth.ErrInvalidIDTokenNonce)
+}
+
+// TestKeysURL takes the keys from where the provider is configured to have them.
+func TestKeysURL(t *testing.T) {
+	t.Parallel()
+	const keys = "https://keys.example.com/certs"
+	srv := newServer(t, onetap.Config{}, google(func(c *social.GoogleConfig) { c.KeysURL = keys }))
+	srv.Network.Handle("keys.example.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.Google.ServeHTTP(w, httptest.NewRequestWithContext(r.Context(), "GET", "https://www.googleapis.com/oauth2/v3/certs", nil))
+	}))
+	tap(t, srv, nil).Want(t, 200)
+	if got := srv.Network.Requests("keys.example.com"); len(got) != 1 {
+		t.Errorf("%d requests for the keys", len(got))
+	}
 }
 
 func TestLinking(t *testing.T) {
@@ -237,7 +308,9 @@ func TestCallbackURL(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, onetap.Config{})
 	post := func(target string) *betterauthtest.Reply {
-		return srv.Client().Post(t, "/one-tap/callback", map[string]any{"idToken": token(t, srv, nil), "callbackURL": target})
+		body := signed(t, srv, nil)
+		body["callbackURL"] = target
+		return srv.Client().Post(t, "/one-tap/callback", body)
 	}
 	post("https://untrusted.example/callback").WantError(t, 403, betterauth.ErrInvalidCallbackURL)
 	post("/dashboard").Want(t, 200)
@@ -332,12 +405,16 @@ func TestCall(t *testing.T) {
 	t.Parallel()
 	p := onetap.New(onetap.Config{})
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
-	res, err := p.API.Callback.Call(t.Context(), onetap.CallbackInput{IDToken: token(t, srv, nil)})
+	issued, err := p.API.Nonce.Call(t.Context(), betterauth.None{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := onetap.CallbackInput{IDToken: token(t, srv, map[string]any{"nonce": issued.Nonce}), Nonce: issued.Nonce}
+	res, err := p.API.Callback.Call(t.Context(), in)
 	if err != nil || res.User.Email != googleEmail {
 		t.Errorf("%+v, %v", res, err)
 	}
-	_, err = p.API.Callback.Call(t.Context(), onetap.CallbackInput{IDToken: "garbage"})
-	if e, ok := errors.AsType[*betterauth.Error](err); !ok || e.Status != 400 {
+	if _, err = p.API.Callback.Call(t.Context(), in); !errors.Is(err, betterauth.ErrInvalidIDTokenNonce) {
 		t.Errorf("error %v", err)
 	}
 }

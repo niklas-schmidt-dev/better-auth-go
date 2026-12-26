@@ -230,8 +230,13 @@ the steps of such a flow: `Start`, `Load`, `Exchange` and `Complete`.
 | `reg.Wrap` | net/http middleware around every request below the base path |
 | `reg.Middleware` | for matching HTTP requests, after rate limit and origin check |
 | `reg.Before` | before matching endpoints; may change the body, answer or refuse |
+| `reg.Gate` | like `reg.After`, but before the after hooks of all plugins; may take the new session back |
 | `reg.After` | after matching endpoints, also after errors; may replace the result |
+| `reg.AfterAll` | like `reg.After`, but when all other hooks are done; only one per request |
 | `reg.DatabaseHooks` | around writes to the core tables |
+
+The hooks of the configuration run before those of plugins, and those of one kind
+in the order of the plugins.
 
 What matches is decided by a `Matcher`: `betterauth.Paths("/sign-in/*")`,
 `betterauth.PathPrefix`, `betterauth.Always` or a function of the request. An
@@ -246,6 +251,34 @@ reg.After(betterauth.Always, func(ctx context.Context, r *betterauth.Request) er
 	return nil
 })
 ```
+
+### Sign-ins that need another step
+
+A plugin that asks for more than one proof registers a gate. It takes the session
+back before another plugin reacts to it:
+
+```go
+reg.Gate(betterauth.Always, func(ctx context.Context, r *betterauth.Request) error {
+	s := r.NewSession()
+	if s == nil || !p.needsBadge(s.User) {
+		return nil
+	}
+	if err := r.SuspendSession(); err != nil {
+		return err
+	}
+	if err := p.Auth().Sessions.Delete(ctx, s.Session.Token); err != nil {
+		return err
+	}
+	...
+})
+```
+
+From then on `r.NewSession()` is nil. A hook that has to tell this from a request
+without a sign-in asks `r.PendingUser()`. `reg.AfterAll` is for a plugin that hands
+the finished sign-in over to somebody else, such as a desktop app, and therefore has
+to know that no hook will change it any more.
+
+### Database hooks
 
 The example uses `DatabaseHooks`, since a session can come from many endpoints.
 Before hooks of the database run inside the transaction: an error undoes the
@@ -275,11 +308,26 @@ reg.Wrap(func(next http.Handler) http.Handler {
 })
 ```
 
+## Requests to other servers
+
+`p.Auth().HTTPClient()` sends requests to servers that the application has
+configured. If somebody else has chosen the URL, such as a user or a registered
+client, use `p.Auth().PublicClient()`: it refuses hosts that only this server can
+reach, connects to the address that was checked, and follows no redirects.
+
+A signed statement of another server, such as an ID token, is only good for one
+sign-in if it contains a value this server has issued. `Auth.IssueNonce` returns
+such a value for a scope of the plugin, and `Auth.TakeNonce` accepts it once. Take
+it before you check the signature.
+
 ## Other parts
 
 - `reg.OnClaim` runs when the owner of an address takes over a user whose address
   was not verified. Whoever registered the user may be somebody else, so a plugin
   that stores credentials, such as keys, removes them there.
+- `reg.OnPasswordReset` runs when a user has got a new password without the old
+  one. A plugin that has given out other credentials, such as tokens, revokes them
+  there.
 - `reg.CheckUsers` adds a reason to refuse a user, such as a ban. A plugin that lets
   users act without a session asks `auth.Users.Check`.
 - `reg.Providers` adds identity providers, `reg.TrustedOrigins` origins.

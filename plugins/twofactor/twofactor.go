@@ -246,7 +246,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		ErrTooManyAttempts, ErrLocked, ErrInvalidCookie,
 		betterauth.NewError("OTP_NOT_ENABLED", "OTP not enabled")) // no operation returns it
 	reg.RateLimit(betterauth.PathPrefix("/two-factor/"), c.RateLimit)
-	reg.After(withPassword, p.RequireSecondFactor)
+	reg.Gate(withPassword, p.RequireSecondFactor)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: p.forgetUser}})
 	reg.OnClaim(p.forgetFactor)
 	reg.Endpoints(&p.API)

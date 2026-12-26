@@ -21,6 +21,10 @@ func (a *Auth) socialEndpoints(api *API) {
 		Name: "callbackOAuth", Methods: []string{http.MethodGet, http.MethodPost}, Path: "/callback/{id}", MediaTypes: formOrJSON,
 		Doc: Doc{OperationID: "handleOAuthCallback", Hidden: true},
 	}, a.callbackOAuth)
+	api.IssueIDTokenNonce = NewEndpoint(Spec{
+		Name: "issueIdTokenNonce", Methods: []string{http.MethodPost}, Path: "/id-token/nonce", NoStore: true,
+		Doc: Doc{Description: "Issue a single-use nonce to bind a provider ID token to one sign-in or account-linking request"},
+	}, a.issueIDTokenNonce)
 }
 
 // AuthorizationParams are additional query parameters for the URL of a
@@ -149,6 +153,11 @@ func signUpDisabled(p oauth.Policy, requested bool) bool {
 // verifyIDToken checks a posted ID token and returns the user it belongs to and
 // the tokens as the provider would have sent them.
 func (a *Auth) verifyIDToken(ctx context.Context, p oauth.Provider, in *IDTokenInput, hint oauth.ProfileHint) (*oauth.Profile, *oauth.Tokens, error) {
+	if policy := p.Policy(); policy.RequireIssuedNonce && !policy.DisableIDTokenSignIn {
+		if err := a.TakeNonce(ctx, idTokenNonce(p), in.Nonce); err != nil {
+			return nil, nil, err
+		}
+	}
 	err := oauth.VerifyIDToken(ctx, p, in.Token, in.Nonce)
 	if errors.Is(err, oauth.ErrIDTokenNotSupported) {
 		a.log.ErrorContext(ctx, "Provider does not support id token verification", "provider", p.ID())

@@ -65,12 +65,12 @@ func NewDPoPProof(key *jose.Key, r DPoPProofRequest) (string, error) {
 // normalizeHTU returns the form in which the htu claim of proofs is compared:
 // the URL without its query. A fragment is an error.
 func normalizeHTU(rawURL string) (string, error) {
+	if strings.Contains(rawURL, "#") { // also an empty one
+		return "", errors.New("DPoP proof htu must not contain a fragment")
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", errors.New("DPoP proof htu is not an absolute URL")
-	}
-	if u.Fragment != "" {
-		return "", errors.New("DPoP proof htu must not contain a fragment")
 	}
 	u = u.ResolveReference(u) // resolves dot segments
 	normalizeHost(u)
@@ -102,7 +102,7 @@ type DPoPProof struct {
 	Method     string
 	URL        string
 	IssuedAt   time.Time
-	// Nonce is the nonce claim. Checking it is up to the caller.
+	// Nonce is the nonce claim. It is checked only with [DPoPPolicy.Nonces].
 	Nonce string
 }
 
@@ -115,6 +115,10 @@ type DPoPPolicy struct {
 	// Replays rejects a proof that was used before. Without it proofs can be
 	// replayed while they are fresh.
 	Replays ReplayStore
+	// Nonces demands a nonce of this server in every proof. A proof without a
+	// current one is a [*TokenError] with the code use_dpop_nonce, and the answer
+	// has to carry a new one, see [DPoPNonces.SetHeader].
+	Nonces *DPoPNonces
 }
 
 // DPoPCheck is a received proof with the request it has to fit.
@@ -127,10 +131,14 @@ type DPoPCheck struct {
 	AccessToken string
 	// Thumbprint is the key the proof must be signed with, if known.
 	Thumbprint string
+	// Time is when the request came, now by default. Pass the one that was given to
+	// [DPoPNonces.Check], so that a nonce does not expire in between.
+	Time time.Time
 }
 
 // VerifyProof checks a proof. A rejected proof is a [*TokenError] with the code
-// invalid_dpop_proof; other errors come from the replay store.
+// invalid_dpop_proof or, with Nonces, use_dpop_nonce; other errors come from the
+// replay store.
 func (p DPoPPolicy) VerifyProof(ctx context.Context, c DPoPCheck) (*DPoPProof, error) {
 	if strings.Count(c.Proof, ".") != 2 {
 		return nil, proofError("DPoP proof must be a compact JWT")
@@ -193,8 +201,12 @@ func (p DPoPPolicy) VerifyProof(ctx context.Context, c DPoPCheck) (*DPoPProof, e
 	if maxAge <= 0 {
 		maxAge = defaultProofAge
 	}
+	now := c.Time
+	if now.IsZero() {
+		now = time.Now()
+	}
 	// Whole seconds, as the claim has no finer resolution.
-	age := float64(time.Now().Unix()) - iat
+	age := float64(now.Unix()) - iat
 	if age < -proofClockSkew.Seconds() || age > maxAge.Seconds() {
 		return nil, proofError("DPoP proof iat is outside the accepted window")
 	}
@@ -213,6 +225,13 @@ func (p DPoPPolicy) VerifyProof(ctx context.Context, c DPoPCheck) (*DPoPProof, e
 	}
 	if c.Thumbprint != "" && c.Thumbprint != proof.Thumbprint {
 		return nil, proofError("DPoP proof key does not match the bound token")
+	}
+	if p.Nonces != nil {
+		// After everything else, so that a new nonce is all the client needs, and
+		// before the proof counts as used.
+		if err := p.Nonces.checkClaim(token.Claims, now); err != nil {
+			return nil, err
+		}
 	}
 	if p.Replays == nil {
 		return proof, nil

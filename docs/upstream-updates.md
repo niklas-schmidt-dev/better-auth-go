@@ -8,6 +8,7 @@ prereleases. Each branch knows one version of each channel, and
 |---|---|
 | `track` | The channel this branch follows: `stable` on `main`, `beta` on `beta` |
 | `stable`, `beta` | Version and commit of the last known release |
+| `base` | The last stable version whose changes the beta contains |
 | `extraPackages` | Packages that only this release has |
 | `companions` | The versions of better-call and other packages that the release requires and that are a part of its behavior |
 
@@ -157,6 +158,13 @@ manifests, and `go run ./tools/upstreamwatch -channel stable -to 1.8.0-beta.13`
 all of it. Until the list is done, keep the branch unpushed, or entries that
 come later in `parity/pending.json`.
 
+A beta often lacks the last fixes of the stable version. They stay in Go. Set
+`base` of `beta` to the stable version the beta has branched off or merged last
+(`git log` of the upstream tag shows it). `tools/parity` then accepts ledger
+entries for cases that are in the stable version and neither in the beta nor in
+`base`; `go run ./tools/parity -ahead` lists them. Where the difference shows in
+a response, `conformance/known-differences.json` says so.
+
 As soon as the branch exists on GitHub, the workflow compares it with the
 dist-tag `beta`. Before that it uses `main`, and the issue contains the two
 commands above.
@@ -169,6 +177,9 @@ The steps are those of a stable version, with the other channel and base:
 git switch --create upstream-1.8.0-beta.14 beta
 node upstream/update.mjs beta 1.8.0-beta.14
 ```
+
+Update `base` if the beta has caught up with a stable version, and remove the
+known differences and accepted entries that this resolves.
 
 If the release has a package that no earlier one had, add it to `extraPackages`
 of `beta` in `versions.json` before running the command, and add its plugin to

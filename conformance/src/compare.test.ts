@@ -134,6 +134,15 @@ test("another alphabet is a difference", () => {
 	}
 });
 
+test("user codes match in texts and signed queries", () => {
+	const page = (code: string, other = code) => codes("page", [{ user_code: code }, { error_description: `Send the user to /oauth2/authorize?user_code=${other}.` }, { oauth_query: `user_code=${other}&scope=openid+profile` }] as any);
+	assert.deepEqual(compareTraces(page("YB9ZCCWU"), page("DVCXKDTZ")), []);
+	assert.equal(compareTraces(page("YB9ZCCWU"), page("DVCXKDTZ", "JNXK23RW")).length, 2, "another code");
+	const [a, b] = [page("YB9ZCCWU"), page("DVCXKDTZ")] as any[];
+	b.steps[2].value.page.oauth_query = "user_code=DVCXKDTZ&scope=openid";
+	assert.equal(compareTraces(a, b).length, 1, "another scope");
+});
+
 test("claims inside tokens are compared", () => {
 	const other = trace() as any;
 	const [header, payload, signature] = other.steps[0].response.body.jwt.split(".");

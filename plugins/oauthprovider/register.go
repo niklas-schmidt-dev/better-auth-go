@@ -111,7 +111,7 @@ func (p *Plugin) initialGrant(ctx context.Context, r *betterauth.Request, in *Re
 	if grant == nil {
 		return nil, invalid
 	}
-	return grant, nil
+	return grant, grant.pending()
 }
 
 func (p *Plugin) setOwner(ctx context.Context, n *newClient, s *betterauth.SessionUser) error {

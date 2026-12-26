@@ -1,5 +1,6 @@
 import { totp } from "../src/authenticator.ts";
 import type { Browser } from "../src/browser.ts";
+import { oneTap } from "../src/flows.ts";
 import { type Context, password, scenario } from "../src/scenario.ts";
 import { pwnedPassword } from "../src/world/services.ts";
 import { social } from "./core-social.ts";
@@ -430,7 +431,8 @@ scenario("phone-number-strict", "short codes, attempts and verification", async 
 	const late = await t.mail("phone-otp");
 	await t.advance("61s");
 	await other.request("/phone-number/verify", { json: { phoneNumber: "+491701234567", code: late.otp }, label: "expired" });
-	t.data(await other.client.phoneNumber.sendOtp({ phoneNumber: "+491701234567" }));
+	// The proof that the account belongs to the caller has ended with the first code.
+	await other.request("/sign-in/phone-number", { json: { phoneNumber: "+491701234567", password }, label: "again" });
 	t.data(await other.client.phoneNumber.verify({ phoneNumber: "+491701234567", code: (await t.mail("phone-otp")).otp }));
 	t.data(await t.browser().client.signIn.phoneNumber({ phoneNumber: "+491701234567", password, rememberMe: false }));
 	await other.request("/phone-number/request-password-reset", { json: { phoneNumber: "+491701234567" } });
@@ -472,19 +474,24 @@ scenario("anonymous-kept", "custom name and domain", async (t) => {
 });
 
 scenario("one-tap", "google credential", async (t) => {
-	const idp = t.world.idp;
-	const token = (claims: Record<string, unknown> = {}, audience = "google-id") => idp.idToken(audience, { ...idp.claims, ...claims }, "https://accounts.google.com");
 	const browser = t.browser();
-	t.status(await browser.request("/one-tap/callback", { json: { idToken: await token() } }), 200);
+	t.status(await oneTap(t, browser), 200);
 	t.data(await browser.client.getSession());
-	await t.browser().request("/one-tap/callback", { json: { idToken: await token() }, label: "known user" });
-	await t.browser().request("/one-tap/callback", { json: { idToken: await token({}, "other") }, label: "other audience" });
-	await t.browser().request("/one-tap/callback", { json: { idToken: "garbage" }, label: "garbage" });
-	await t.browser().request("/one-tap/callback", { json: { idToken: await token({ email: undefined, sub: "2" }) }, label: "no email" });
+	await oneTap(t, t.browser(), {}, { label: "known user" });
+	await oneTap(t, t.browser(), {}, { audience: "other", label: "other audience" });
+	await oneTap(t, t.browser(), {}, { json: { idToken: "garbage" }, label: "garbage" });
+	await oneTap(t, t.browser(), { email: undefined, sub: "2" }, { label: "no email" });
 	await t.browser().request("/one-tap/callback", { json: {} });
 	await t.signUp(t.browser());
-	await t.browser().request("/one-tap/callback", { json: { idToken: await token({ sub: "3", email: "ada@example.com" }) }, label: "existing password user" });
-	await t.browser().request("/one-tap/callback", { json: { idToken: await token(), callbackURL: "https://evil.example.net" } });
+	await oneTap(t, t.browser(), { sub: "3", email: "ada@example.com" }, { label: "existing password user" });
+	await oneTap(t, t.browser(), {}, { json: { callbackURL: "https://evil.example.net" }, label: "foreign callback" });
+	await oneTap(t, t.browser(), {}, { json: { nonce: undefined }, label: "no nonce" });
+	await oneTap(t, t.browser(), {}, { json: { nonce: "a".repeat(32) }, label: "nonce of nobody" });
+	await oneTap(t, t.browser(), { nonce: "other" }, { label: "token for another nonce" });
+	const issued = t.status(await browser.request("/one-tap/nonce", { method: "POST" }), 200).body.nonce;
+	const json = { idToken: await t.world.idp.idToken("google-id", { ...t.world.idp.claims, nonce: issued }, "https://accounts.google.com"), nonce: issued };
+	t.status(await t.browser().request("/one-tap/callback", { json }), 200);
+	t.status(await t.browser().request("/one-tap/callback", { json, label: "nonce used twice" }), 400);
 });
 
 scenario("siwe", "sign in with ethereum", async (t) => {

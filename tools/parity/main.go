@@ -3,6 +3,7 @@
 //
 //	go run ./tools/parity                      # check, print and update parity/REPORT.md
 //	go run ./tools/parity -missing plugins/jwt # list cases without an entry
+//	go run ./tools/parity -ahead               # on the branch beta: list entries for newer stable cases
 //	go test -json ./... > /tmp/tests.json; go run ./tools/parity -results /tmp/tests.json
 //
 // It exits with status 1 when an entry names something that does not exist.
@@ -45,6 +46,7 @@ func run(ctx context.Context, args []string, out io.Writer) (ok bool, err error)
 	})
 	report := flags.String("report", "parity/REPORT.md", "Markdown `file` to write, empty for none")
 	missing := flags.String("missing", "", "list the cases without an entry whose module or file contains `text`, \"all\" for every one")
+	ahead := flags.Bool("ahead", false, "list the entries for cases of the stable release that the beta does not have yet")
 	complete := flags.Bool("complete", false, "also fail when cases have no entry or are not implemented")
 	flags.Parse(args)
 
@@ -79,6 +81,25 @@ func run(ctx context.Context, args []string, out io.Writer) (ok bool, err error)
 	}
 
 	l := newLedger(cases, scope)
+	if resolved == versions.Beta.Version && versions.Beta.Base != "" {
+		var others [2]*ledger
+		for i, version := range []string{versions.Stable.Version, versions.Beta.Base} {
+			dir, err := upstream.Checkout(ctx, version)
+			if err != nil {
+				return false, err
+			}
+			cases, err := upstream.Cases(dir)
+			if err != nil {
+				return false, err
+			}
+			others[i] = newLedger(cases, nil)
+		}
+		entries = l.splitAhead(entries, others[0], others[1])
+	}
+	if *ahead {
+		l.printAhead(out)
+		return true, nil
+	}
 	problems = append(problems, l.assign(entries)...)
 	if *missing != "" {
 		l.printMissing(out, *missing)
@@ -92,9 +113,12 @@ func run(ctx context.Context, args []string, out io.Writer) (ok bool, err error)
 
 	table := l.table()
 	table.text(out)
+	if table.ahead > 0 {
+		fmt.Fprintf(out, "%d entries for cases of %s that this version does not have yet (-ahead lists them)\n", table.ahead, versions.Stable.Version)
+	}
 	if *report != "" {
 		var b strings.Builder
-		table.markdown(&b, resolved)
+		table.markdown(&b, resolved, versions.Stable.Version)
 		if err := os.WriteFile(filepath.Join(root, *report), []byte(b.String()), 0o644); err != nil {
 			return false, err
 		}

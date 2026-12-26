@@ -73,6 +73,8 @@ type Client struct {
 	ClientID string `db:"clientId,unique" json:"clientId"`
 	// Secret is stored as Config.ClientSecretStorage says. It is nil for clients without one.
 	Secret *string `db:"clientSecret" json:"-"`
+	// SecretExpiresAt ends the validity of the secret. nil means never.
+	SecretExpiresAt *time.Time `db:"expiresAt" json:"expiresAt"`
 	// DiscoveryID names the [ClientDiscovery] that owns the client.
 	DiscoveryID *string `db:"clientDiscoveryId" json:"clientDiscoveryId"`
 	Disabled    *bool   `db:"disabled,default=false" json:"disabled"`
@@ -82,6 +84,9 @@ type Client struct {
 	EnableEndSession *bool `db:"enableEndSession" json:"enableEndSession"`
 	// SubjectType is "public" or "pairwise".
 	SubjectType *string `db:"subjectType" json:"subjectType"`
+	// Sector is what pairwise subjects are derived from, set when the client is
+	// created. nil follows the first redirect URI.
+	Sector *string `db:"sectorIdentifier" json:"sectorIdentifier"`
 	// Scopes are those the client may request. nil allows all.
 	Scopes Strings `db:"scopes,null" json:"scopes"`
 	// MachineScopes are those it may use without a user. Without any it cannot
@@ -108,6 +113,11 @@ type Client struct {
 	// BackchannelLogoutURI receives a logout token when a session ends.
 	BackchannelLogoutURI             *string `db:"backchannelLogoutUri" json:"backchannelLogoutUri"`
 	BackchannelLogoutSessionRequired *bool   `db:"backchannelLogoutSessionRequired" json:"backchannelLogoutSessionRequired"`
+	// FrontchannelLogoutURI is loaded in a frame of the logout page.
+	FrontchannelLogoutURI *string `db:"frontchannelLogoutUri" json:"frontchannelLogoutUri"`
+	// FrontchannelLogoutSessionRequired asks for the session in that URL, which is
+	// always there.
+	FrontchannelLogoutSessionRequired *bool `db:"frontchannelLogoutSessionRequired" json:"frontchannelLogoutSessionRequired"`
 
 	// AuthMethod is the token_endpoint_auth_method. Only "none" makes a public
 	// client.
@@ -121,8 +131,13 @@ type Client struct {
 	ResponseTypes Strings `db:"responseTypes,null" json:"responseTypes"`
 	// RequirePKCE defaults to true. Some requests need PKCE in any case.
 	RequirePKCE *bool `db:"requirePKCE" json:"requirePKCE"`
+	// RequirePushedRequests refuses authorization requests of the client that were
+	// not pushed (RFC 9126 §6).
+	RequirePushedRequests *bool `db:"requirePushedAuthorizationRequests,default=false" json:"requirePushedAuthorizationRequests"`
 	// DPoPBound clients always get tokens bound to a key.
 	DPoPBound *bool `db:"dpopBoundAccessTokens,default=false" json:"dpopBoundAccessTokens"`
+	// IDTokenAlgorithm signs the ID tokens and logout tokens of the client.
+	IDTokenAlgorithm *jose.Algorithm `db:"idTokenSignedResponseAlg" json:"idTokenSignedResponseAlg"`
 
 	// ReferenceID is an owner that is no user, such as an organization.
 	ReferenceID *string `db:"referenceId" json:"referenceId"`
@@ -181,7 +196,10 @@ type Resource struct {
 	RefreshTokenExpiresIn *int64          `db:"refreshTokenTtl" json:"refreshTokenTtl"`
 	Algorithm             *jose.Algorithm `db:"signingAlgorithm" json:"signingAlgorithm"`
 	KeyID                 *string         `db:"signingKeyId" json:"signingKeyId"`
-	// AllowedScopes limits the scopes of tokens for this resource.
+	// AccessTokenFormat is that of tokens for this resource.
+	AccessTokenFormat *TokenFormat `db:"accessTokenFormat" json:"accessTokenFormat"`
+	// AllowedScopes limits the scopes of tokens for this resource. An empty list
+	// allows all, like nil.
 	AllowedScopes Strings `db:"allowedScopes,null" json:"allowedScopes"`
 	// Claims are added to access tokens.
 	Claims       Object `db:"customClaims,json,null" json:"customClaims"`
@@ -212,6 +230,49 @@ type ClientResource struct {
 
 // TableKey implements db.Model.
 func (ClientResource) TableKey() string { return "oauthClientResource" }
+
+// TokenFormat is the form of an access token.
+type TokenFormat string
+
+const (
+	// FormatJWT is a token that an API can check with the published keys.
+	FormatJWT TokenFormat = "jwt"
+	// FormatOpaque is a token that means something to this server only. An API asks
+	// the introspection endpoint about it.
+	FormatOpaque TokenFormat = "opaque"
+)
+
+// Actor is somebody who acts for the user of a token (RFC 8693 §4.1).
+type Actor struct {
+	// Subject is a user id or, for ActorService, a client id.
+	Subject string    `json:"sub"`
+	Kind    ActorKind `json:"sub_profile,omitzero"`
+	// Actor is the one before, if the token was passed on more than once.
+	Actor *Actor `json:"act,omitzero"`
+	// Extra holds further claims.
+	Extra map[string]any `json:",embed"`
+}
+
+// ActorKind says what the subject of an [Actor] is. Any other value counts as
+// ActorUser.
+type ActorKind string
+
+const (
+	ActorUser    ActorKind = "user"
+	ActorService ActorKind = "service"
+)
+
+// Detail is one of the authorization details of a grant (RFC 9396 §2).
+type Detail struct {
+	Type       string   `json:"type"`
+	Locations  []string `json:"locations,omitzero"`
+	Actions    []string `json:"actions,omitzero"`
+	DataTypes  []string `json:"datatypes,omitzero"`
+	Identifier string   `json:"identifier,omitzero"`
+	Privileges []string `json:"privileges,omitzero"`
+	// Extra holds the members that belong to the type.
+	Extra map[string]any `json:",embed"`
+}
 
 // Confirmation binds a token to a key its holder has to prove possession of
 // (RFC 7800). One member is set.
@@ -249,7 +310,10 @@ type RefreshToken struct {
 	UserID      string  `db:"userId,index,ref=user.id" json:"userId"`
 	ReferenceID *string `db:"referenceId" json:"referenceId"`
 	// CodeID is the stored form of the authorization code the grant began with.
-	CodeID        *string    `db:"authorizationCodeId,index" json:"-"`
+	CodeID *string `db:"authorizationCodeId,index" json:"-"`
+	// GrantID names the grant the token belongs to. It stays the same when the token
+	// is rotated. Tokens of older versions have none until then.
+	GrantID       *string    `db:"grantId" json:"grantId"`
 	Resources     Strings    `db:"resources,null" json:"resources"`
 	UserInfo      Strings    `db:"requestedUserInfoClaims,null" json:"requestedUserInfoClaims"`
 	ExpiresAt     time.Time  `db:"expiresAt,optional" json:"expiresAt"`
@@ -259,7 +323,10 @@ type RefreshToken struct {
 	Replay        *string    `db:"rotationReplayResponse" json:"-"`
 	ReplayExpires *time.Time `db:"rotationReplayExpiresAt" json:"rotationReplayExpiresAt"`
 	// AuthTime is when the user signed in.
-	AuthTime     *time.Time    `db:"authTime" json:"authTime"`
+	AuthTime *time.Time `db:"authTime" json:"authTime"`
+	// ACR and AMR say how the user signed in, see AuthContext.
+	ACR          *string       `db:"acr" json:"acr"`
+	AMR          Strings       `db:"amr,null" json:"amr"`
 	Confirmation *Confirmation `db:"confirmation,json" json:"confirmation"`
 	Scopes       []string      `db:"scopes" json:"scopes"`
 	Extra        db.Values     `db:",extra" json:",embed"`
@@ -287,21 +354,26 @@ func (t *RefreshToken) replayable() bool {
 type AccessToken struct {
 	ID string `db:"id" json:"id"`
 	// Token is hashed, see Config.HashToken.
-	Token        string        `db:"token,unique,optional" json:"-"`
-	ClientID     string        `db:"clientId,index,ref=oauthClient.clientId" json:"clientId"`
-	SessionID    *string       `db:"sessionId,index,ref=session.id,ondelete=setnull" json:"sessionId"`
-	UserID       *string       `db:"userId,index,ref=user.id" json:"userId"`
-	ReferenceID  *string       `db:"referenceId" json:"referenceId"`
-	CodeID       *string       `db:"authorizationCodeId,index" json:"-"`
-	Resources    Strings       `db:"resources,null" json:"resources"`
-	UserInfo     Strings       `db:"requestedUserInfoClaims,null" json:"requestedUserInfoClaims"`
-	RefreshID    *string       `db:"refreshId,index,ref=oauthRefreshToken.id" json:"refreshId"`
+	Token       string  `db:"token,unique,optional" json:"-"`
+	ClientID    string  `db:"clientId,index,ref=oauthClient.clientId" json:"clientId"`
+	SessionID   *string `db:"sessionId,index,ref=session.id,ondelete=setnull" json:"sessionId"`
+	UserID      *string `db:"userId,index,ref=user.id" json:"userId"`
+	ReferenceID *string `db:"referenceId" json:"referenceId"`
+	CodeID      *string `db:"authorizationCodeId,index" json:"-"`
+	Resources   Strings `db:"resources,null" json:"resources"`
+	UserInfo    Strings `db:"requestedUserInfoClaims,null" json:"requestedUserInfoClaims"`
+	RefreshID   *string `db:"refreshId,index,ref=oauthRefreshToken.id" json:"refreshId"`
+	// GrantID is that of the refresh token which was issued with this one.
+	GrantID      *string       `db:"grantId,index" json:"grantId"`
 	ExpiresAt    time.Time     `db:"expiresAt,optional" json:"expiresAt"`
 	CreatedAt    time.Time     `db:"createdAt,optional" json:"createdAt"`
 	RevokedAt    *time.Time    `db:"revoked" json:"revoked"`
 	Confirmation *Confirmation `db:"confirmation,json" json:"confirmation"`
-	Scopes       []string      `db:"scopes" json:"scopes"`
-	Extra        db.Values     `db:",extra" json:",embed"`
+	Actor        *Actor        `db:"act,json" json:"act"`
+	// Claims are Issue.AccessTokenClaims, for the introspection.
+	Claims Object    `db:"accessTokenClaims,json,null" json:"accessTokenClaims"`
+	Scopes []string  `db:"scopes" json:"scopes"`
+	Extra  db.Values `db:",extra" json:",embed"`
 }
 
 // TableKey implements db.Model.

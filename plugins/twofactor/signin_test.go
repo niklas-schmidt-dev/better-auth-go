@@ -464,32 +464,52 @@ func TestOtherSignIns(t *testing.T) {
 	}
 }
 
-// RequiresSecondFactor tells hooks that run before the plugin's what it is going
-// to do.
-func TestRequiresSecondFactor(t *testing.T) {
+// TestGate checks that hooks of other plugins do not see a sign-in that waits for a
+// second factor, whatever their order.
+func TestGate(t *testing.T) {
 	t.Parallel()
-	var second *twofactor.Plugin
-	var seen []bool
-	srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) {
-		second = c.Plugins[0].(*twofactor.Plugin)
-		c.Hooks.After = func(ctx context.Context, r *betterauth.Request) error {
-			if r.NewSession() == nil {
-				return nil
+	for _, order := range []string{"other first", "two-factor first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			p := &recorder{}
+			srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) {
+				if c.Plugins = append(c.Plugins, p); order == "other first" {
+					slices.Reverse(c.Plugins)
+				}
+			})
+			setup := srv.SignIn(t)
+			enableOTP(t, setup)
+			id := srv.user(t).ID
+			p.seen = nil
+			c := srv.challenged(t)
+			trust(t, srv, c)
+			c.SignIn(t, user.Email, user.Password)
+			// The sign-in, what trust does to finish it, and the one on a trusted device.
+			if n := len(p.seen); n < 3 || p.seen[0] != "pending "+id || p.seen[n-2] != "signed in "+id || p.seen[n-1] != "signed in "+id {
+				t.Errorf("seen %q", p.seen)
 			}
-			needed, err := second.RequiresSecondFactor(ctx, r)
-			seen = append(seen, needed)
-			return err
-		}
-	})
-	setup := srv.SignIn(t)
-	enableOTP(t, setup)
-	seen = nil
-	c := srv.challenged(t)
-	trust(t, srv, c)
-	c.SignIn(t, user.Email, user.Password)
-	if !slices.Equal(seen, []bool{true, false, false}) {
-		t.Errorf("sign-in, verification, sign-in on a trusted device: %v", seen)
+		})
 	}
+}
+
+// recorder records what an after hook knows about the user.
+type recorder struct{ seen []string }
+
+func (*recorder) ID() string { return "recorder" }
+func (p *recorder) Register(reg *betterauth.Registry) error {
+	reg.After(betterauth.Always, func(_ context.Context, r *betterauth.Request) error {
+		s := r.NewSession()
+		switch {
+		case s != nil && r.PendingUser() != "":
+			p.seen = append(p.seen, "both")
+		case s != nil:
+			p.seen = append(p.seen, "signed in "+s.User.ID)
+		case r.PendingUser() != "":
+			p.seen = append(p.seen, "pending "+r.PendingUser())
+		}
+		return nil
+	})
+	return nil
 }
 
 func TestBackupCodes(t *testing.T) {

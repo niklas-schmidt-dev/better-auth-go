@@ -156,9 +156,27 @@ func (reg *Registry) Before(match Matcher, h HookFunc) {
 	reg.auth.before = append(reg.auth.before, hook{"plugin:" + reg.plugin, match, h})
 }
 
-// After runs h after matching endpoints, also when they failed.
+// After runs h after matching endpoints, also when they failed. Hooks of the
+// configuration run first, then those added with Gate, then those of plugins in
+// their order, and at last one added with AfterAll.
 func (reg *Registry) After(match Matcher, h HookFunc) {
 	reg.auth.after = append(reg.auth.after, hook{"plugin:" + reg.plugin, match, h})
+}
+
+// Gate is After for a hook that decides whether a sign-in is complete. It runs
+// before the after hooks of all plugins, whatever their order, so that none of them
+// reacts to a session that the gate takes back with [Request.SuspendSession]. They
+// find the user with [Request.PendingUser].
+func (reg *Registry) Gate(match Matcher, h HookFunc) {
+	reg.auth.gates = append(reg.auth.gates, hook{"plugin:" + reg.plugin, match, h})
+}
+
+// AfterAll is After for a hook that needs to know how the request ends, for example
+// to hand the new session over to another application. match is asked when all after
+// hooks are done. It is an error if two such hooks match a request, since only one
+// can come last.
+func (reg *Registry) AfterAll(match Matcher, h HookFunc) {
+	reg.auth.afterAll = append(reg.auth.afterAll, hook{"plugin:" + reg.plugin, match, h})
 }
 
 // Middleware runs m for matching HTTP requests, before all hooks and in the order
@@ -211,6 +229,17 @@ func (reg *Registry) DatabaseHooks(h DatabaseHooks) {
 // claim. It can be repeated, so f must not mind that a part is done.
 func (reg *Registry) OnClaim(f func(ctx context.Context, u *Update[User]) error) {
 	reg.auth.onClaim = append(reg.auth.onClaim, f)
+}
+
+// OnPasswordReset runs f when a user has got a new password without the old one, see
+// [Auth.ResetPassword]. The password is stored by then, and the sessions are gone if
+// EmailPassword.RevokeSessionsOnReset is set. A plugin that has given out other
+// credentials for the user, such as tokens, revokes them here.
+//
+// An error fails the request, but the password stays changed. The functions of other
+// plugins run in any case, and the first error counts.
+func (reg *Registry) OnPasswordReset(f func(ctx context.Context, userID string) error) {
+	reg.auth.onPasswordReset = append(reg.auth.onPasswordReset, f)
 }
 
 // CheckUsers adds a check for users who act with a credential that starts no

@@ -52,6 +52,35 @@ func (p *Plugin) ownConsent(ctx context.Context, r *betterauth.Request, id strin
 	return c, nil
 }
 
+// approved is what a user has agreed to when an authorization code or something like
+// it was issued.
+type approved struct {
+	userID, reference         string
+	scopes, resources, claims []string
+}
+
+// checkConsent refuses a grant whose consent has been withdrawn or narrowed since the
+// user approved it. Another consent for the same things makes it good again.
+func (p *Plugin) checkConsent(ctx context.Context, client *Client, a approved) error {
+	if is(client.SkipConsent) {
+		return nil
+	}
+	c, err := p.findConsent(ctx, client.ClientID, a.userID, a.reference)
+	switch {
+	case err != nil:
+		return err
+	case c == nil:
+		return badRequest(codeInvalidGrant, "consent revoked")
+	case !c.covers(a.scopes, a.resources, a.claims):
+		return badRequest(codeInvalidGrant, "consent no longer covers this authorization")
+	}
+	return nil
+}
+
+func (c *Consent) covers(scopes, resources, claims []string) bool {
+	return containsAll(c.Scopes, scopes) && containsAll(c.Resources, resources) && containsAll(c.UserInfo, claims)
+}
+
 func (p *Plugin) getConsent(ctx context.Context, r *betterauth.Request, in *ConsentQuery) (Consent, error) {
 	c, err := p.ownConsent(ctx, r, in.ID)
 	if err != nil {

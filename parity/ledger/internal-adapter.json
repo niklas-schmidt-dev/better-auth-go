@@ -168,5 +168,8 @@
   {"file": "packages/better-auth/src/db/vetoed-verification.test.ts", "title": "issues an OTP-only challenge without the unused attempt counter", "go": "plugins/twofactor:TestVetoedChallenge/counter_that_is_not_needed"},
   {"file": "packages/better-auth/src/db/vetoed-verification.test.ts", "title": "does not send a two-factor OTP that was not stored", "go": "plugins/twofactor:TestVetoedCode"},
   {"file": "packages/better-auth/src/db/vetoed-verification.test.ts", "title": "does not set a trust-device cookie when the trust record is not stored", "go": "plugins/twofactor:TestTrustedDevice/refused_by_a_hook"},
-  {"file": "packages/better-auth/src/db/vetoed-verification.test.ts", "title": "stops trusting a device when the rotated trust record is not stored", "go": "plugins/twofactor:TestTrustedDevice/renewal_refused_by_a_hook"}
+  {"file": "packages/better-auth/src/db/vetoed-verification.test.ts", "title": "stops trusting a device when the rotated trust record is not stored", "go": "plugins/twofactor:TestTrustedDevice/renewal_refused_by_a_hook"},
+  {"file": "packages/better-auth/src/db/internal-adapter.test.ts", "title": "internal adapter test > consumeVerificationValue > %s other expired rows when a value is consumed", "go": [".:TestVerificationsCleanupOnTake/removes", ".:TestVerificationsCleanupOnTake/keeps"]},
+  {"file": "packages/better-auth/src/db/internal-adapter.test.ts", "title": "internal adapter test > consumeVerificationValue > still returns the consumed row when the expired-row sweep fails", "go": ".:TestVerificationsCleanupOnTake/fails"},
+  {"file": "packages/better-auth/src/db/internal-adapter.test.ts", "title": "internal adapter test > consumeVerificationValue > does not fail a committed transaction when a hook on a swept row throws", "go": ".:TestVerificationsCleanupOnTake/in_a_transaction"}
 ]

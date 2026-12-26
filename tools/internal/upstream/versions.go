@@ -22,6 +22,9 @@ type Release struct {
 	Commit  string `json:"commit"`
 	// ExtraPackages are packages that only this release publishes.
 	ExtraPackages []string `json:"extraPackages,omitempty"`
+	// Base is the newest stable release whose changes a prerelease contains.
+	// Prereleases leave the main line early and get its later fixes with delay.
+	Base string `json:"base,omitempty"`
 }
 
 // Versions is the content of upstream/versions.json.

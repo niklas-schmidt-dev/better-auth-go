@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -351,6 +352,75 @@ func (h passwordPicky) Hash(ctx context.Context, password string) (string, error
 		return "", &betterauth.Error{Status: http.StatusBadRequest, Code: "PASSWORD_COMPROMISED", Message: "Password is compromised"}
 	}
 	return h.Hasher.Hash(ctx, password)
+}
+
+// TestPasswordResetHook is about Registry.OnPasswordReset.
+func TestPasswordResetHook(t *testing.T) {
+	t.Parallel()
+	first, second := errors.New("first failed"), errors.New("second failed")
+	var calls []string
+	fail := map[string]error{}
+	var srv *betterauthtest.Instance
+	hook := func(name string) betterauth.Plugin {
+		return &pipePlugin{name, func(reg *betterauth.Registry) {
+			reg.OnPasswordReset(func(ctx context.Context, userID string) error {
+				sessions, err := srv.Sessions.ByUser(ctx, userID)
+				if err != nil || db.InTransaction(ctx) || len(sessions) != 0 {
+					t.Errorf("%s: %d sessions, %v", name, len(sessions), err)
+				}
+				if r, ok := betterauth.RequestFrom(ctx); !ok || r.Path != "/reset-password" {
+					t.Errorf("%s: no request", name)
+				}
+				calls = append(calls, name+" "+userID)
+				return fail[name]
+			})
+		}}
+	}
+	srv, mails := passwordServer(t, func(c *betterauth.Config) {
+		c.Plugins = []betterauth.Plugin{hook("a"), hook("b")}
+		c.EmailPassword.RevokeSessionsOnReset = true
+		c.EmailPassword.OnPasswordReset = func(_ context.Context, u *betterauth.User) error {
+			calls = append(calls, "application "+u.ID)
+			return nil
+		}
+	})
+	user := betterauthtest.TestUser().Email
+	u, err := srv.Users.ByEmail(t.Context(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := func(password string, status int, want ...string) *betterauthtest.Reply {
+		t.Helper()
+		calls = nil
+		r := passwordReset(t, srv, passwordRequestReset(t, srv, mails, user), password).Want(t, status)
+		for i := range want {
+			want[i] += " " + u.ID
+		}
+		if !slices.Equal(calls, want) {
+			t.Errorf("calls %q, want %q", calls, want)
+		}
+		if !passwordWorks(t, srv, password) {
+			t.Error("the new password does not work")
+		}
+		return r
+	}
+	reset("password-1", 200, "a", "b", "application")
+	// Without a session.
+	if err := srv.Sessions.DeleteByUser(t.Context(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	reset("password-2", 200, "a", "b", "application")
+	fail["a"], fail["b"] = first, second
+	reset("password-3", 500, "a", "b")
+	// An answer for the client is one.
+	fail["a"] = betterauth.NewError("TRY_LATER", "Try later").WithStatus(503)
+	reset("password-4", 503, "a", "b")
+
+	calls = nil
+	passwordReset(t, srv, "unknown", "password-5").WantError(t, 400, betterauth.ErrInvalidToken)
+	if len(calls) != 0 {
+		t.Errorf("calls %q", calls)
+	}
 }
 
 func TestVerifyPassword(t *testing.T) {

@@ -18,12 +18,20 @@
 		"cookie oauth_state: missing": "Upstream reads the state of the flow back from the cookie of the core. Go gets it from Request.OAuthState."
 	},
 	"oauth-provider": {
-		"endpoint oauth2Token: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
-		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth2Token."
+		"endpoint oauth2Token: body: not in the manifest": "Upstream reads the form in the handler. Go documents the members it knows and still accepts all others.",
+		"endpoint oauth2Introspect: body: not in the manifest": "As for oauth2Token.",
+		"endpoint oauth2Revoke: body: not in the manifest": "As for oauth2Token.",
+		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth2Token.",
+		"endpoint adminCreateOAuthResource: body.signingAlgorithm: one of *": "The next beta withdraws ES384 and ML-DSA for signing tokens, so Go does not offer them.",
+		"endpoint adminUpdateOAuthResource: body.signingAlgorithm: one of *": "As for adminCreateOAuthResource."
 	},
 	"mcp": {
-		"endpoint oauth2Token: body: accepts other members is false, want true": "As for oauth-provider.",
-		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth-provider."
+		"endpoint oauth2Token: body: not in the manifest": "As for oauth-provider.",
+		"endpoint oauth2Introspect: body: not in the manifest": "As for oauth-provider.",
+		"endpoint oauth2Revoke: body: not in the manifest": "As for oauth-provider.",
+		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth-provider.",
+		"endpoint adminCreateOAuthResource: body.signingAlgorithm: one of *": "As for oauth-provider.",
+		"endpoint adminUpdateOAuthResource: body.signingAlgorithm: one of *": "As for oauth-provider."
 	},
 	"sso": {
 		"endpoint registerSSOProvider: body.samlConfig.idpMetadata.metadata: string, want anything": "Upstream has two alternatives here, and the second one refuses the member. Its description of that is empty."

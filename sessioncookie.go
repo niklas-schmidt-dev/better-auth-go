@@ -132,15 +132,24 @@ func (r *Request) StartSession(ctx context.Context, s *SessionUser) error {
 
 // EndSession deletes the session cookies. It does not touch the store.
 func (r *Request) EndSession() error {
-	if err := r.SuspendSession(); err != nil {
+	if err := r.expireSession(); err != nil {
 		return err
 	}
 	return r.ExpireCookie(r.sessionCookies().remember)
 }
 
-// SuspendSession is EndSession for a sign-in that needs another step. It keeps
-// the choice whether to remember the user.
+// SuspendSession takes back the session that this request has created, because the
+// sign-in needs another step. It deletes the session cookies, but keeps the choice
+// whether to remember the user. NewSession is nil from then on, and PendingUser
+// returns the user. The session itself has to be deleted by the caller.
 func (r *Request) SuspendSession() error {
+	if r.fresh != nil {
+		r.pending, r.fresh = r.fresh.User.ID, nil
+	}
+	return r.expireSession()
+}
+
+func (r *Request) expireSession() error {
 	c := r.sessionCookies()
 	errs := []error{r.ExpireCookie(c.token), r.ExpireCookie(c.data)}
 	if r.auth.config.Account.StoreInCookie {

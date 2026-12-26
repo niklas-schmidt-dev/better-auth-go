@@ -138,6 +138,10 @@ func userClaims(u *betterauth.User, scopes, requested []string) map[string]any {
 	return claims
 }
 
+// Subject returns the identifier of a user for a client, as in its ID tokens. The
+// claims of access tokens that methods of this package return have the user id.
+func (p *Plugin) Subject(userID string, c *Client) (string, error) { return p.subject(userID, c) }
+
 // subject returns how a client knows the user: by the id or, for a client with
 // pairwise subjects, by a value that only this sector gets (OpenID Connect Core
 // §8.1). The sector is the host of the first redirect URI.

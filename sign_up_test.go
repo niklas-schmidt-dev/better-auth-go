@@ -13,9 +13,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/adapters/memory"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
@@ -598,6 +600,85 @@ func TestSignUpSendsVerification(t *testing.T) {
 			}
 		})
 	}
+}
+
+// conflicting is a database whose transactions fail at the commit, as many times as
+// it says. A conflict lets the work run again.
+type conflicting struct {
+	db.Opener
+	times int
+}
+
+type conflictingDriver struct {
+	db.Driver
+	left *int
+}
+
+type conflictingTx struct {
+	db.Tx
+	left *int
+}
+
+func (c *conflicting) Open(ctx context.Context, o db.OpenOptions) (db.Driver, error) {
+	d, err := c.Opener.Open(ctx, o)
+	return conflictingDriver{d, &c.times}, err
+}
+
+func (d conflictingDriver) Begin(ctx context.Context) (db.Tx, error) {
+	tx, err := d.Driver.Begin(ctx)
+	return conflictingTx{tx, d.left}, err
+}
+
+func (tx conflictingTx) Commit(ctx context.Context) error {
+	if *tx.left > 0 {
+		*tx.left--
+		return errors.Join(db.ErrTxConflict, tx.Rollback(ctx))
+	}
+	return tx.Tx.Commit(ctx)
+}
+
+// A transaction that runs again mails once, and one that fails does not mail.
+func TestSignUpTransactionRepeated(t *testing.T) {
+	t.Parallel()
+	const always = 1000
+	for name, tt := range map[string]struct{ conflicts, status, mails int }{
+		"never": {0, 200, 1}, "twice": {2, 200, 1}, "always": {always, 500, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				mails := betterauthtest.Recorder[betterauth.VerificationMail]{}
+				database := &conflicting{Opener: memory.New()}
+				srv := signUpEmpty.New(t, func(c *betterauth.Config) {
+					c.Database = database
+					c.EmailVerification.SendOnSignUp, c.EmailVerification.Send = betterauth.On, mails.Record
+				})
+				database.times = tt.conflicts
+				srv.Client().Post(t, "/sign-up/email", signUpBody("a@test.com")).Want(t, tt.status)
+				users, err := srv.DB().Count[betterauth.User](t.Context())
+				if err != nil || users != tt.mails || mails.Len() != tt.mails {
+					t.Errorf("%d users and %d mails, %v", users, mails.Len(), err)
+				}
+			})
+		})
+	}
+}
+
+// The token of the mail lives from when it is sent, however long the hooks before it
+// take.
+func TestSignUpSlowHook(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		mails := betterauthtest.Recorder[betterauth.VerificationMail]{}
+		srv := signUpEmpty.New(t, func(c *betterauth.Config) {
+			c.EmailVerification.SendOnSignUp, c.EmailVerification.Send = betterauth.On, mails.Record
+			c.DatabaseHooks.User.AfterCreate = func(context.Context, *betterauth.User) error { time.Sleep(2 * time.Hour); return nil }
+		})
+		srv.Client().Post(t, "/sign-up/email", signUpBody("a@test.com")).Want(t, 200)
+		if _, err := srv.API.VerifyEmail.Call(t.Context(), betterauth.VerifyEmailInput{Token: mails.Last(t).Token}); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 // Callbacks run once the user is stored, and their failure does not undo it.

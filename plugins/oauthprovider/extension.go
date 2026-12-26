@@ -22,6 +22,8 @@ import (
 // extensions. Metadata and claims only add: they never replace what the provider
 // says itself, and the first of two extensions with the same name wins.
 type Extension struct {
+	// Name is for messages, usually the id of the plugin.
+	Name string
 	// Grants handle further grant types of the token endpoint. The keys are
 	// absolute URIs.
 	Grants map[string]GrantHandler
@@ -37,8 +39,81 @@ type Extension struct {
 	AccessTokenClaims func(ctx context.Context, in ClaimsInput) (map[string]any, error)
 	IDTokenClaims     func(ctx context.Context, in ClaimsInput) (map[string]any, error)
 	UserInfoClaims    func(ctx context.Context, in UserInfoInput) (map[string]any, error)
+	// BeforeAuthorization, BeforeIssue and ResponseFields are like those of
+	// [Config] and run before them. A member that Config.ResponseFields returns
+	// replaces one of the extension.
+	BeforeAuthorization func(ctx context.Context, a AuthorizationAttempt) (login bool, err error)
+	BeforeIssue         func(ctx context.Context, in Issuance) error
+	ResponseFields      func(ctx context.Context, in Issuance) (map[string]any, error)
+	// Approvals are other requests than authorization requests that users approve
+	// on the pages of the provider, by the parameter of /oauth2/authorize that has
+	// the id of one.
+	Approvals map[string]*ApprovalHandler
+	// ClientMetadata defines further members of the metadata of clients.
+	ClientMetadata *ClientMetadataExtension
 	// Discoveries find clients that nobody has registered.
 	Discoveries []*ClientDiscovery
+}
+
+// ApprovalHandler gives users something to approve, such as the code of a device.
+// They sign in, choose an account and consent as for an authorization request.
+type ApprovalHandler struct {
+	// Load returns the request with an id. An [Error] is for the page of the user.
+	Load func(ctx context.Context, in ApprovalInput) (*ApprovalRequest, error)
+	// Deny records that the user has refused, and returns where to go next.
+	Deny func(ctx context.Context, id, userID string) (redirect string, err error)
+	// ErrorPage returns the page that shows why a request cannot be approved. It gets
+	// error and error_description. The default is that of the provider.
+	ErrorPage func(ctx context.Context, id string) string
+}
+
+// ApprovalInput names a request that a browser has come with.
+type ApprovalInput struct {
+	ID string
+	// Signed is the query the provider has signed for its pages, nil at the first
+	// visit.
+	Signed netx.Query
+}
+
+// ApprovalRequest is a request that waits for a user.
+type ApprovalRequest struct {
+	// Query is signed for the pages. It has the id, and client_id, scope, resource,
+	// prompt and max_age with their meaning in an authorization request.
+	Query  netx.Query
+	Client *Client
+	// RequireConsent shows the consent page in any case. The request is approved only
+	// by the answer of that page.
+	RequireConsent bool
+	// Approve records the approval and returns where to go next. The session is
+	// still active.
+	Approve func(ctx context.Context, a Approval) (redirect string, err error)
+}
+
+// Approval is the decision of a user for a request.
+type Approval struct {
+	// Query is that of the request, with the scopes the user has granted.
+	Query       netx.Query
+	UserID      string
+	SessionID   string
+	ReferenceID string
+	AuthTime    time.Time
+	AuthContext AuthContext
+}
+
+// ClientMetadataExtension defines members that clients may register. They are
+// stored in Client.Metadata.
+type ClientMetadataExtension struct {
+	Fields []string
+	// Check refuses a client whose metadata is wrong, with an [Error] of the code
+	// invalid_client_metadata. It runs whenever a client is created or changed.
+	Check func(ctx context.Context, in ClientMetadataInput) error
+}
+
+// ClientMetadataInput is a client that is about to be stored.
+type ClientMetadataInput struct {
+	Client *ClientMetadata
+	// Metadata is Client.Metadata as it will be.
+	Metadata map[string]any
 }
 
 // GrantHandler implements a grant type. It authenticates the client, checks the
@@ -63,8 +138,9 @@ type Assertion struct {
 	Type  string
 	// ClientID is the client_id parameter, if there was one.
 	ClientID string
-	// Audience is the URL of the endpoint. The assertion must be made for it.
-	Audience string
+	// Audiences are those the assertion may be made for. Pass them on to
+	// [Plugin.ConsumeAssertion].
+	Audiences []string
 }
 
 // AssertedClient is the result of a verified assertion.
@@ -94,6 +170,9 @@ type ClaimsInput struct {
 	GrantType   string
 	SessionID   string
 	ReferenceID string
+	// GrantID names the grant, see RefreshToken.GrantID. It is empty for tokens that
+	// come without a refresh token.
+	GrantID string
 }
 
 // UserInfoInput describes a UserInfo response.
@@ -105,17 +184,34 @@ type UserInfoInput struct {
 	Token Introspection
 	// Requested are claims that were asked for by name.
 	Requested []string
+	// GrantID is that of the access token. A JWT has one only with
+	// Config.RevocableJWTs.
+	GrantID string
 }
 
-// ResponseInput describes a token response.
-type ResponseInput struct {
+// Issuance describes tokens that are about to be issued. It must not be changed.
+type Issuance struct {
 	GrantType string
 	Client    *Client
 	// User is nil for tokens without a user.
-	User   *betterauth.User
-	Scopes []string
+	User *betterauth.User
+	// Scopes and Resources are those of the access token.
+	Scopes      []string
+	Resources   []string
+	ReferenceID string
+	SessionID   string
+	// GrantID is that of ClaimsInput.
+	GrantID     string
+	AuthTime    time.Time
+	AuthContext AuthContext
+	// Actor and Details are those of [Issue].
+	Actor        *Actor
+	Details      []Detail
+	Confirmation *Confirmation
 	// Code is set for the grant authorization_code.
 	Code *CodeGrant
+	// Request is Issue.Request.
+	Request any
 }
 
 // ClientDiscovery finds clients by an id that says where to learn about them,
@@ -174,6 +270,9 @@ var confidentialMethods = []string{authBasic, authPost, authPrivateKeyJWT}
 func (p *Plugin) Extend(e *Extension) error {
 	if slices.Contains(p.extensions, e) {
 		return nil
+	}
+	if err := e.pending(); err != nil {
+		return err
 	}
 	all := append(slices.Clip(p.extensions), e)
 	if err := checkExtensions(all); err != nil {

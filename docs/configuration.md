@@ -1,7 +1,7 @@
 # Configuration
 
 A server is configured with one struct, `betterauth.Config`. The tables below
-list every option of the TypeScript server (`BetterAuthOptions`, version 1.7.32)
+list every option of the TypeScript server (`BetterAuthOptions`, version 1.8.0-beta.13)
 with the Go field that replaces it. `go doc betterauth.Config` describes the
 fields in detail.
 
@@ -212,6 +212,7 @@ Fields without a counterpart:
 | Go | Default | Meaning |
 |---|---|---|
 | `HTTPClient` | 10 seconds timeout | Sends all outgoing requests. |
+| `LookupHost` | `net.DefaultResolver` | Returns the addresses of a host that a stranger has named, before the server connects to it. |
 | `Advanced.Development` | off | Relaxes checks that need a production setup. On if `BETTER_AUTH_ENV` is `development` or `test`. |
 | `Advanced.PluralTables` | off | Appends an "s" to table names, the `usePlural` option of the TypeScript adapters. |
 | `Advanced.MaxBodyBytes` | 10 MiB | Limits request bodies. Negative for no limit. |

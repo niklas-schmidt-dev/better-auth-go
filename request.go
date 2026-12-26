@@ -58,6 +58,7 @@ type Request struct {
 
 	session   *SessionUser
 	fresh     *NewSession
+	pending   string // the user of a session that SuspendSession has taken back
 	temporary Switch // set by SetTemporary
 	values    map[any]any
 }
@@ -156,6 +157,10 @@ func (r *Request) SetSession(s *SessionUser) { r.session = s }
 //
 //	if s := r.NewSession(); s != nil && s.Method != "" { ... }
 func (r *Request) NewSession() *NewSession { return r.fresh }
+
+// PendingUser returns the id of a user whose sign-in with this request needs another
+// step, see [Request.SuspendSession], or "". The user is not signed in.
+func (r *Request) PendingUser() string { return r.pending }
 
 // SetNewSession records a session that reaches the client in another way than by
 // [Request.StartSession], or, with nil, withdraws the one this request has

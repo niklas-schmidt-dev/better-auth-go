@@ -52,61 +52,22 @@ func (p *Plugin) newTrustCookie(r *betterauth.Request) cookie.Cookie {
 	return r.NewCookie(trustCookie, p.config.TrustedDeviceExpiresIn)
 }
 
-// gateKey stores the *gate of a request.
-type gateKey struct{}
-
-// gate says how a new session of a request goes on.
-type gate struct {
-	needed bool
-	// trust is the content of the cookie of a trusted device, valid or not.
-	trust string
-}
-
-// RequiresSecondFactor reports whether a sign-in of this request, if it was one
-// with a password, is not complete yet. Hooks that react to new sessions and run
-// before this plugin's ask it.
-func (p *Plugin) RequiresSecondFactor(ctx context.Context, r *betterauth.Request) (bool, error) {
-	if r.Value(gateKey{}) == nil && !withPassword(r) {
-		return false, nil
-	}
-	g, err := p.gate(ctx, r)
-	return err == nil && g.needed, err
-}
-
-// gate remembers its result, since trusting the device again replaces what it
-// looks at.
-func (p *Plugin) gate(ctx context.Context, r *betterauth.Request) (*gate, error) {
-	if g, ok := r.Value(gateKey{}).(*gate); ok {
-		return g, nil
-	}
-	g := &gate{}
-	if s := r.NewSession(); s != nil && Enabled(&s.User) {
-		g.trust, _ = r.SignedCookie(p.newTrustCookie(r).Name)
-		trusted, err := p.trusts(ctx, g.trust, s.User.ID)
-		if err != nil {
-			return nil, err
-		}
-		g.needed = !trusted
-	}
-	r.SetValue(gateKey{}, g)
-	return g, nil
-}
-
-// RequireSecondFactor is an after hook for an endpoint that signs users in. If
-// the user has a second factor and does not use a trusted device, it takes the
-// new session back and answers with [Required]. The plugin installs it for
-// sign-ins with a password.
+// RequireSecondFactor is a hook for an endpoint that signs users in, see
+// [betterauth.Registry.Gate]. If the user has a second factor and does not use a
+// trusted device, it takes the new session back and answers with [Required]. The
+// plugin installs it for sign-ins with a password.
 func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request) error {
 	s := r.NewSession()
 	if s == nil || !Enabled(&s.User) {
 		return nil
 	}
-	g, err := p.gate(ctx, r)
+	trust, _ := r.SignedCookie(p.newTrustCookie(r).Name) // valid or not
+	trusted, err := p.trusts(ctx, trust, s.User.ID)
 	if err != nil {
 		return err
 	}
-	if !g.needed {
-		_, id, _ := strings.Cut(g.trust, "!")
+	if trusted {
+		_, id, _ := strings.Cut(trust, "!")
 		if err := p.Auth().Verifications.Delete(ctx, id); err != nil {
 			return err
 		}
@@ -115,7 +76,7 @@ func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request)
 		}
 		return r.ExpireCookie(p.newTrustCookie(r))
 	}
-	if g.trust != "" {
+	if trust != "" {
 		if err := r.ExpireCookie(p.newTrustCookie(r)); err != nil {
 			return err
 		}
@@ -126,7 +87,6 @@ func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request)
 	if err := p.Auth().Sessions.Delete(ctx, s.Session.Token); err != nil {
 		return err
 	}
-	r.SetNewSession(nil)
 
 	f, err := p.factor(ctx, s.User.ID)
 	if err != nil {

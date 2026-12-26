@@ -1,0 +1,234 @@
+package netx_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
+)
+
+// wire is a dialer that leads every address to one server.
+type wire struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	dialed []string
+}
+
+func newWire(t *testing.T, h http.HandlerFunc) *wire {
+	w := &wire{server: httptest.NewServer(h)}
+	t.Cleanup(w.server.Close)
+	return w
+}
+
+func (w *wire) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	w.mu.Lock()
+	w.dialed = append(w.dialed, address)
+	w.mu.Unlock()
+	return new(net.Dialer).DialContext(ctx, network, w.server.Listener.Addr().String())
+}
+
+// names is a resolver.
+func names(m map[string]string) netx.LookupFunc {
+	return func(_ context.Context, host string) ([]netip.Addr, error) {
+		if a, ok := m[host]; ok {
+			return addrs(strings.Fields(a)...), nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+}
+
+var zone = names(map[string]string{"a.example.com": public4, "b.example.com": public6 + " " + public4, "internal.example.com": "10.0.0.7", "mixed.example.com": public4 + " 10.0.0.7"})
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func fetch(t *testing.T, tr http.RoundTripper, address string) (string, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tr.RoundTrip(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), nil
+}
+
+func echoHost(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Host) }
+
+func TestPublicTransport(t *testing.T) {
+	t.Parallel()
+	w := newWire(t, echoHost)
+	base := &http.Transport{DialContext: w.dial}
+	t.Cleanup(base.CloseIdleConnections)
+	tr := &netx.PublicTransport{Base: base, Lookup: zone, Trusts: func(u *url.URL) bool { return u.Port() == "8443" }}
+	t.Cleanup(tr.CloseIdleConnections)
+	for _, tc := range []struct{ url, body, dialed string }{
+		{"http://a.example.com/", "a.example.com", public4 + ":80"},
+		{"http://a.example.com/again", "a.example.com", ""}, // the connection is kept
+		{"http://b.example.com:81/", "b.example.com:81", "[" + public6 + "]:81"},
+		{"http://" + public4 + ":82/", public4 + ":82", public4 + ":82"},
+		{"http://internal.example.com:8443/", "internal.example.com:8443", "internal.example.com:8443"},
+		{"http://internal.example.com/", "", ""},
+		{"http://mixed.example.com/", "", ""},
+		{"http://10.0.0.7:8443/", "", ""},
+		{"http://localhost:8443/", "", ""},
+		{"http://127.0.0.1/", "", ""},
+	} {
+		w.dialed = nil
+		body, err := fetch(t, tr, tc.url)
+		_, refused := errors.AsType[*netx.NotPublicError](err)
+		if body != tc.body || refused != (tc.body == "") || strings.Join(w.dialed, " ") != tc.dialed {
+			t.Errorf("%s: body %q, error %v, dialed %q", tc.url, body, err, w.dialed)
+		}
+	}
+	if _, err := fetch(t, tr, "http://unknown.example.com/"); !errors.Is(err, netx.ErrUnresolved) {
+		t.Errorf("error %v", err)
+	}
+}
+
+// TestPublicTransportRedirect is about a client that follows redirects.
+func TestPublicTransportRedirect(t *testing.T) {
+	t.Parallel()
+	w := newWire(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://internal.example.com/", http.StatusFound)
+	})
+	tr := &netx.PublicTransport{Base: &http.Transport{DialContext: w.dial, DisableKeepAlives: true}, Lookup: zone}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://a.example.com/", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&http.Client{Transport: tr}).Do(req)
+	if err == nil {
+		res.Body.Close()
+	}
+	if _, ok := errors.AsType[*netx.NotPublicError](err); !ok || !slices.Equal(w.dialed, []string{public4 + ":80"}) {
+		t.Errorf("error %v, dialed %q", err, w.dialed)
+	}
+}
+
+// TestPublicTransportOthers is about connections that somebody else makes: the
+// host is checked, and the request goes there as it is.
+func TestPublicTransportOthers(t *testing.T) {
+	t.Parallel()
+	for name, open := range map[string]func(t *testing.T) (base http.RoundTripper, sent func() string){
+		"round tripper": func(*testing.T) (http.RoundTripper, func() string) {
+			host := ""
+			return roundTripper(func(req *http.Request) (*http.Response, error) {
+				host = req.URL.Host
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			}), func() string { return host }
+		},
+		"proxy": func(t *testing.T) (http.RoundTripper, func() string) {
+			host := ""
+			proxy := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { host = r.URL.Host }))
+			t.Cleanup(proxy.Close)
+			at, err := url.Parse(proxy.URL) // a loopback address
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &http.Transport{Proxy: http.ProxyURL(at), DisableKeepAlives: true}, func() string { return host }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base, sent := open(t)
+			tr := &netx.PublicTransport{Base: base, Lookup: zone}
+			if _, err := fetch(t, tr, "http://internal.example.com/"); err == nil || sent() != "" {
+				t.Errorf("error %v, sent to %q", err, sent())
+			}
+			if _, err := fetch(t, tr, "http://a.example.com/"); err != nil || sent() != "a.example.com" {
+				t.Errorf("error %v, sent to %q", err, sent())
+			}
+		})
+	}
+	t.Run("TLS dialer", func(t *testing.T) {
+		t.Parallel()
+		w, failed := newWire(t, echoHost), errors.New("no TLS")
+		dialed := ""
+		tr := &netx.PublicTransport{Lookup: zone, Base: &http.Transport{DialContext: w.dial, DisableKeepAlives: true, DialTLSContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = address
+			return nil, failed
+		}}}
+		if _, err := fetch(t, tr, "https://a.example.com/"); !errors.Is(err, failed) || dialed != "a.example.com:443" {
+			t.Errorf("error %v, dialed %q", err, dialed)
+		}
+		if _, err := fetch(t, tr, "http://a.example.com/"); err != nil || !slices.Equal(w.dialed, []string{public4 + ":80"}) {
+			t.Errorf("error %v, dialed %q", err, w.dialed)
+		}
+	})
+}
+
+func TestPublicTransportLimits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		refused := errors.New("connection refused")
+		tr := &netx.PublicTransport{
+			MaxLookups: 1,
+			Lookup:     func(context.Context, string) ([]netip.Addr, error) { <-release; return addrs(public4), nil },
+			Base:       &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, refused }},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://a.example.com/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.RoundTrip(req); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, netx.ErrUnresolved) {
+			t.Errorf("error %v", err)
+		}
+		// The first lookup still runs.
+		if _, err := fetch(t, tr, "http://b.example.com/"); !errors.Is(err, netx.ErrTooManyLookups) {
+			t.Errorf("error %v", err)
+		}
+		if _, err := fetch(t, tr, "http://"+public4+"/"); !errors.Is(err, refused) {
+			t.Errorf("error %v", err)
+		}
+		close(release)
+		synctest.Wait()
+		if _, err := fetch(t, tr, "http://b.example.com/"); !errors.Is(err, refused) {
+			t.Errorf("error %v", err)
+		}
+	})
+}
+
+// TestPublicTransportCanceled checks that a connection attempt ends with its
+// request.
+func TestPublicTransportCanceled(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tr := &netx.PublicTransport{Lookup: zone, Base: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://b.example.com/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.RoundTrip(req); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error %v", err)
+		}
+	})
+}

@@ -179,6 +179,14 @@ export const core: Record<string, Configure> = {
 	"social-cookie-state": (env) =>
 		auth(env, { socialProviders: { google: { clientId: "google-id", clientSecret: "google-secret" } }, account: { storeStateStrategy: "cookie", storeAccountCookie: true } }),
 	"social-providers": (env) => auth(env, { socialProviders }),
+	"social-nonce": (env) =>
+		auth(env, {
+			socialProviders: {
+				google: { clientId: "google-id", clientSecret: "google-secret", requireIssuedIdTokenNonce: true },
+				apple: { clientId: "apple-id", clientSecret: "apple-secret", requireIssuedIdTokenNonce: true },
+				facebook: { clientId: "facebook-id", clientSecret: "facebook-secret" },
+			},
+		}),
 
 	"secondary-storage": (env) =>
 		auth(env, {

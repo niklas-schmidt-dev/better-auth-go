@@ -352,6 +352,9 @@ func TestHookOrder(t *testing.T) {
 			reg.Before(betterauth.Paths("/ok"), note("before "+id))
 			reg.Before(betterauth.Paths("/other"), note("wrong path"))
 			reg.After(betterauth.Always, note("after "+id))
+			reg.Gate(betterauth.Always, note("after gate "+id))
+			// Only one may match.
+			reg.AfterAll(func(*betterauth.Request) bool { return id == "a" }, note("after all "+id))
 		}}
 	}
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
@@ -361,12 +364,12 @@ func TestHookOrder(t *testing.T) {
 	r := srv.Client().Get(t, "/ok").Want(t, 200)
 	want := []string{
 		"request a", "request b", "middleware a", "middleware b", "before user", "before a", "before b",
-		"after user", "after a", "after b", "response b", "response a",
+		"after user", "after gate a", "after gate b", "after a", "after b", "after all a", "response b", "response a",
 	}
 	if !slices.Equal(order, want) {
 		t.Errorf("order %q", order)
 	}
-	if string(r.Body) != `{"last":"after b"}` || !slices.Equal(r.Header["X-Response"], []string{"a:a", "b:a,b"}) {
+	if string(r.Body) != `{"last":"after all a"}` || !slices.Equal(r.Header["X-Response"], []string{"a:a", "b:a,b"}) {
 		t.Errorf("%s %v", r.Body, r.Header)
 	}
 
@@ -375,8 +378,86 @@ func TestHookOrder(t *testing.T) {
 	if _, err := srv.API.OK.Call(t.Context(), betterauth.None{}); !errors.As(err, new(*betterauth.ReplacedError)) {
 		t.Fatal(err)
 	}
-	if want := []string{"before user", "before a", "before b", "after user", "after a", "after b"}; !slices.Equal(order, want) {
+	want = []string{"before user", "before a", "before b", "after user", "after gate a", "after gate b", "after a", "after b", "after all a"}
+	if !slices.Equal(order, want) {
 		t.Errorf("order %q", order)
+	}
+}
+
+func TestAfterAll(t *testing.T) {
+	t.Parallel()
+	refused := betterauth.NewError("REFUSED", "Refused").WithStatus(http.StatusForbidden)
+	seen := ""
+	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) {
+		handler := func(context.Context, *betterauth.Request) (any, error) { return pipeResult{"from": "endpoint"}, nil }
+		for _, path := range []string{"/one", "/two", "/replaced", "/refused"} {
+			reg.Endpoint(pipeEndpoint(path, func(ctx context.Context, r *betterauth.Request) (any, error) {
+				_ = r.SetCookie(pipeCookie("endpoint", "1"))
+				return handler(ctx, r)
+			}))
+		}
+		done := func(r *betterauth.Request) bool { return r.Value("done") != nil }
+		reg.After(betterauth.Always, func(_ context.Context, r *betterauth.Request) error { r.SetValue("done", true); return nil })
+		// The match is about what the after hooks have left.
+		reg.AfterAll(func(r *betterauth.Request) bool { return r.Path != "/ok" && done(r) }, func(_ context.Context, r *betterauth.Request) error {
+			seen = r.Path
+			switch r.Path {
+			case "/replaced":
+				r.SetResult(pipeResult{"from": "last"})
+			case "/refused":
+				return refused
+			}
+			return nil
+		})
+		reg.AfterAll(betterauth.Paths("/two"), func(context.Context, *betterauth.Request) error {
+			t.Error("one of two hooks has run")
+			return nil
+		})
+	}))
+	c := srv.Client()
+	if r := c.Get(t, "/one").Want(t, 200); string(r.Body) != `{"from":"endpoint"}` || seen != "/one" {
+		t.Errorf("reply %s, seen %q", r.Body, seen)
+	}
+	if r := c.Get(t, "/replaced").Want(t, 200); string(r.Body) != `{"from":"last"}` {
+		t.Errorf("reply %s", r.Body)
+	}
+	c.Get(t, "/refused").WantError(t, 403, refused)
+	seen = ""
+	if r := c.Get(t, "/two").Want(t, 500); r.Message() != "Several plugins want to complete this request." || seen != "" || r.Header.Get("Set-Cookie") != "" {
+		t.Errorf("reply %s, seen %q, header %v", r.Body, seen, r.Header)
+	}
+}
+
+// TestPendingUser takes a sign-in back before other plugins learn about it.
+func TestPendingUser(t *testing.T) {
+	t.Parallel()
+	var seen []string
+	look := func(_ context.Context, r *betterauth.Request) error {
+		if s := r.NewSession(); s != nil {
+			seen = append(seen, "session of "+s.User.Name)
+		} else if id := r.PendingUser(); id != "" {
+			seen = append(seen, "waiting: "+id)
+		}
+		return nil
+	}
+	srv := betterauthtest.New(t, func(c *betterauth.Config) {
+		c.Hooks.After = look
+		c.Plugins = []betterauth.Plugin{
+			&pipePlugin{"early", func(reg *betterauth.Registry) { reg.After(betterauth.Always, look) }},
+			&pipePlugin{"gate", func(reg *betterauth.Registry) {
+				reg.Gate(betterauth.Paths("/sign-in/email"), func(_ context.Context, r *betterauth.Request) error { return r.SuspendSession() })
+			}},
+		}
+	})
+	user, err := srv.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen = nil
+	c := srv.Client()
+	r := c.Post(t, "/sign-in/email", signInBody(user.Email, betterauthtest.TestUser().Password)).Want(t, 200)
+	if want := []string{"session of " + user.Name, "waiting: " + user.ID}; !slices.Equal(seen, want) || oauthSignedIn(r) || passwordSignedIn(t, c) {
+		t.Errorf("seen %q, header %v", seen, r.Header)
 	}
 }
 

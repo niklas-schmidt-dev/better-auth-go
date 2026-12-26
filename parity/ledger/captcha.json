@@ -44,5 +44,6 @@
   {"file": "packages/better-auth/src/plugins/captcha/captcha.test.ts", "title": "captcha > action and hostname binding > rejects a Turnstile token whose action does not match expectedAction", "go": "plugins/captcha:TestBinding/turnstile,_other_action"},
   {"file": "packages/better-auth/src/plugins/captcha/captcha.test.ts", "title": "captcha > action and hostname binding > rejects a Turnstile token from a hostname outside allowedHostnames", "go": "plugins/captcha:TestBinding/turnstile,_other_site"},
   {"file": "packages/better-auth/src/plugins/captcha/captcha.test.ts", "title": "captcha > action and hostname binding > rejects a reCAPTCHA v3 token whose action does not match expectedAction", "go": "plugins/captcha:TestBinding/recaptcha,_other_action"},
-  {"file": "packages/better-auth/src/plugins/captcha/captcha.test.ts", "title": "captcha > action and hostname binding > accepts a token when action and hostname match", "go": "plugins/captcha:TestBinding/turnstile"}
+  {"file": "packages/better-auth/src/plugins/captcha/captcha.test.ts", "title": "captcha > action and hostname binding > accepts a token when action and hostname match", "go": "plugins/captcha:TestBinding/turnstile"},
+  {"file": "packages/better-auth/src/plugins/captcha/captcha.test.ts", "title": "captcha > exempt paths > should still apply captcha when a protected pathname contains duplicate slashes", "go": "plugins/captcha:TestPaths/two_slashes", "note": "As in 1.7.32, such a path belongs to no endpoint and is a 404."}
 ]

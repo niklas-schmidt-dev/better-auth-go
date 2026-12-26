@@ -6,7 +6,7 @@ strictPeerDependencies: false
 # run the project against another release.
 catalogs:
   better-auth:
-    "better-auth": &version 1.7.32
+    "better-auth": &version 1.8.0-beta.13
     "@better-auth/api-key": *version
     "@better-auth/cimd": *version
     "@better-auth/core": *version
@@ -19,6 +19,7 @@ catalogs:
     "@better-auth/scim": *version
     "@better-auth/sso": *version
     "@better-auth/stripe": *version
+    "@better-auth/ciba": *version
 
 overrides:
   "@better-auth/core": *version

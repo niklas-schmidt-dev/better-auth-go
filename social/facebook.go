@@ -52,6 +52,9 @@ func Facebook(c FacebookConfig) oauth.Provider {
 		verifyIDToken: func(ctx context.Context, p *provider, token, nonce string) error {
 			if !isJWT(token) {
 				// An access token. Profile checks it before trusting it.
+				if nonce != "" {
+					return errors.New("social: an access token cannot carry a nonce")
+				}
 				return nil
 			}
 			_, err := p.idToken.Verify(ctx, token, nonce)

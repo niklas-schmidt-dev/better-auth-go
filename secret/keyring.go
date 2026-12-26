@@ -245,13 +245,14 @@ func (k *Keyring) VerifyParts(signature []byte, parts ...[]byte) bool {
 // Purpose names a use of derived secrets.
 type Purpose string
 
-// Purposes of short-lived OAuth ciphertexts.
+// Purposes of OAuth ciphertexts.
 const (
-	PurposeOAuthStateCookie      Purpose = "oauth-state-cookie"
-	PurposeOAuthProxyState       Purpose = "oauth-proxy-state"
-	PurposeOAuthProxyPackage     Purpose = "oauth-proxy-package"
-	PurposeOAuthProxyProfile     Purpose = "oauth-proxy-profile"
-	PurposeOAuthLinkSessionToken Purpose = "oauth-link-session-token"
+	PurposeOAuthStateCookie        Purpose = "oauth-state-cookie"
+	PurposeOAuthProxyState         Purpose = "oauth-proxy-state"
+	PurposeOAuthProxyPackage       Purpose = "oauth-proxy-package"
+	PurposeOAuthProxyProfile       Purpose = "oauth-proxy-profile"
+	PurposeOAuthLinkSessionToken   Purpose = "oauth-link-session-token"
+	PurposeOAuthAccessTokenSubject Purpose = "oauth-access-token-subject"
 )
 
 // Derive returns a keyring for one purpose. Values it encrypts cannot be

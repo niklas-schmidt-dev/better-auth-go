@@ -1,5 +1,6 @@
 import { type Context, interop, scenario } from "../src/scenario.ts";
 import type { Browser } from "../src/browser.ts";
+import { oneTap } from "../src/flows.ts";
 import type { World } from "../src/world/index.ts";
 
 // Options and edge cases of the plugins for tokens and external sign-in, beyond
@@ -138,7 +139,7 @@ scenario("generic-oauth-options", "discovery that recovers", async (t) => {
 	const start = (label: string) => t.browser().request("/sign-in/social", { json: { provider: "late", callbackURL: "/x" }, label });
 	await start("down");
 	const issuer = "https://idp.example.com";
-	const document = { issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, userinfo_endpoint: `${issuer}/userinfo`, jwks_uri: "https://[bad" };
+	const document = { issuer: "https://late-idp.example.com", authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, userinfo_endpoint: `${issuer}/userinfo`, jwks_uri: "https://[bad" };
 	t.world.on("late-idp.example.com", () => ({ cacheable: true, json: document }));
 	await start("unusable");
 	t.world.on("late-idp.example.com", () => ({ cacheable: true, json: { ...document, jwks_uri: "https://idp.example.com/jwks" } }));
@@ -196,7 +197,7 @@ interop("oauth-proxy-shared-secret", "a link through another server", async (t) 
 });
 
 const tap = (t: Context, claims: Record<string, unknown>, label: string, audience = "tap-id") =>
-	t.world.idp.idToken(audience, { ...t.world.idp.claims, ...claims }, "https://accounts.google.com").then((idToken) => t.browser().request("/one-tap/callback", { json: { idToken }, label }));
+	oneTap(t, t.browser(), claims, { audience, label });
 
 scenario("one-tap-domain", "settings of the provider apply", async (t) => {
 	await tap(t, {}, "no domain");

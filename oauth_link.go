@@ -112,16 +112,19 @@ func (a *Auth) accountPatch(id *ExternalIdentity) db.Patch {
 // NewLink returns the target for adding an account to the user of s. The
 // link fails if the session has ended when the user returns.
 func (f OAuthFlow) NewLink(s *SessionUser) *OAuthLink {
-	r := f.r
-	return &OAuthLink{
-		UserID: s.User.ID, Email: s.User.Email,
-		SealedSession: r.auth.keys.Derive(secret.PurposeOAuthLinkSessionToken).Encrypt(s.Session.Token),
+	r, link := f.r, &OAuthLink{UserID: s.User.ID, Email: s.User.Email}
+	if r.auth.stateful {
+		link.SealedSession = r.auth.keys.Derive(secret.PurposeOAuthLinkSessionToken).Encrypt(s.Session.Token)
 	}
+	return link
 }
 
 func (a *Auth) linkSessionLives(ctx context.Context, link *OAuthLink) (bool, error) {
-	if link.SealedSession == "" || !a.stateful {
+	if !a.stateful {
 		return true, nil
+	}
+	if link.SealedSession == "" {
+		return false, nil
 	}
 	token, err := a.keys.Derive(secret.PurposeOAuthLinkSessionToken).Decrypt(link.SealedSession)
 	if err != nil {

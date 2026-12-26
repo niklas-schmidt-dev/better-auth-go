@@ -83,7 +83,7 @@ type Config struct {
 	// LookupHost resolves the host of an endpoint before a request, to refuse
 	// internal addresses. It is only used if HTTPClient has a transport of its own,
 	// since then the address of the connection cannot be checked. The default is
-	// net.DefaultResolver.
+	// LookupHost of the server.
 	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 

@@ -225,7 +225,7 @@ scenario("cimd", "private_key_jwt", async (t) => {
 		answers.set(uri, { json: await keySet(), cacheable: true });
 		const value = await code(t, browser, id);
 		const now = Math.floor(t.now() / 1000);
-		const assertion = await signToken({ iss: id, sub: id, aud: `${t.baseURL}/api/auth/oauth2/token`, iat: now, exp: now + 60, jti: `jti-${++n}` });
+		const assertion = await signToken({ iss: id, sub: id, aud: `${t.baseURL}/api/auth`, iat: now, exp: now + 60, jti: `jti-${++n}` });
 		const form = { grant_type: "authorization_code", code: value, redirect_uri: redirectURI, code_verifier: verifier, client_id: id, client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", client_assertion: assertion };
 		t.status(await app.request("/oauth2/token", { form, headers: machine, label: name }), 200);
 	}

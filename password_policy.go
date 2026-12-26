@@ -111,6 +111,10 @@ func (a *Auth) passwordHash(ctx context.Context, userID string) (string, error) 
 // spend, which may be nil, consumes the token or code that proves it and returns
 // an error if it is no longer valid. All of it is one transaction, so after a
 // failure the token still works.
+//
+// Once that is committed, plugins revoke what else they have given out for the user,
+// see [Registry.OnPasswordReset]. Their error is returned although the password has
+// changed.
 func (a *Auth) ResetPassword(ctx context.Context, userID, hash string, spend func(ctx context.Context) error) error {
 	return a.conn.InTx(ctx, func(ctx context.Context) error {
 		if spend != nil {
@@ -132,8 +136,24 @@ func (a *Auth) ResetPassword(ctx context.Context, userID, hash string, spend fun
 		case err == nil:
 			err = a.Accounts.SetPassword(ctx, userID, hash)
 		}
-		return unlessCanceled(err)
+		if err = unlessCanceled(err); err != nil || len(a.onPasswordReset) == 0 {
+			return err
+		}
+		return db.AfterCommitAlways(ctx, func(ctx context.Context) error { return a.passwordReset(ctx, userID) })
 	})
+}
+
+// passwordReset runs the functions of all plugins and returns the first error.
+func (a *Auth) passwordReset(ctx context.Context, userID string) (first error) {
+	for _, f := range a.onPasswordReset {
+		err := f(ctx, userID)
+		if first == nil {
+			first = err
+		} else if err != nil {
+			a.log.ErrorContext(ctx, "a plugin failed after a password reset", "user", userID, "error", err)
+		}
+	}
+	return first
 }
 
 func passwordAccount(userID, hash string) *Account {

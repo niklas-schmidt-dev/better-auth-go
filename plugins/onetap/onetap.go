@@ -7,6 +7,10 @@
 //		...
 //	}
 //
+// The page gets a nonce from /one-tap/nonce, passes it to Google, and posts the ID
+// token with the nonce to /one-tap/callback. The JavaScript client does that by
+// itself. A nonce works once, so nobody can use a token a second time.
+//
 // Users and accounts are the same as with the redirect to Google: the settings
 // of the provider for sign-up, hosted domains and profiles apply.
 package onetap
@@ -33,6 +37,8 @@ type Config struct {
 
 // API holds the endpoints of the plugin.
 type API struct {
+	// Nonce returns the nonce for the next ID token.
+	Nonce *betterauth.Endpoint[betterauth.None, betterauth.NonceResult]
 	// Callback signs a user in with the ID token that One Tap gave the page.
 	Callback *betterauth.Endpoint[CallbackInput, betterauth.SignInResult]
 }
@@ -50,6 +56,10 @@ type Plugin struct {
 // New returns the plugin.
 func New(c Config) *Plugin {
 	p := &Plugin{config: c}
+	p.API.Nonce = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "oneTapNonce", Methods: []string{http.MethodPost}, Path: "/one-tap/nonce", NoStore: true,
+		Doc: betterauth.Doc{Description: "Issue a single-use nonce to bind a Google One Tap ID token to one sign-in"},
+	}, p.nonce)
 	p.API.Callback = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "oneTapCallback", Methods: []string{http.MethodPost}, Path: "/one-tap/callback",
 		Doc: betterauth.Doc{
@@ -66,12 +76,17 @@ func (*Plugin) ID() string { return "one-tap" }
 // CallbackInput is what the page got from Google.
 type CallbackInput struct {
 	IDToken string `json:"idToken" doc:"Google ID token, which the client obtains from the One Tap API"`
+	// Nonce is the one that Google has put into the token.
+	Nonce string `json:"nonce" doc:"Nonce issued by /one-tap/nonce and passed to Google when the ID token was requested"`
 	// CallbackURL is where the page goes afterwards. The server only refuses
 	// one that is not trusted.
 	CallbackURL string `json:"callbackURL" check:"optional" doc:"URL to redirect to after a successful sign-in"`
 }
 
-const providerID = "google"
+const (
+	providerID = "google"
+	nonceScope = "one-tap-nonce"
+)
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
@@ -95,14 +110,22 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 
 func refuse(message string) error { return betterauth.StatusError(http.StatusBadRequest, message) }
 
+func (p *Plugin) nonce(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (betterauth.NonceResult, error) {
+	nonce, err := p.Auth().IssueNonce(ctx, nonceScope)
+	return betterauth.NonceResult{Nonce: nonce}, err
+}
+
 func (p *Plugin) callback(ctx context.Context, r *betterauth.Request, in *CallbackInput) (betterauth.SignInResult, error) {
 	log := p.Auth().Logger()
+	if err := p.Auth().TakeNonce(ctx, nonceScope, in.Nonce); err != nil {
+		return betterauth.SignInResult{}, err
+	}
 	if p.rules == nil || len(p.rules.Audiences) == 0 || p.rules.Audiences[0] == "" {
 		// Without the check of the audience a token for any application of
 		// Google's customers would do.
 		return betterauth.SignInResult{}, refuse("Google client ID is required for One Tap. Set it on the oneTap plugin (clientId) or on socialProviders.google.")
 	}
-	claims, err := p.rules.Verify(ctx, in.IDToken, "")
+	claims, err := p.rules.Verify(ctx, in.IDToken, in.Nonce)
 	if err != nil {
 		log.WarnContext(ctx, "a One Tap token was refused", "error", err)
 		return betterauth.SignInResult{}, refuse("invalid id token")

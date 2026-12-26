@@ -62,8 +62,8 @@ type OAuthLink struct {
 	UserID string
 	Email  string
 	// SealedSession is the encrypted token of the session that asked for the
-	// link, see [OAuthFlow.NewLink]. If set, the session must still be valid
-	// when the user returns.
+	// link, see [OAuthFlow.NewLink]. If sessions are in a store, it is required and
+	// the session must still be valid when the user returns.
 	SealedSession string
 }
 

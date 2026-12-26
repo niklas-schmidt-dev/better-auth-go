@@ -42,7 +42,7 @@ const ProfileMCP Profile = "mcp-2026-07-28"
 type Config struct {
 	Profile Profile
 	// Transport fetches documents and the keys at the jwks_uri of clients. The
-	// default is a [Transport]. Another one has to take the same care: strangers
+	// default is a [Transport] with the server's LookupHost. Another one has to take the same care: strangers
 	// choose the URLs.
 	Transport http.RoundTripper
 
@@ -123,9 +123,6 @@ func (c *Config) applyDefaults() {
 	if c.OriginBound == nil {
 		c.OriginBound = defaultOriginBound
 	}
-	if c.Transport == nil {
-		c.Transport = &Transport{}
-	}
 }
 
 func (c *Config) check() error {
@@ -164,6 +161,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		return err
 	}
 	auth := reg.Auth()
+	if p.config.Transport == nil {
+		p.config.Transport = &Transport{Lookup: reg.Config().LookupHost}
+	}
 	reg.OnInit(func(context.Context) error {
 		provider, ok := auth.Plugin[*oauthprovider.Plugin]()
 		if !ok {

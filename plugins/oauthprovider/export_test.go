@@ -1,6 +1,7 @@
 package oauthprovider
 
 import (
+	"context"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -48,3 +49,9 @@ func FieldCodes(other string, fields map[string][3]string, invalid *bind.Error) 
 	}
 	return c.translate(invalid)
 }
+
+func (p *Plugin) CheckConsent(ctx context.Context, c *Client, userID, reference string, scopes ...string) error {
+	return p.checkConsent(ctx, c, approved{userID: userID, reference: reference, scopes: scopes})
+}
+
+func (p *Plugin) RevokeConsent(ctx context.Context, c *Consent) error { return p.revokeConsent(ctx, c) }

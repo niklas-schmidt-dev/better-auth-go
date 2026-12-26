@@ -98,6 +98,33 @@ func (p *Plugin) credentials(ctx context.Context, r *betterauth.Request, in Clie
 	if _, err := in.normalize(r); err != nil {
 		return nil, err
 	}
+	return p.readCredentials(ctx, r, in, audience)
+}
+
+// credentialsOf is credentials for a request that belongs to a certain client,
+// whether it names the client or not.
+func (p *Plugin) credentialsOf(ctx context.Context, r *betterauth.Request, in ClientCredentials, audience, clientID string) (*credentials, error) {
+	if _, err := in.normalize(r); err != nil {
+		return nil, err
+	}
+	const description = "client_id does not match the expected client"
+	// Before an assertion is used up.
+	if in.ClientID != nil && *in.ClientID != clientID {
+		scheme := ""
+		if basicScheme.MatchString(authorization(r)) {
+			scheme = "Basic"
+		}
+		return nil, invalidClient(description, "", scheme)
+	}
+	in.ClientID = &clientID
+	c, err := p.readCredentials(ctx, r, in, audience)
+	if err == nil && c.clientID != clientID { // in the header or an assertion
+		err = invalidClient(description, c.method, "")
+	}
+	return c, err
+}
+
+func (p *Plugin) readCredentials(ctx context.Context, r *betterauth.Request, in ClientCredentials, audience string) (*credentials, error) {
 	header := authorization(r)
 	switch {
 	case in.ClientAssertion != nil || in.ClientAssertionType != nil:
@@ -137,7 +164,7 @@ func (p *Plugin) assertedCredentials(ctx context.Context, r *betterauth.Request,
 		return &credentials{method: authPrivateKeyJWT, clientID: client.ClientID, proven: true}, nil
 	}
 	who, err := a.Authenticate(ctx, Assertion{
-		Token: *in.ClientAssertion, Type: *in.ClientAssertionType, ClientID: text(in.ClientID), Audience: audience,
+		Token: *in.ClientAssertion, Type: *in.ClientAssertionType, ClientID: text(in.ClientID), Audiences: []string{audience},
 	})
 	if err != nil {
 		return nil, err

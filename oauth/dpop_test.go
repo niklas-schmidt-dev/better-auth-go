@@ -151,6 +151,7 @@ func TestDPoPProof(t *testing.T) {
 		"long jti":        {proof: customProof(t, ecKey(), nil, map[string]any{"jti": strings.Repeat("x", 513)}), want: "jti is too large"},
 		"other method":    {proof: customProof(t, ecKey(), nil, map[string]any{"htm": "POST"}), want: "htm does not match the request method"},
 		"other URL":       {proof: customProof(t, ecKey(), nil, map[string]any{"htu": "https://api.example/other"}), want: "htu does not match the request URL"},
+		"empty fragment":  {proof: customProof(t, ecKey(), nil, map[string]any{"htu": resourceURL + "#"}), want: "must not contain a fragment"},
 		"fragment in htu": {proof: customProof(t, ecKey(), nil, map[string]any{"htu": resourceURL + "#x"}), want: "must not contain a fragment"},
 		"too old":         {proof: customProof(t, ecKey(), nil, map[string]any{"iat": time.Now().Add(-10 * time.Minute).Unix()}), want: "outside the accepted window"},
 		"future":          {proof: customProof(t, ecKey(), nil, map[string]any{"iat": time.Now().Add(time.Minute).Unix()}), want: "outside the accepted window"},

@@ -15,11 +15,10 @@ const npm = process.env.NPM_DIR ?? join(homedir(), ".cache/better-auth-go/npm");
 const require = createRequire(join(npm, "/"));
 const crypto = require("better-auth/crypto");
 const { scryptAsync } = require("@noble/hashes/scrypt.js");
-const { derivePurposeKey } = await import(join(npm, "node_modules/better-auth/dist/crypto/purpose.mjs"));
 
 const a = "secret-a-at-least-32-chars-long!!";
 const b = "secret-b-at-least-32-chars-long!!";
-const purposes = ["oauth-state-cookie", "oauth-proxy-state", "oauth-proxy-package", "oauth-proxy-profile", "oauth-link-session-token"];
+const purposes = ["oauth-state-cookie", "oauth-proxy-state", "oauth-proxy-package", "oauth-proxy-profile", "oauth-link-session-token", "oauth-access-token-subject"];
 
 // Keyrings as {current, versions: [[version, secret]], legacy} or {secret}.
 const keyrings = {
@@ -60,7 +59,7 @@ async function write() {
 			out.signatures.push({ keyring, text, value: await crypto.makeSignature(text, k.secret ?? k.versions[0][1]) });
 		}
 		for (const purpose of purposes) {
-			const derived = derivePurposeKey(key, purpose);
+			const derived = crypto.deriveEncryptionKey(key, purpose);
 			out.purposes.push({ keyring, purpose, text: "profile", value: await crypto.symmetricEncrypt({ key: derived, data: "profile" }) });
 		}
 	}
@@ -80,7 +79,7 @@ async function check(file) {
 		n++;
 	}
 	for (const { keyring, purpose, text, value } of go.purposes) {
-		const key = derivePurposeKey(configOf(keyrings[keyring]), purpose);
+		const key = crypto.deriveEncryptionKey(configOf(keyrings[keyring]), purpose);
 		assert.equal(await crypto.symmetricDecrypt({ key, data: value }), text);
 		n++;
 	}

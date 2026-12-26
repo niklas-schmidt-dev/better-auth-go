@@ -3,6 +3,7 @@ import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
 import type { Browser, Reply } from "../src/browser.ts";
 import { type Context, password, scenario } from "../src/scenario.ts";
 import { keySet, signToken } from "../src/world/keys.ts";
+import { decideDevice } from "../src/flows.ts";
 
 const redirectURI = "https://client.example.com/callback";
 const verifier = "verifier-0123456789-0123456789-0123456789-abc";
@@ -279,7 +280,7 @@ scenario("oauth-provider", "private key client", async (t) => {
 	let n = 0;
 	const assertion = (claims: Record<string, unknown> = {}) => {
 		const now = Math.floor(t.now() / 1000);
-		return signToken({ iss: client.client_id, sub: client.client_id, aud: `${t.baseURL}/api/auth/oauth2/token`, iat: now, exp: now + 60, jti: `jti-${++n}`, ...claims });
+		return signToken({ iss: client.client_id, sub: client.client_id, aud: `${t.baseURL}/api/auth`, iat: now, exp: now + 60, jti: `jti-${++n}`, ...claims });
 	};
 	const exchange = async (label: string, client_assertion: string) =>
 		app.request("/oauth2/token", { form: { grant_type: "authorization_code", code: await authorize(t, browser, client), redirect_uri: redirectURI, code_verifier: verifier, client_id: client.client_id, client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", client_assertion }, headers: machine, label });
@@ -288,11 +289,13 @@ scenario("oauth-provider", "private key client", async (t) => {
 	await exchange("replayed assertion", valid);
 	await exchange("expired assertion", await assertion({ exp: Math.floor(t.now() / 1000) - 60 }));
 	await exchange("other audience", await assertion({ aud: "https://evil.example.net" }));
+	await exchange("token endpoint as audience", await assertion({ aud: `${t.baseURL}/api/auth/oauth2/token` }));
+	await exchange("two audiences", await assertion({ aud: [`${t.baseURL}/api/auth`, "https://evil.example.net"] }));
 	await exchange("other subject", await assertion({ sub: "other" }));
 	await exchange("garbage", "garbage");
 	const rotate = async (label: string, client_assertion: string, jwks: unknown) => app.request("/oauth2/client/rotate-keys", { json: { client_assertion, client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", jwks }, headers: machine, label });
 	const audience = `${t.baseURL}/api/auth/oauth2/client/rotate-keys`;
-	await rotate("rotate with a token endpoint assertion", await assertion(), await keySet());
+	await rotate("rotate with an assertion for the issuer", await assertion(), await keySet());
 	await rotate("rotate keys", await assertion({ aud: audience }), await keySet());
 	await rotate("rotate to nothing", await assertion({ aud: audience }), { keys: [] });
 	await rotate("rotate without a valid assertion", "garbage", await keySet());
@@ -382,7 +385,7 @@ scenario("oauth-device", "device grant with a registered client", async (t) => {
 	const phone = t.browser();
 	await t.signUp(phone);
 	await phone.request("/device", { query: { user_code: started.user_code } });
-	t.status(await phone.request("/device/approve", { json: { userCode: started.user_code } }), 200);
+	await decideDevice(t, phone, started.user_code);
 	await t.advance("10s");
 	await poll("approved");
 	await poll("used twice");

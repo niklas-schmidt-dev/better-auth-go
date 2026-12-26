@@ -2,6 +2,7 @@
 // before anything else.
 import dns from "node:dns/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { isIP } from "node:net";
 
 const RealDate = Date;
 let offset = 0;
@@ -44,4 +45,10 @@ dns.resolveTxt = async (name: string) => {
 	if (response.status === 404) throw Object.assign(new Error(`queryTxt ENOTFOUND ${name}`), { code: "ENOTFOUND", hostname: name });
 	return ((await response.json()) as string[]).map((record) => [record]);
 };
+// Only what upstream calls: { all: true }.
+dns.lookup = (async (name: string) => {
+	const response = await realFetch(`${egress}/dns/ip/${name}`);
+	if (response.status === 404) throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), { code: "ENOTFOUND", hostname: name });
+	return ((await response.json()) as string[]).map((address) => ({ address, family: isIP(address) }));
+}) as any;
 syncBuiltinESMExports();

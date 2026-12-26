@@ -33,6 +33,13 @@ func init() {
 			c.Social = append(c.Social, provider(id, credentials(env, id)))
 		}
 	}))
+	register("social-nonce", with(func(env *Environment, c *betterauth.Config) {
+		for _, id := range []string{"google", "apple", "facebook"} {
+			config := credentials(env, id)
+			config.RequireIssuedNonce = id != "facebook"
+			c.Social = append(c.Social, provider(id, config))
+		}
+	}))
 }
 
 // credentials returns the client "<id>-id" with the secret "<id>-secret".

@@ -113,8 +113,11 @@ Scenarios that need it are then reported as unsupported.
 A request to `https://host/path?query` has to be sent to
 `<egress>/https/host/path?query`, with the same method, headers and body.
 This is a round tripper around the HTTP client that the configuration uses
-for everything. DNS TXT lookups are `GET <egress>/dns/txt/<name>`, which
-answers a JSON array of strings, or 404 if the name does not exist.
+for everything. DNS lookups are `GET <egress>/dns/txt/<name>` for TXT records
+and `GET <egress>/dns/ip/<name>` for addresses. The answer is a JSON array of
+strings, or 404 if the name does not exist. In a scenario, `t.world.dns` holds the
+TXT records and `t.world.addresses` the addresses. A host with a handler has a
+public address by itself, and `internal.example.com` has a private one.
 
 The requests are part of the comparison, except those a server may cache
 (discovery documents and key sets) and headers of the HTTP client itself.
@@ -166,7 +169,7 @@ func init() {
 
 `base`, `with` and `withPlugins` in `configs.go` correspond to `base.ts`. The
 function runs again at every reset and must create new plugin values.
-`env.HTTPClient` and `env.LookupTXT` lead to the fake internet; the server
+`env.HTTPClient`, `env.LookupTXT` and `env.LookupIP` lead to the fake internet; the server
 already uses the client for requests without one of their own.
 
 The code under test calls `time.Now`. To move its clock, the runner builds with
