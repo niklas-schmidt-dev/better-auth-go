@@ -61,7 +61,7 @@ func TestRateLimitRules(t *testing.T) {
 	t.Parallel()
 	srv := pipeNoUser.New(t, limitPlugin, limitOn, func(c *betterauth.Config) {
 		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{
-			"/ok": {Max: -1}, "/list-*": {Window: time.Minute, Max: 1}, "/list-b": {Max: 2}, "/plugin/b": {Max: 4},
+			"/ok": {Max: -1}, "/list-*": {Window: time.Minute, Max: 1}, "/list-b": {Max: 2}, "/plugin/b": {Max: 4}, "/below/**": {Max: 2},
 			"/sign-up/*": {Func: func(ctx context.Context, current betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
 				r, ok := betterauth.RequestFrom(ctx)
 				if !ok || r.HTTP == nil || current.Max != 3 || current.Window != 10*time.Second {
@@ -80,6 +80,7 @@ func TestRateLimitRules(t *testing.T) {
 		"/forget-password/x": 3, "/email-otp/send-verification-otp": 3, "/email-otp/request-password-reset": 3, // built in
 		"/plugin/a": 2,                                                         // the first matching rule of the plugin
 		"/plugin/b": 4, "/list-a": 1, "/list-b": 2, "/ok": 40, "/sign-up/x": 4, // configured
+		"/below": 2, "/below/x/y": 2, "/below-not": 5,
 	} {
 		if got := limitAllowed(t, srv, path); got != want {
 			t.Errorf("%s: %d requests allowed, want %d", path, got, want)

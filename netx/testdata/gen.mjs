@@ -81,7 +81,8 @@ const cidrs = ["10.0.0.5", "10.0.0.0/8", "::1", "fc00::/7", "0.0.0.0/0", "10.0.0
 const cidrVectors = cidrs.map((c) => [c, findInvalidTrustedProxies([c]).length === 0]);
 
 // --- patterns ---
-const globs = ["", "*", "**", "?", "/", "/a", "/a/", "/a/*", "/a/**", "/**/b", "**/b", "a/**/b", "a//b", "/a/*/c", "/a*/b?", "a\\*b", "a\\", "a\\\\b", "[a]", "a.b", "a+b", "(a|b)", "a**", "**a", "a**b/c", "/**", "/**/", "**/**", "/a/**/**/b", "é?", "^a$", "{a,b}", "a-b"];
+// Patterns that end with /** are in glob_test.go.
+const globs = ["", "*", "**", "?", "/", "/a", "/a/", "/a/*", "/**/b", "**/b", "a/**/b", "a//b", "/a/*/c", "/a*/b?", "a\\*b", "a\\", "a\\\\b", "[a]", "a.b", "a+b", "(a|b)", "a**", "**a", "a**b/c", "/**/", "**/**", "/a/**/**/b", "é?", "^a$", "{a,b}", "a-b"];
 const samples = ["", "/", "a", "b", "ab", "axb", "a*b", "a\\b", "a/b", "a//b", "a\\/b", "/a", "/a/", "/a//", "/a/b", "/a/b/", "/a/b/c", "/a/x/c", "/ab/bc", "/x/b", "/x/y/b", "a/x/b", "a/x/y/b", "[a]", "axb.c", "a.b", "a+b", "(a|b)", "aab", "éa", "a\nb", "^a$", "{a,b}", "a-b", "a**", "\\", "//", "a\\"];
 const globVectors = [];
 for (const g of globs) {

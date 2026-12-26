@@ -4,7 +4,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
@@ -19,9 +18,11 @@ import (
 //	myapp://callback/path      a custom scheme with this host, and this path or
 //	                           one below it
 //
-// Wildcards are those of [Glob]. A host pattern made only of digits, dots and
-// wildcards names an address range and admits nothing but IPv4 addresses, so
-// 192.168.* does not match 192.168.evil.com.
+// Wildcards are those of [Glob]. A web origin has no path, so
+// https://example.com/** matches https://example.com, and an entry with another
+// path matches nothing. A host pattern made only of digits, dots and wildcards
+// names an address range and admits nothing but IPv4 addresses, so 192.168.* does
+// not match 192.168.evil.com.
 type Origins struct{ patterns []originPattern }
 
 type originPattern struct {
@@ -211,13 +212,11 @@ func parseCustomURL(s string, pattern bool) (customURL, bool) {
 }
 
 // resolvePath decodes a path and resolves its dot segments, so that a pattern
-// for /cb is not satisfied by /cb/../evil in any spelling.
+// for /cb is not satisfied by /cb/../evil in any spelling. A broken escape stays
+// as it is and does not keep the others from being decoded.
 func resolvePath(path string) string {
-	if decoded, ok := decodeURIComponent(path); ok {
-		path = decoded
-	}
 	var segments []string
-	for segment := range strings.SplitSeq(path, "/") {
+	for segment := range strings.SplitSeq(percentDecode(path), "/") {
 		switch segment {
 		case "", ".":
 		case "..":
@@ -232,21 +231,6 @@ func resolvePath(path string) string {
 		return ""
 	}
 	return "/" + strings.Join(segments, "/")
-}
-
-// decodeURIComponent fails on an incomplete escape and on invalid UTF-8.
-func decodeURIComponent(s string) (string, bool) {
-	for i := 0; i < len(s); i++ {
-		if s[i] != '%' {
-			continue
-		}
-		if i+2 >= len(s) || unhex(s[i+1]) < 0 || unhex(s[i+2]) < 0 {
-			return "", false
-		}
-		i += 2
-	}
-	decoded := percentDecode(s)
-	return decoded, utf8.ValidString(decoded)
 }
 
 func hasControl(s string) bool {

@@ -10,6 +10,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // originEndpoints adds POST /act, a POST /enter that signs in and a GET /go that
@@ -379,4 +380,27 @@ func TestSignUpForms(t *testing.T) {
 	c := srv.Client()
 	c.SetCookie("better-auth.session_token", "expired")
 	c.Post(t, "/sign-up/email", user, betterauthtest.WithHeader("Sec-Fetch-Site", "cross-site"), betterauthtest.WithHeader("Sec-Fetch-Mode", "navigate")).Want(t, 200)
+}
+
+// TestOriginPathWarning compares the warning about a path in a trusted origin with
+// what the entry matches.
+func TestOriginPathWarning(t *testing.T) {
+	t.Parallel()
+	const never, ignored = "so it never matches", "so it trusts the whole origin"
+	for entry, want := range map[string]string{
+		"https://a.com": "", "https://*.a.com": "", "https://**": "", "myapp://host/cb": "",
+		"https://a.com/": never, "https://a.com/app": never, "https://a.com/*": never, "https://*.a.com/": never, "https://*.a.com/app/**": never, "https://a.com/**/app": never, "https://**/": never,
+		"https://a.com/**": ignored, "https://a.com/**/**": ignored, "https://*.a.com/**": ignored, "https://**/a.com": ignored, "https://**/*": ignored,
+	} {
+		var log pipeLog
+		pipeNoUser.New(t, func(c *betterauth.Config) { c.TrustedOrigins, c.Logger = []string{entry}, log.logger() })
+		got := log.String()
+		if strings.Contains(got, "has a path") != (want != "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %s", entry, got)
+		}
+		origins := netx.ParseOrigins(entry)
+		if trusts := origins.Trusts("https://a.com/x") || origins.Trusts("https://b.a.com/x") || origins.Trusts("myapp://host/cb"); trusts != (want != never) {
+			t.Errorf("%s matches: %t", entry, trusts)
+		}
+	}
 }

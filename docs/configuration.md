@@ -57,7 +57,7 @@ auth, err := betterauth.New(ctx, betterauth.Config{
 | `secondaryStorage` | `SecondaryStorage` | none | `redis.New(client, redis.Options{})` or any `db.KV`. |
 | `socialProviders` | `Social` | none | A list of `oauth.Provider`, see package `social`. |
 | `plugins` | `Plugins` | none | See [writing-plugins.md](writing-plugins.md). |
-| `trustedOrigins` (list) | `TrustedOrigins` | none | `BETTER_AUTH_TRUSTED_ORIGINS` adds to it. |
+| `trustedOrigins` (list) | `TrustedOrigins` | none | `BETTER_AUTH_TRUSTED_ORIGINS` adds to it. Scheme, host and port, with the wildcards of `netx.Origins`. `https://example.com/**` matches `https://example.com` and no longer name. |
 | `trustedOrigins` (function) | `TrustedOriginsFunc` | none | Both may be set. The headers are in `Header` of the request, also for calls from Go. |
 | `disabledPaths` | `DisabledPaths` | none | |
 | `hooks.before` | `Hooks.Before` | none | |

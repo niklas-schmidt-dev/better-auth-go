@@ -50,9 +50,8 @@ func (a *Auth) setupOrigins(env string) {
 		list = append(list, strings.TrimSpace(origin))
 	}
 	for _, origin := range list {
-		scheme, rest, ok := strings.Cut(origin, "://")
-		if (scheme == "http" || scheme == "https") && ok && strings.Contains(rest, "/") {
-			a.log.Warn("a trusted origin has a path and never matches; use scheme, host and port only", "origin", origin)
+		if effect := originPath(origin); effect != "" {
+			a.log.Warn("a trusted origin has a path, "+effect+"; use scheme, host and port only", "origin", origin)
 		}
 	}
 	a.origins = netx.ParseOrigins(list...)
@@ -63,6 +62,21 @@ func (a *Auth) setupOrigins(env string) {
 	if a.config.TrustedOriginsFunc != nil {
 		a.originFuncs = append([]originFunc{a.config.TrustedOriginsFunc}, a.originFuncs...)
 	}
+}
+
+// originPath says what the path in an entry for a web origin does, or "" if there is
+// none. An origin is compared without a path, so all segments but the host have to
+// match nothing.
+func originPath(entry string) string {
+	scheme, rest, ok := strings.Cut(entry, "://")
+	if !ok || scheme != "http" && scheme != "https" || !strings.Contains(rest, "/") {
+		return ""
+	}
+	names := slices.DeleteFunc(strings.Split(rest, "/"), func(s string) bool { return s == "" || s == "**" })
+	if strings.ContainsAny(rest, "*?") && len(names) <= 1 && !strings.HasSuffix(rest, "/") {
+		return "which is ignored, so it trusts the whole origin"
+	}
+	return "so it never matches"
 }
 
 // resolveOrigins computes the trusted origins of a request, which may be nil. ctx
