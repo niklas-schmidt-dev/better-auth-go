@@ -1,0 +1,499 @@
+// Package betterauth is an authentication server that is compatible with
+// Better Auth: the official JavaScript client, database schema and cookies work
+// unchanged.
+//
+//	auth, err := betterauth.New(ctx, betterauth.Config{
+//		BaseURL:       "https://example.com",
+//		Database:      postgres.New(pool),
+//		EmailPassword: betterauth.EmailPassword{Enabled: true},
+//	})
+//	if err != nil { ... }
+//	defer auth.Close(ctx)
+//
+//	mux.Handle("/api/auth/", auth)
+//	mux.Handle("/api/", auth.RequireSession(api))
+package betterauth
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/adapters/memory"
+	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
+)
+
+// UpstreamVersion is the Better Auth release this version is compatible with.
+const UpstreamVersion = "1.7.32"
+
+// Auth is a server. It implements http.Handler, is immutable after New and safe
+// for concurrent use.
+type Auth struct {
+	// API holds the core endpoints for calls from Go.
+	API *API
+
+	Users         *Users
+	Accounts      *Accounts
+	Sessions      *Sessions
+	Verifications *Verifications
+
+	config  Config
+	log     *slog.Logger
+	keys    *secret.Keyring
+	hasher  PasswordHasher
+	conn    *db.Conn
+	schema  db.Schema
+	check   *db.SchemaCheck
+	kv      db.KV
+	client  *http.Client
+	cookies cookie.Scheme
+
+	sessionSealer *jose.Sealer
+	accountSealer *jose.Sealer
+	cacheSigner   CookieCacheSigner
+
+	base          netx.BaseURL
+	staticBaseURL string
+	origins       []string
+	originFuncs   []func(context.Context, *http.Request) ([]string, error)
+
+	plugins   []Plugin
+	providers []oauth.Provider
+	tables    []*db.Table
+
+	before, after []hook
+	middleware    []pathMiddleware
+	onRequest     []Interceptor
+	onResponse    []func(context.Context, *http.Request, *Response) error
+	limits        []pathLimit
+	limiter       Limiter
+	dbHooks       []DatabaseHooks
+	errorCodes    map[string][]*Error
+	onInit        []func(context.Context) error
+	onClose       []func(context.Context) error
+
+	endpoints map[string]AnyEndpoint // by name
+	routes    routes
+
+	setupErrs  []error
+	background sync.WaitGroup
+}
+
+// New builds a server from cfg. It resolves the schema, connects to the
+// database and initializes plugins, but does not change the database; see
+// [Auth.PlanMigration].
+func New(ctx context.Context, cfg Config) (*Auth, error) {
+	a := &Auth{config: cfg, errorCodes: map[string][]*Error{}, endpoints: map[string]AnyEndpoint{}}
+	a.config.Plugins = slices.Clone(cfg.Plugins)
+	if err := a.setup(ctx); err != nil {
+		return nil, fmt.Errorf("betterauth: %w", err)
+	}
+	return a, nil
+}
+
+func (a *Auth) setup(ctx context.Context) error {
+	c := &a.config
+	c.applyDefaults()
+	a.log = c.Logger
+	a.client = c.HTTPClient
+
+	stateless := c.Database == nil && c.SecondaryStorage == nil
+	if stateless {
+		c.Session.CookieCache = CookieCache{
+			Enabled: true, Strategy: CacheJWE, Refresh: true, MaxAge: c.Session.ExpiresIn,
+			Version: c.Session.CookieCache.Version, VersionFunc: c.Session.CookieCache.VersionFunc,
+		}
+		c.Account.StoreStateInCookie = true
+	} else if c.Session.CookieCache.Refresh {
+		a.log.Warn("Session.CookieCache.Refresh only applies to a server without a database and is ignored")
+		c.Session.CookieCache.Refresh = false
+	}
+	if c.Database == nil {
+		c.Account.StoreInCookie = true
+		c.Database = memory.New()
+	}
+
+	keys, warnings, err := secret.Source{
+		Versions: c.Secrets, Secret: c.Secret, Getenv: os.Getenv, AllowDefault: c.Advanced.Development,
+	}.Keyring()
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		a.log.Warn(w)
+	}
+	a.keys = keys
+	a.sessionSealer = jose.NewSealer(keys, "better-auth-session")
+	a.accountSealer = jose.NewSealer(keys, "better-auth-account")
+
+	if err := a.setupBaseURL(); err != nil {
+		return err
+	}
+	if err := a.setupCookies(); err != nil {
+		return err
+	}
+	if c.SecondaryStorage != nil {
+		a.kv = db.RedactKV(c.SecondaryStorage)
+	}
+	if a.hasher = c.EmailPassword.Hasher; a.hasher == nil {
+		a.hasher = secret.NewHasher(secret.HasherOptions{})
+	}
+	a.addProviders(c.Social...)
+
+	a.API = newAPI(a)
+	for _, e := range endpointsOf(reflect.ValueOf(a.API).Elem()) {
+		if err := e.attach(a, ""); err != nil {
+			return err
+		}
+		a.addEndpoint(e)
+	}
+
+	if c.Hooks.Before != nil {
+		a.before = append(a.before, hook{"user", Always, c.Hooks.Before})
+	}
+	if c.Hooks.After != nil {
+		a.after = append(a.after, hook{"user", Always, c.Hooks.After})
+	}
+	for _, p := range c.Plugins {
+		id := p.ID()
+		if slices.ContainsFunc(a.plugins, func(o Plugin) bool { return o.ID() == id }) {
+			return fmt.Errorf("plugin %q is registered twice", id)
+		}
+		a.plugins = append(a.plugins, p)
+		if err := p.Register(&Registry{auth: a, plugin: id}); err != nil {
+			return fmt.Errorf("plugin %s: %w", id, err)
+		}
+	}
+	a.dbHooks = append(a.dbHooks, c.DatabaseHooks)
+	if err := errors.Join(a.setupErrs...); err != nil {
+		return err
+	}
+
+	if err := a.setupDatabase(ctx); err != nil {
+		return err
+	}
+	a.Users, a.Accounts, a.Sessions, a.Verifications = &Users{a}, &Accounts{a}, &Sessions{a}, &Verifications{a}
+	if err := a.setupLimiter(); err != nil {
+		return err
+	}
+	a.warnConflicts()
+	a.routes = newRoutes(a.endpoints)
+	for _, f := range a.onInit {
+		if err := f(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Config) applyDefaults() {
+	def := func(d *time.Duration, v time.Duration) { *d = cmp.Or(*d, v) }
+	if c.AppName == "" {
+		c.AppName = "Better Auth"
+	}
+	c.BasePath = cmp.Or(c.BasePath, "/api/auth")
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	if c.HTTPClient == nil {
+		c.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	if env := os.Getenv("BETTER_AUTH_ENV"); env == "development" || env == "test" {
+		c.Advanced.Development = true
+	}
+	c.EmailPassword.MinPasswordLength = cmp.Or(c.EmailPassword.MinPasswordLength, 8)
+	c.EmailPassword.MaxPasswordLength = cmp.Or(c.EmailPassword.MaxPasswordLength, 128)
+	def(&c.EmailPassword.ResetTokenExpiresIn, time.Hour)
+	def(&c.EmailVerification.ExpiresIn, time.Hour)
+	def(&c.User.DeleteUser.TokenExpiresIn, 24*time.Hour)
+	def(&c.Session.ExpiresIn, 7*24*time.Hour)
+	if c.Session.AlwaysUpdate {
+		c.Session.UpdateAge = 0
+	} else {
+		def(&c.Session.UpdateAge, 24*time.Hour)
+	}
+	if c.Session.NoFreshAge {
+		c.Session.FreshAge = 0
+	} else {
+		def(&c.Session.FreshAge, 24*time.Hour)
+	}
+	def(&c.Session.CookieCache.MaxAge, 5*time.Minute)
+	def(&c.Session.CookieCache.RefreshAge, c.Session.CookieCache.MaxAge/5)
+	def(&c.RateLimit.Window, 10*time.Second)
+	c.RateLimit.Max = cmp.Or(c.RateLimit.Max, 100)
+	c.Advanced.MaxBodyBytes = cmp.Or(c.Advanced.MaxBodyBytes, 10<<20)
+}
+
+func (a *Auth) setupBaseURL() error {
+	c := &a.config
+	a.base = netx.BaseURL{URL: c.BaseURL, Path: c.BasePath, TrustProxyHeaders: c.Advanced.TrustProxyHeaders}
+	if d := c.DynamicBaseURL; d != nil {
+		if len(d.AllowedHosts) == 0 {
+			return errors.New("DynamicBaseURL.AllowedHosts must not be empty")
+		}
+		a.base.URL, a.base.AllowedHosts, a.base.Scheme, a.base.Fallback = "", d.AllowedHosts, d.Protocol, d.Fallback
+		return nil
+	}
+	if a.base.URL == "" {
+		a.base.URL = netx.BaseURLFromEnv(os.Getenv)
+	}
+	if a.base.URL == "" {
+		a.log.Warn("no base URL is configured, so links and redirects follow the Host header of each request; set BaseURL or DynamicBaseURL")
+		return nil
+	}
+	u, err := a.base.Static()
+	if err != nil {
+		return err
+	}
+	a.staticBaseURL = u
+	return nil
+}
+
+func (a *Auth) setupCookies() error {
+	cc := &a.config.Advanced.Cookies
+	secure := !a.config.Advanced.Development
+	switch {
+	case cc.Secure:
+		secure = true
+	case cc.Insecure:
+		secure = false
+	case a.base.Scheme == "https":
+		secure = true
+	case a.base.Scheme == "http":
+		secure = false
+	case a.staticBaseURL != "":
+		secure = strings.HasPrefix(a.staticBaseURL, "https://")
+	}
+	a.cookies = cookie.Scheme{Prefix: cc.Prefix, Secure: secure, Customize: cc.Customize}
+	if cc.CrossSubDomain {
+		a.cookies.Domain = cc.Domain
+		if a.cookies.Domain == "" && a.staticBaseURL != "" {
+			u, err := netx.ParseURL(a.staticBaseURL)
+			if err != nil {
+				return err
+			}
+			a.cookies.Domain = u.Hostname
+		}
+		if a.cookies.Domain == "" && !a.base.Dynamic() {
+			return errors.New("Advanced.Cookies.CrossSubDomain needs a Domain or BaseURL")
+		}
+	}
+	return nil
+}
+
+func (a *Auth) setupDatabase(ctx context.Context) error {
+	c := &a.config
+	core := coreTables(c)
+	schema, err := db.ResolveSchema(db.SchemaOptions{
+		IDs: c.Advanced.IDs, SnakeCase: c.Advanced.SnakeCase, Plural: c.Advanced.PluralTables,
+		Tables: map[string]db.TableOptions{
+			"user": c.User.Table, "session": c.Session.Table, "account": c.Account.Table,
+			"verification": c.Verification.Table, "rateLimit": c.RateLimit.Table,
+		},
+	}, append(core, a.tables...)...)
+	if err != nil {
+		return err
+	}
+	a.schema = schema
+	driver, err := c.Database.Open(ctx, db.OpenOptions{Schema: schema, IDs: c.Advanced.IDs, Logger: a.log})
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	opts := db.ConnOptions{IDs: c.Advanced.IDs, DefaultLimit: c.Advanced.DefaultFindLimit, Logger: a.log}
+	if a.config.Trace != nil {
+		opts.Trace = a.traceStatement
+	}
+	if a.conn, err = db.NewConn(driver, schema, opts); err != nil {
+		return err
+	}
+	if checker, ok := driver.(db.SchemaChecker); ok && !c.Advanced.SkipSchemaCheck {
+		a.check = db.NewSchemaCheck(checker)
+	}
+	return nil
+}
+
+// coreTables returns the tables the configuration needs. Sessions and
+// verifications may live in secondary storage only.
+func coreTables(c *Config) []*db.Table {
+	ordered := func(t *db.Table, order int) *db.Table { t.Order = order; return t }
+	tables := []*db.Table{ordered(db.TableOf[User](), 1)}
+	if c.SecondaryStorage == nil || c.Session.StoreInDatabase {
+		tables = append(tables, ordered(db.TableOf[Session](), 2))
+	}
+	tables = append(tables, ordered(db.TableOf[Account](), 3))
+	if c.SecondaryStorage == nil || c.Verification.StoreInDatabase {
+		tables = append(tables, ordered(db.TableOf[Verification](), 4))
+	}
+	if c.RateLimit.Storage == RateLimitDatabase {
+		tables = append(tables, db.TableOf[rateLimitRow]())
+	}
+	return tables
+}
+
+func (a *Auth) addProviders(providers ...oauth.Provider) {
+	for _, p := range providers {
+		if v, ok := p.(oauth.Validator); ok {
+			if err := v.Validate(); err != nil {
+				a.log.Warn("social provider is not configured completely", "provider", p.ID(), "error", err)
+			}
+		}
+		a.providers = append(a.providers, p)
+	}
+}
+
+func (a *Auth) fail(err error) { a.setupErrs = append(a.setupErrs, err) }
+
+func (a *Auth) addEndpoint(e AnyEndpoint) {
+	name := e.spec().Name
+	if prev, ok := a.endpoints[name]; ok && !sameRoute(prev.spec(), e.spec()) {
+		a.log.Warn("plugin replaces an endpoint with a different route", "endpoint", name, "plugin", e.Plugin(), "previous", prev.Plugin())
+	}
+	a.endpoints[name] = e
+}
+
+// Close waits for background work until ctx is done and releases what plugins
+// hold. It does not close the database pool the application passed in.
+func (a *Auth) Close(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { a.background.Wait(); close(done) }()
+	var errs []error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		errs = append(errs, context.Cause(ctx))
+	}
+	for _, f := range a.onClose {
+		errs = append(errs, f(ctx))
+	}
+	return errors.Join(errs...)
+}
+
+// Background runs work such as sending mail. By default it runs right away and
+// the response waits for it; with Advanced.RunInBackground it runs in a
+// goroutine that Close waits for. Errors are logged, since the operation that
+// caused the work has succeeded.
+func (a *Auth) Background(ctx context.Context, name string, f func(ctx context.Context) error) {
+	run := func(ctx context.Context) {
+		if err := f(ctx); err != nil {
+			a.log.ErrorContext(ctx, "background task failed", "task", name, "error", err)
+		}
+	}
+	if !a.config.Advanced.RunInBackground {
+		run(ctx)
+		return
+	}
+	ctx = db.WithoutTx(context.WithoutCancel(ctx))
+	a.background.Go(func() { run(ctx) })
+}
+
+// Accessors for plugins and applications. The returned values must not be
+// changed.
+
+// Config returns the configuration with defaults filled in.
+func (a *Auth) Config() *Config { return &a.config }
+
+// DB returns the database connection, for models of plugins and applications.
+func (a *Auth) DB() *db.Conn { return a.conn }
+
+// Schema returns the resolved schema.
+func (a *Auth) Schema() db.Schema { return a.schema }
+
+// KV returns the secondary storage, or nil.
+func (a *Auth) KV() db.KV { return a.kv }
+
+// Keys returns the server secrets.
+func (a *Auth) Keys() *secret.Keyring { return a.keys }
+
+// Hasher returns the password hasher.
+func (a *Auth) Hasher() PasswordHasher { return a.hasher }
+
+// Logger returns the logger.
+func (a *Auth) Logger() *slog.Logger { return a.log }
+
+// HTTPClient returns the client for outgoing requests.
+func (a *Auth) HTTPClient() *http.Client { return a.client }
+
+// NewCookie returns a cookie with the server's prefix and attributes. A maxAge
+// of 0 makes it a browser-session cookie.
+func (a *Auth) NewCookie(key string, maxAge time.Duration) cookie.Cookie {
+	return a.cookies.New(key, maxAge)
+}
+
+// Provider returns the social provider with the id.
+func (a *Auth) Provider(id string) (oauth.Provider, bool) {
+	i := slices.IndexFunc(a.providers, func(p oauth.Provider) bool { return p.ID() == id })
+	if i < 0 {
+		return nil, false
+	}
+	return a.providers[i], true
+}
+
+// Endpoints returns all endpoints, sorted by name.
+func (a *Auth) Endpoints() []AnyEndpoint {
+	out := make([]AnyEndpoint, 0, len(a.endpoints))
+	for _, e := range a.endpoints {
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(x, y AnyEndpoint) int { return cmp.Compare(x.spec().Name, y.spec().Name) })
+	return out
+}
+
+// ErrorCodes returns the error codes of a plugin.
+func (a *Auth) ErrorCodes(plugin string) []*Error { return a.errorCodes[plugin] }
+
+// PublicUser removes hidden columns from u.
+func (a *Auth) PublicUser(u *User) *PublicUser {
+	if u == nil {
+		return nil
+	}
+	p := &PublicUser{*u}
+	p.Extra = visible[User](a, u.Extra)
+	return p
+}
+
+// PublicSession removes hidden columns from s.
+func (a *Auth) PublicSession(s *Session) *PublicSession {
+	if s == nil {
+		return nil
+	}
+	p := &PublicSession{*s}
+	p.Extra = visible[Session](a, s.Extra)
+	return p
+}
+
+func visible[T db.Model](a *Auth, v db.Values) db.Values {
+	columns, err := a.conn.ExtraColumns[T]()
+	if err != nil {
+		// The table is not in the database, for example sessions that only
+		// live in secondary storage.
+		columns = nil
+		if t := a.schema.Table((*new(T)).TableKey()); t != nil {
+			columns = t.Columns
+		}
+	}
+	return db.Visible(columns, v)
+}
+
+// PlanMigration compares the database with the schema of the configuration.
+// Apply the result in a deployment step or, for small setups, at startup.
+func (a *Auth) PlanMigration(ctx context.Context) (*db.Migration, error) {
+	m, ok := a.conn.Driver().(db.Migrator)
+	if !ok {
+		return nil, fmt.Errorf("betterauth: %s databases have no migrations", a.conn.Driver().Name())
+	}
+	return m.PlanMigration(ctx)
+}
