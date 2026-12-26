@@ -267,6 +267,7 @@ func TestRateLimitKeys(t *testing.T) {
 		{"unknown", "", "", nil, "no-trusted-ip|/ok"},
 		{"chain that nobody vouches for", "203.0.113.9, 10.0.0.5", "", nil, "no-trusted-ip|/ok"},
 		{"chain with trusted proxies", "203.0.113.9, 198.51.100.10, 10.0.0.5", "", proxies, "198.51.100.10|/ok"},
+		{"trusted proxies, header of anybody else", "198.51.100.10", "192.0.2.1:99", proxies, "192.0.2.1|/ok"},
 		{"other header", "203.0.113.9", "192.0.2.1:99", func(c *betterauth.Config) { c.Advanced.ClientIP.Headers = []string{"X-Real-Ip"} }, "192.0.2.1|/ok"},
 		{"development", "", "", func(c *betterauth.Config) { c.Advanced.Development = true }, "127.0.0.1|/ok"},
 		{"not tracked", "198.51.100.10", "192.0.2.1:99", func(c *betterauth.Config) { c.Advanced.ClientIP.Disabled = true }, ""},

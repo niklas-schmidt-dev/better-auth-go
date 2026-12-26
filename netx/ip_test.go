@@ -126,26 +126,37 @@ func TestClientIP(t *testing.T) {
 			}
 		}
 	})
-	t.Run("header by default only from a proxy nearby", func(t *testing.T) {
+	t.Run("connection that may name the client", func(t *testing.T) {
 		t.Parallel()
-		const header, chain = "198.51.100.1", "198.51.100.1, 10.0.0.9"
-		for remote, near := range map[string]bool{
-			"127.0.0.1:80": true, "[::1]:80": true, "10.1.2.3:80": true, "172.20.0.4:80": true, "192.168.1.1:80": true, "[fd00::1]:80": true,
-			"[::ffff:10.0.0.1]:80": true, "169.254.1.1:80": true, "100.64.0.2:80": true, "@": true, "": true,
-			"203.0.113.9:80": false, "8.8.8.8:80": false, "[2606:4700::1]:80": false,
+		const client, other = "198.51.100.1", "203.0.113.7"
+		type peer int
+		const (
+			nearby  peer = iota // a loopback or private address, or a Unix socket
+			listed              // in TrustedProxies
+			foreign             // anybody else
+		)
+		trusted := proxies("192.0.2.0/24", "2001:db8:1::/48")
+		for remote, kind := range map[string]peer{
+			"127.0.0.1:80": nearby, "[::1]:80": nearby, "10.1.2.3:80": nearby, "172.20.0.4:80": nearby, "192.168.1.1:80": nearby, "[fd00::1]:80": nearby,
+			"[::ffff:10.0.0.1]:80": nearby, "169.254.1.1:80": nearby, "100.64.0.2:80": nearby, "@": nearby, "": nearby,
+			"192.0.2.8:80": listed, "[::ffff:192.0.2.8]:80": listed, "[2001:db8:1::8]:80": listed, "[2001:db8:1::8%eth0]:80": listed,
+			"203.0.113.9:80": foreign, "8.8.8.8:80": foreign, "[2606:4700::1]:80": foreign, "[::ffff:203.0.113.9]:80": foreign,
 		} {
-			r := &http.Request{RemoteAddr: remote, Header: http.Header{"X-Forwarded-For": {header}}}
-			if got, _ := new(ClientIP{}).FromRequest(r); (got == header) != near {
-				t.Errorf("connection from %q: the client is %q", remote, got)
-			}
-			// A configuration decides alone.
-			if got, _ := new(ClientIP{Headers: []string{"X-Forwarded-For"}}).FromRequest(r); got != header {
-				t.Errorf("connection from %q with Headers: the client is %q", remote, got)
-			}
-			r.Header.Set("X-Forwarded-For", chain)
-			trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-			if got, _ := new(ClientIP{TrustedProxies: trusted}).FromRequest(r); got != header {
-				t.Errorf("connection from %q with TrustedProxies: the client is %q", remote, got)
+			for _, c := range []struct {
+				name   string
+				config ClientIP
+				header http.Header
+				counts bool
+			}{
+				{"default", ClientIP{}, http.Header{"X-Forwarded-For": {client}}, kind == nearby},
+				{"Headers", ClientIP{Headers: []string{"X-Real-Ip"}}, http.Header{"X-Real-Ip": {client}}, true},
+				{"TrustedProxies", ClientIP{TrustedProxies: trusted}, http.Header{"X-Forwarded-For": {other + ", " + client + ", 192.0.2.9"}}, kind != foreign},
+				{"both", ClientIP{Headers: []string{"X-Real-Ip"}, TrustedProxies: trusted}, http.Header{"X-Real-Ip": {client}}, kind != foreign},
+			} {
+				got, _ := c.config.FromRequest(&http.Request{RemoteAddr: remote, Header: c.header})
+				if (got == client) != c.counts || got == other {
+					t.Errorf("%s, connection from %q: the client is %q", c.name, remote, got)
+				}
 			}
 		}
 	})
