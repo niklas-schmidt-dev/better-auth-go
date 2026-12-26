@@ -31,9 +31,10 @@ type compiler struct {
 
 // tags are the struct tags that apply to a value.
 type tags struct {
-	words []word              // from check or each
-	msg   func(string) string // message for a constraint
-	each  *tags
+	words   []word              // from check or each
+	msg     func(string) string // message for a constraint
+	each    *tags
+	typeMsg string // for a value of the wrong type
 }
 
 // word is one entry of a check tag.
@@ -102,7 +103,7 @@ func fieldTags(tag reflect.StructTag) (tags, error) {
 		}
 		return tag.Get("msg")
 	}
-	t := tags{words: words, msg: message}
+	t := tags{words: words, msg: message, typeMsg: tag.Get("msg.type")}
 	if len(each) > 0 {
 		t.each = &tags{words: each, msg: func(string) string { return tag.Get("msg.each") }}
 	}
@@ -217,7 +218,7 @@ func (c *compiler) plain(t reflect.Type, tg tags) (node, error) {
 		return anyValueNode(tg)
 	case reflect.String:
 		enum, coerce, checks, err := scalar(tg, forString)
-		return &stringNode{checks: checks, enum: enum, coerce: coerce}, err
+		return &stringNode{checks: checks, enum: enum, coerce: coerce, typeMsg: tg.typeMsg}, err
 	case reflect.Bool:
 		enum, coerce, checks, err := scalar(tg, forBool)
 		if err == nil && len(checks) > 0 {
@@ -348,7 +349,7 @@ func (c *compiler) mapNode(t reflect.Type, each *tags) (*mapNode, error) {
 
 // options come from the `_ struct{}` field.
 type options struct {
-	declared, strict, optional, union, xor bool
+	declared, strict, optional, record, union, xor bool
 
 	msg string
 	err error
@@ -375,6 +376,8 @@ func structOptions(t reflect.Type) (o options) {
 				o.strict = true
 			case "optional":
 				o.optional = true
+			case "record":
+				o.record = true
 			case "union":
 				o.union = true
 			case "xor":
@@ -428,7 +431,7 @@ func (c *compiler) nested(t reflect.Type) (node, error) {
 		return nil, err
 	}
 	for s, other := range sources[1:] {
-		if len(other.fields) > 0 || other.extra != nil {
+		if len(other.fields) > 0 || other.extra != nil || len(other.choices) > 0 {
 			return nil, fmt.Errorf("%v: the %s tag works only on the outermost struct", t, sourceTags[s+1])
 		}
 	}
@@ -459,8 +462,10 @@ func (c *compiler) object(t reflect.Type) ([3]*objectNode, error) {
 	if body.options.strict && (body.extra != nil || len(body.choices) > 0) {
 		return sources, fmt.Errorf("%v: strict excludes embedded maps and choices", t)
 	}
-	for i := range body.choices {
-		names(body.choices[i].node, body.known)
+	for _, n := range sources {
+		for i := range n.choices {
+			names(n.choices[i].node, n.known)
+		}
 	}
 	return sources, nil
 }
@@ -669,7 +674,11 @@ func (c *compiler) embedded(f reflect.StructField, index []int, sources *[3]*obj
 		if err != nil {
 			return err
 		}
-		sources[inBody].choices = append(sources[inBody].choices, choice{index: index, node: n})
+		target := sources[inBody]
+		if _, opts, ok := memberName(f, "query"); ok && slices.Contains(opts, "embed") {
+			target = sources[inQuery]
+		}
+		target.choices = append(target.choices, choice{index: index, node: n})
 		return nil
 	}
 	if options.declared {

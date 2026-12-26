@@ -55,7 +55,9 @@
 //
 // The each tag does the same for the elements of a slice or map. The msg tag
 // replaces the message of all constraints of a field, and msg.name that of one,
-// as in msg.max:"too long" or msg.each:"no". The doc tag is a description for
+// as in msg.max:"too long" or msg.each:"no".
+// For a string, msg.type is the message for a missing value or one of another
+// type. The doc tag is a description for
 // the API schema, and default a value for a missing field: plain text for a
 // string, JSON for anything else.
 //
@@ -63,10 +65,12 @@
 //
 // A field `_ struct{}` with a check tag sets options of the struct: strict
 // rejects members without a field, optional allows the whole body to be
-// missing, and union and xor make the struct a choice between its fields. They
-// are pointers without a name, and decoding sets the first one the input fits;
-// xor also rejects input that fits several. An embedded choice applies to the
-// same object as the struct around it.
+// missing, and record makes messages expect a record instead of an object, as
+// for an endpoint that takes any members. union and xor make the struct a
+// choice between its fields. They are pointers without a name, and decoding
+// sets the first one the input fits; xor also rejects input that fits several.
+// An embedded choice applies to the same object as the struct around it, or to
+// the query parameters when the embedded field is tagged query:",embed".
 //
 //	type RoleRef struct {
 //		_    struct{} `check:"union"`
@@ -176,7 +180,7 @@ func For[T any]() (*Plan[T], error) {
 		return nil, fmt.Errorf("bind: %w", err)
 	}
 	p := &Plan[T]{body: sources[inBody]}
-	if q := sources[inQuery]; len(q.fields) > 0 || q.extra != nil {
+	if q := sources[inQuery]; len(q.fields) > 0 || q.extra != nil || len(q.choices) > 0 {
 		p.query = q
 	}
 	if path := sources[inPath]; len(path.fields) > 0 {

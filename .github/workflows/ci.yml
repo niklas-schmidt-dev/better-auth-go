@@ -171,7 +171,7 @@ jobs:
         if: failure()
         with:
           name: traces-${{ matrix.shard }}
-          path: conformance/out/*.json
+          path: conformance/out/runs/*/*.json
           retention-days: 7
 
   harness:

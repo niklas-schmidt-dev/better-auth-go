@@ -1,0 +1,253 @@
+package betterauth
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"time"
+
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
+)
+
+// Users manages users. Lookups return db.ErrNotFound if there is none. All
+// methods join the transaction of ctx and run database hooks.
+type Users struct {
+	a       *Auth
+	w       writer[User]
+	columns []*db.Column // without a field in User
+}
+
+func newUsers(a *Auth) *Users {
+	return &Users{a, newWriter(a, func(h *DatabaseHooks) Hooks[User] { return h.User }), extraColumns[User](a.schema.Table("user"))}
+}
+
+// Actions of a [ProvisioningSource].
+const (
+	ActionCreateUser  = "create-user"
+	ActionLinkAccount = "link-account"
+	ActionSignIn      = "sign-in"
+)
+
+// Validate asks UserConfig.Validate whether a user may be created, linked or
+// signed in. A refusal is an [*Error] with status 403. Create and
+// CreateWithAccount call it themselves.
+func (s *Users) Validate(ctx context.Context, u *User, src ProvisioningSource) error {
+	validate := s.a.config.User.Validate
+	if validate == nil {
+		return nil
+	}
+	refuse := func(code, message string) *Error {
+		return &Error{Status: http.StatusForbidden, Code: code, Message: message}
+	}
+	switch {
+	case src.Method == "":
+		return refuse("validation_source_missing", "User validation source is required")
+	case src.Method == "oauth" && src.ProviderID == "":
+		return refuse("validation_source_missing", "OAuth user validation source requires oauth.providerId")
+	case (src.Method == "sso-oidc" || src.Method == "sso-saml") && src.ProviderID == "":
+		return refuse("validation_source_missing", "SSO user validation source requires sso.providerId")
+	}
+	err := validate(ctx, u, src)
+	if err == nil {
+		return nil
+	}
+	if r, ok := errors.AsType[*Rejection](err); ok {
+		message := r.Description
+		if message == "" {
+			message = r.Reason
+		}
+		return refuse(r.Reason, message)
+	}
+	s.a.log.ErrorContext(ctx, "User.Validate failed", "error", err)
+	return refuse("validation_failed", "User validation failed").Because(err)
+}
+
+// Create checks UserConfig.Validate and stores a user. It gets a new id unless
+// it brings one.
+func (s *Users) Create(ctx context.Context, u *User, src ProvisioningSource) error {
+	s.prepare(u)
+	src.Action = ActionCreateUser
+	if err := s.Validate(ctx, u, src); err != nil {
+		return err
+	}
+	return s.insert(ctx, u)
+}
+
+func (s *Users) prepare(u *User) {
+	u.Email = js.ToLower(u.Email)
+	if u.Extra == nil && len(s.columns) > 0 {
+		u.Extra = db.Values{} // so that hooks can set columns
+	}
+	t := now()
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = t
+	}
+	if u.UpdatedAt.IsZero() {
+		u.UpdatedAt = t
+	}
+}
+
+func (s *Users) insert(ctx context.Context, u *User) error {
+	return s.w.create(ctx, u, func(ctx context.Context) error { return s.a.conn.InsertWithID(ctx, u) })
+}
+
+// CreateWithAccount stores a user and its first account together. If a hook
+// cancels one of them, neither is stored and the error is [ErrCancelWrite].
+func (s *Users) CreateWithAccount(ctx context.Context, u *User, acc *Account, src ProvisioningSource) error {
+	s.prepare(u)
+	src.Action = ActionCreateUser
+	if err := s.Validate(ctx, u, src); err != nil {
+		return err
+	}
+	user, account := *u, *acc
+	return s.a.conn.InTx(ctx, func(ctx context.Context) error {
+		*u, *acc = user, account // an earlier attempt may have changed them
+		if err := s.insert(ctx, u); err != nil {
+			return err
+		}
+		acc.UserID = u.ID
+		return s.a.Accounts.Link(ctx, acc)
+	})
+}
+
+// Get returns a user by id.
+func (s *Users) Get(ctx context.Context, id string) (*User, error) {
+	if id == "" {
+		return nil, db.ErrNotFound
+	}
+	return s.a.conn.First[User](ctx, db.Eq("id", id))
+}
+
+// ByEmail returns a user by address, ignoring case.
+func (s *Users) ByEmail(ctx context.Context, email string) (*User, error) {
+	u, err := s.a.conn.First[User](ctx, db.Eq("email", js.ToLower(email)))
+	if err != nil {
+		return nil, err
+	}
+	// The equality of the database may be looser: collations that ignore
+	// accents match look-alike addresses, which belong to somebody else.
+	if !sameEmail(u.Email, email) {
+		return nil, db.ErrNotFound
+	}
+	return u, nil
+}
+
+func sameEmail(a, b string) bool {
+	return a == b || js.ToLower(norm.NFC.String(a)) == js.ToLower(norm.NFC.String(b))
+}
+
+// ByEmailWithAccounts also returns the user's accounts.
+func (s *Users) ByEmailWithAccounts(ctx context.Context, email string) (*User, []Account, error) {
+	u, err := s.ByEmail(ctx, email)
+	if err != nil {
+		return nil, nil, err
+	}
+	accounts, err := s.a.Accounts.ByUser(ctx, u.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return u, accounts, nil
+}
+
+// Update changes a user and refreshes the copies in cached sessions. The
+// conditions in guard are checked atomically with the write; if they do not
+// hold the error is db.ErrNotFound, as for an unknown id.
+func (s *Users) Update(ctx context.Context, id string, set db.Patch, guard ...db.Query) (*User, error) {
+	if email, ok := set["email"].(string); ok && email != "" {
+		set = maps.Clone(set)
+		set["email"] = js.ToLower(email)
+	}
+	u, err := s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*User, error) {
+		return s.a.conn.Update[User](ctx, set, append([]db.Query{db.Eq("id", id)}, guard...)...)
+	})
+	if u == nil {
+		return nil, err
+	}
+	c := *u
+	refresh := s.a.logged("refresh the user in cached sessions", func(ctx context.Context) error {
+		return s.a.Sessions.refreshUser(ctx, &c)
+	})
+	return u, errors.Join(err, db.AfterCommitAlways(ctx, refresh))
+}
+
+// Delete removes a user with all sessions and accounts, or nothing if one of
+// them cannot be removed.
+func (s *Users) Delete(ctx context.Context, id string) error {
+	// Sessions that hooks create for the user while it is deleted are not in
+	// the first list, so revoking reads it again.
+	cached, err := s.a.Sessions.references(ctx, id)
+	if err != nil {
+		return err
+	}
+	where := []db.Query{db.Eq("id", id)}
+	return s.a.conn.InTx(ctx, func(ctx context.Context) error {
+		return canceled(s.w.delete(ctx, where, func(ctx context.Context) error {
+			if err := canceled(s.a.Sessions.deleteStored(ctx, id, cached)); err != nil {
+				return err
+			}
+			if err := s.a.Accounts.DeleteByUser(ctx, id); err != nil {
+				return err
+			}
+			if _, err := s.a.conn.Delete[User](ctx, where...); err != nil {
+				return err
+			}
+			// A row-level policy or trigger can skip the deletion silently.
+			switch _, err := s.Get(ctx, id); {
+			case err == nil:
+				return ErrFailedToDeleteUser.With(http.StatusBadRequest)
+			case !errors.Is(err, db.ErrNotFound):
+				return err
+			}
+			return s.a.Sessions.revokeCached(ctx, id, cached)
+		}))
+	})
+}
+
+const (
+	claimLockTTL  = 5 * time.Second
+	claimLockWait = 2 * time.Second
+	claimLockPoll = 250 * time.Millisecond
+)
+
+// ClaimEmail marks the address of a user as verified after its owner has proved
+// control of it. If it was not verified before, whoever registered the user may
+// not be the owner, so all accounts and sessions from that time are removed.
+func (s *Users) ClaimEmail(ctx context.Context, id string) (*User, error) {
+	lock := "revoke-unproven-account-access:" + id
+	first, err := s.a.Verifications.Reserve(ctx, Reservation{Identifier: lock, Value: id, ExpiresAt: time.Now().Add(claimLockTTL)})
+	if err != nil {
+		return nil, err
+	}
+	if !first {
+		if err := s.a.Verifications.waitForRelease(ctx, lock); err != nil {
+			return nil, err
+		}
+		return s.Get(ctx, id)
+	}
+	defer func() {
+		if err := s.a.Verifications.Delete(context.WithoutCancel(ctx), lock); err != nil {
+			s.a.log.WarnContext(ctx, "failed to release the lock of a user", "error", err)
+		}
+	}()
+	u, err := s.Get(ctx, id)
+	if err != nil || u.EmailVerified {
+		return u, err
+	}
+	accounts, err := s.a.Accounts.ByUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for i := range accounts {
+		if err := s.a.Accounts.Delete(ctx, accounts[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.a.Sessions.DeleteByUser(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.Update(ctx, id, db.Patch{"emailVerified": true})
+}

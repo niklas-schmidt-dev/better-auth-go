@@ -1,1 +1,37 @@
-[]
+[
+  {
+    "scenario": "basic/update user",
+    "where": "step 9 update-user {\"name\":null} *",
+    "reason": "The name is not nullable. Go answers 400; upstream passes the null on and fails with 500 at the constraint of the database."
+  },
+  {
+    "scenario": "basic/media types and malformed bodies",
+    "where": "step 3 no content type *",
+    "reason": "Upstream's Node adapter drops a body without Content-Type before the handler sees it. The handler itself refuses it with 415, which upstream's own test asks for (api/index.test.ts, rejects content without Content-Type)."
+  },
+  {
+    "scenario": "social/failed callbacks",
+    "where": "outgoing*",
+    "reason": "Go loads the GitHub profile and the list of addresses at the same time to halve the latency, so the second request is also sent when the first one fails."
+  },
+  {
+    "scenario": "social-providers/linear",
+    "where": "outgoing*.body.query",
+    "reason": "The GraphQL query is the same without the line breaks and tabs of the TypeScript source."
+  },
+  {
+    "scenario": "additional-fields/values of the wrong type",
+    "where": "*",
+    "reason": "Go checks the type and the values of additional columns and answers 400. Upstream passes anything on, so the result depends on the database: Postgres stores 5 as text and \"yes\" as true, SQLite keeps \"yes\" in a boolean column, and what they refuse is a 422 or 500."
+  },
+  {
+    "scenario": "sessions/update session",
+    "where": "step 6 update-session {\"device\":5} *",
+    "reason": "As above: a number for a text column is a 400 in Go."
+  },
+  {
+    "scenario": "additional-fields/input, output and defaults",
+    "where": "table users.settings",
+    "reason": "Only on SQLite: null for a json column is stored as NULL in Go and as the text null by upstream. Both read null."
+  }
+]

@@ -59,6 +59,28 @@ export const core: Record<string, Configure> = {
 			},
 		}),
 
+	// The options that exclude those of "email-verification".
+	"email-at-once": (env) =>
+		auth(env, {
+			emailAndPassword: {
+				enabled: true,
+				autoSignIn: false,
+				customSyntheticUser: ({ coreFields, additionalFields, id }) => ({ ...coreFields, ...additionalFields, nickname: "set by hook", id }),
+			},
+			emailVerification: { sendVerificationEmail: sendVerificationEmail(env) },
+			session: { cookieCache: { enabled: true } },
+			user: {
+				additionalFields: {
+					nickname: { type: "string", required: false, input: false },
+					invitedBy: { type: "string", required: false },
+					score: { type: "number", required: false, input: false, defaultValue: 0 },
+					note: { type: "string", required: false, returned: false },
+				},
+				changeEmail: { enabled: true, updateEmailWithoutVerification: true },
+			},
+			databaseHooks: { user: { create: { before: async (user) => ({ data: { ...user, nickname: "set by hook" } }) } } },
+		}),
+
 	restricted: (env) =>
 		auth(env, {
 			emailAndPassword: { enabled: true, disableSignUp: true },

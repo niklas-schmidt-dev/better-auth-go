@@ -46,9 +46,12 @@ type choice struct {
 func (n *objectNode) decode(d *decoder, v any, dst reflect.Value) {
 	start := len(d.issues)
 	m, ok := v.(map[string]any)
-	if !ok {
+	switch {
+	case !ok && n.options.record:
+		d.wrongType("record", v)
+	case !ok:
 		d.wrongType("object", v)
-	} else {
+	default:
 		n.decodeFields(d, m, dst)
 	}
 	if n.extra != nil && n.extra.record && !ok {

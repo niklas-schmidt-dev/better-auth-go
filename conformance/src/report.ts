@@ -34,7 +34,7 @@ const text = (value: unknown) => {
 	return out.length > 400 ? `${out.slice(0, 400)}... (${out.length} characters)` : out;
 };
 
-export function describe(result: Result, limit: number, verbose: boolean, output: string): string {
+export function describe(result: Result, limit: number, verbose: boolean, brief: boolean, output: string): string {
 	const name = `${result.scenario.config}/${result.scenario.name}${result.roles ? ` (${result.roles})` : ""}`;
 	const time = `${Math.round(result.milliseconds)} ms`;
 	const hard = result.differences.filter((d) => !d.soft);
@@ -42,11 +42,13 @@ export function describe(result: Result, limit: number, verbose: boolean, output
 	if (result.outcome === "equal") return verbose ? `equal        ${name}  ${time}${soft.length ? `  (${soft.length} remarks)` : ""}` : "";
 	if (result.outcome === "unsupported") return verbose ? `unsupported  ${name}  ${result.message}` : "";
 	const lines = [`${result.outcome.padEnd(12)} ${name}`];
+	if (brief) return `${lines[0]}  ${hard.length ? `${hard.length} differences, first at ${hard[0]!.where}` : (result.message ?? "").split("\n")[0]}`;
 	if (result.message) lines.push(`    ${result.message.replaceAll("\n", "\n    ")}`);
 	for (const d of hard.slice(0, limit)) {
 		lines.push(`    ${d.where}${d.note ? `  (${d.note})` : ""}`, `      reference: ${text(d.reference)}`, `      candidate: ${text(d.candidate)}`);
 	}
 	if (hard.length > limit) lines.push(`    and ${hard.length - limit} more`);
+	if (result.log?.length) lines.push("    output of the candidate:", ...result.log.slice(-8).map((line) => `      ${text(line)}`));
 	if (result.traces) {
 		const file = join(output, `${name.replace(/[^\w.-]+/g, "_")}.json`);
 		writeFileSync(file, JSON.stringify(result.traces, null, 2));

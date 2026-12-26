@@ -73,19 +73,32 @@ scenario("additional-fields", "schema", async (t) => {
 scenario("additional-fields", "input, output and defaults", async (t) => {
 	const browser = t.browser();
 	const base = { email: "ada@example.com", password, name: "Ada" };
-	for (const fields of [{}, { plan: "enterprise" }, { plan: 5 }, { plan: "pro", role: "admin" }, { plan: "pro", age: "old" }, { plan: "pro", newsletter: "yes" }, { plan: "pro", birthday: "not a date" }, { plan: "pro", tags: "one" }, { plan: "pro", nickname: 5 }]) {
-		await t.browser().request("/sign-up/email", { json: { ...base, email: `${Object.keys(fields).join("-") || "none"}-${JSON.stringify(Object.values(fields)[1] ?? Object.values(fields)[0] ?? "").replace(/\W/g, "")}@example.com`, ...fields }, label: `sign-up ${JSON.stringify(fields)}` });
+	for (const fields of [{}, { plan: "pro", role: "admin" }]) {
+		await t.browser().request("/sign-up/email", { json: { ...base, email: `${Object.keys(fields).join("-") || "none"}@example.com`, ...fields }, label: `sign-up ${JSON.stringify(fields)}` });
 	}
 	t.data(await browser.client.signUp.email({ ...base, plan: "pro", nickname: "countess", age: 36, newsletter: false, birthday: "1815-12-10T00:00:00.000Z", tags: ["math", "poetry"], apiSecret: "secret", settings: { theme: "dark", nested: [1, null] } }));
 	const session = t.data(await browser.client.getSession());
 	t.check(session.user.plan === "pro" && session.user.apiSecret === undefined, "hidden fields are not returned");
 	t.data(await browser.client.updateUser({ nickname: null, age: 37, tags: [], settings: null }));
 	t.data(await browser.client.getSession());
-	for (const fields of [{ role: "admin" }, { plan: "enterprise" }, { plan: null }, { age: "x" }, { age: 1.5 }, { nickname: "" }, { birthday: null }, { newsletter: null }]) await browser.request("/update-user", { json: fields, label: `update ${JSON.stringify(fields)}` });
+	for (const fields of [{ role: "admin" }, { plan: "free" }, { nickname: "" }, { birthday: null }]) await browser.request("/update-user", { json: fields, label: `update ${JSON.stringify(fields)}` });
 	t.data(await browser.client.updateSession({ deviceName: "laptop" }));
 	t.data(await browser.client.getSession());
 	t.data(await browser.client.listSessions());
 	t.data(await browser.client.listAccounts());
+	await browser.request("/sign-up/email", { form: { email: "form@example.com", password, name: "Form", plan: "free" } });
+});
+
+// Upstream leaves these to the database, so the outcome depends on it.
+scenario("additional-fields", "values of the wrong type", async (t) => {
+	const base = { password, name: "Ada", plan: "pro" };
+	for (const [i, fields] of [{ plan: "enterprise" }, { plan: 5 }, { age: "old" }, { newsletter: "yes" }, { birthday: "not a date" }, { tags: "one" }, { nickname: 5 }].entries()) {
+		await t.browser().request("/sign-up/email", { json: { ...base, email: `user-${i}@example.com`, ...fields }, label: `sign-up ${JSON.stringify(fields)}` });
+	}
+	const browser = t.browser();
+	await t.signUp(browser, undefined, undefined, { plan: "pro" });
+	for (const fields of [{ plan: "enterprise" }, { plan: null }, { age: "x" }, { age: 1.5 }, { newsletter: null }]) await browser.request("/update-user", { json: fields, label: `update ${JSON.stringify(fields)}` });
+	// All values of a form are text.
 	await browser.request("/sign-up/email", { form: { email: "form@example.com", password, name: "Form", plan: "free", age: "36", newsletter: "false" } });
 });
 

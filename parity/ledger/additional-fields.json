@@ -1,0 +1,13 @@
+[
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should extends fields", "go": ".:TestAdditionalFields/database"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should require additional fields on signUp", "go": ".:TestAdditionalFields/database"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should infer additional fields on update", "go": ".:TestAdditionalFields/database"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should work with other plugins", "skip": "type-level: TypeScript inference"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should infer it on the client", "skip": "type-level: TypeScript inference"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should infer session additional fields on updateSession", "skip": "type-level: TypeScript inference"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should infer it on the client without direct import", "skip": "type-level: TypeScript inference"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should infer additional fields on signIn response with manual schema", "skip": "type-level: TypeScript inference"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should apply default values", "go": ".:TestAdditionalFields/database"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should apply default values with secondary storage", "go": ".:TestAdditionalFields/secondary"},
+  {"file": "packages/better-auth/src/plugins/additional-fields/additional-fields.test.ts", "title": "should apply default value function on runtime", "go": ".:TestAdditionalFields/database"}
+]

@@ -190,12 +190,13 @@ type otherRule struct {
 func (otherRule) Validate() error { return nil }
 
 type requestInput struct {
-	ID       string   `path:"id" check:"min=2"`
-	Limit    *int     `query:"limit" check:"coerce,int,nonnegative"`
-	Fresh    *bool    `query:"fresh" check:"coerce"`
-	Sort     *string  `query:"sort" check:"oneof=asc desc"`
-	Tags     []string `query:"tag" check:"optional,single"`
-	Name     string   `json:"name"`
+	ID    string   `path:"id" check:"min=2"`
+	Limit *int     `query:"limit" check:"coerce,int,nonnegative"`
+	Fresh *bool    `query:"fresh" check:"coerce"`
+	Sort  *string  `query:"sort" check:"oneof=asc desc"`
+	Tags  []string `query:"tag" check:"optional,single"`
+	Name  string   `json:"name"`
+	//lint:ignore U1000 the decoder must skip it
 	internal func()
 }
 
@@ -584,7 +585,8 @@ func TestSchemaOf(t *testing.T) {
 		Meta      map[string]any `json:"meta"`
 		Hidden    string         `json:"-"`
 		Extra     map[string]any `json:",embed"`
-		private   int
+		//lint:ignore U1000 the schema must skip it
+		private int
 	}
 	type output struct {
 		Token opt.Value[string] `json:"token,omitzero"`
@@ -735,4 +737,84 @@ func ExampleFor() {
 	// Output:
 	// user@example.com true [admin] 10 <nil>
 	// [body.email] Invalid email address; [body.role] Invalid input
+}
+
+func TestRecordOption(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		_     struct{}       `check:"record"`
+		Name  *string        `json:"name" check:"coerce"`
+		Extra map[string]any `json:",embed"`
+	}
+	plan := bind.MustFor[input]()
+	for received, body := range map[string]any{"array": []any{}, "string": "x", "null": nil} {
+		_, err := plan.Decode(bind.Source{Body: body, HasBody: true})
+		if want := "[body] Invalid input: expected record, received " + received; err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %s", received, err, want)
+		}
+	}
+	if _, err := plan.Decode(bind.Source{}); err == nil || err.Error() != "[body] Invalid input: expected record, received undefined" {
+		t.Errorf("no body: %v", err)
+	}
+	in, err := plan.Decode(bind.Source{Body: map[string]any{"name": 5.0, "x": nil}})
+	if err != nil || *in.Name != "5" || !reflect.DeepEqual(in.Extra, map[string]any{"x": nil}) {
+		t.Errorf("decoded %+v, %v", in, err)
+	}
+}
+
+func TestQueryChoice(t *testing.T) {
+	t.Parallel()
+	type selection struct {
+		_    struct{} `check:"union"`
+		ByID *struct {
+			_  struct{} `check:"strict"`
+			ID string   `json:"id"`
+		}
+		Current *struct {
+			_       struct{} `check:"strict"`
+			Current bool     `json:"current" check:"oneof=true"`
+		}
+	}
+	type input struct {
+		selection `query:",embed"`
+	}
+	plan := bind.MustFor[input]()
+	if plan.ReadsBody() || plan.JSONSchema() != nil {
+		t.Error("the choice was taken from the body")
+	}
+	if p := plan.Parameters(); len(p) != 2 || p[0].Name != "id" || p[1].Name != "current" || !p[0].Choice {
+		t.Errorf("parameters %+v", p)
+	}
+	in, err := plan.Decode(bind.Source{Query: map[string]any{"id": "x"}})
+	if err != nil || in.ByID == nil || in.ByID.ID != "x" || in.Current != nil {
+		t.Errorf("decoded %+v, %v", in, err)
+	}
+	src, err := plan.Encode(in)
+	if err != nil || !reflect.DeepEqual(src.Query, map[string]any{"id": "x"}) {
+		t.Errorf("encoded %+v, %v", src, err)
+	}
+	for query, want := range map[string]map[string]any{
+		`[query] Invalid input`:             {"current": "true"},
+		`[query] Unrecognized key: "extra"`: {"id": "x", "extra": "1"},
+	} {
+		if _, err := plan.Decode(bind.Source{Query: want}); err == nil || err.Error() != query {
+			t.Errorf("%v: %v, want %s", want, err, query)
+		}
+	}
+	if _, err := plan.Decode(bind.Source{}); err == nil || err.Error() != "[query] Invalid input" {
+		t.Errorf("no query: %v", err)
+	}
+}
+
+func TestTypeMessage(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		Provider string `json:"provider" msg.type:"Invalid input"`
+	}
+	plan := bind.MustFor[input]()
+	for _, body := range []map[string]any{{}, {"provider": 1.0}, {"provider": nil}} {
+		if _, err := plan.Decode(bind.Source{Body: body}); err == nil || err.Error() != "[body.provider] Invalid input" {
+			t.Errorf("%v: %v", body, err)
+		}
+	}
 }

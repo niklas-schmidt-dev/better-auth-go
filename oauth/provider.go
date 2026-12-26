@@ -22,6 +22,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"time"
 )
@@ -76,6 +77,13 @@ type IDTokenProfiler interface {
 // called once, when the provider is registered.
 type Validator interface {
 	Validate() error
+}
+
+// HTTPClientUser is implemented by providers that send requests with the client
+// of the server unless they were given one of their own. UseHTTPClient is called
+// once, when the provider is registered.
+type HTTPClientUser interface {
+	UseHTTPClient(client *http.Client)
 }
 
 // EndSessionURLer is implemented by providers with RP-initiated logout.

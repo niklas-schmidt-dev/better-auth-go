@@ -56,6 +56,20 @@ func (c *Conn) newID(t *Table) (string, bool) {
 	return "", false
 }
 
+// NewID returns an id like that of a new T, for a response that must look as if
+// a row had been created. If the database assigns ids it is a random string.
+func (c *Conn) NewID[T Model]() (string, error) {
+	m, err := c.mapping[T]()
+	if err != nil {
+		return "", err
+	}
+	id, ok := c.newID(m.table)
+	if !ok {
+		id = randomID()
+	}
+	return id, nil
+}
+
 // keepID returns the id to store for a row that brings its own, following the
 // strategy: one that does not fit is replaced.
 func (c *Conn) keepID(t *Table, id string) (string, bool) {

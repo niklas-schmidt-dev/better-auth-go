@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -516,5 +517,26 @@ func TestNewConnChecksModels(t *testing.T) {
 	columns, err := conn.ExtraColumns[user]()
 	if err != nil || len(columns) != 0 {
 		t.Errorf("extra columns = %v, %v", columns, err)
+	}
+}
+
+func TestNewID(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		ids  db.IDs
+		want string
+	}{
+		"random": {db.RandomIDs, `^[a-zA-Z0-9]{32}$`},
+		"uuid":   {db.UUIDs, `^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`},
+		"serial": {db.SerialIDs, `^[a-zA-Z0-9]{32}$`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := connect(t, db.SchemaOptions{IDs: tt.ids}, db.ConnOptions{})
+			id, err := e.NewID[user]()
+			if err != nil || !regexp.MustCompile(tt.want).MatchString(id) {
+				t.Errorf("id %q, %v", id, err)
+			}
+		})
 	}
 }

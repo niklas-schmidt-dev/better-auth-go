@@ -283,3 +283,20 @@ func TestEmailVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeComponent(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                           "",
+		"/a b?x=1&y=2#z":             "%2Fa%20b%3Fx%3D1%26y%3D2%23z",
+		"-_.!~*'()":                  "-_.!~*'()",
+		"\"<>\\^`{|}[]@:;,$+%":       "%22%3C%3E%5C%5E%60%7B%7C%7D%5B%5D%40%3A%3B%2C%24%2B%25",
+		"\x00\x1f\x7f":               "%00%1F%7F",
+		"ü€😀":                        "%C3%BC%E2%82%AC%F0%9F%98%80",
+		"https://example.com/a?b=c/": "https%3A%2F%2Fexample.com%2Fa%3Fb%3Dc%2F",
+	} {
+		if got := EscapeComponent(in); got != want {
+			t.Errorf("EscapeComponent(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

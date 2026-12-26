@@ -9,11 +9,29 @@ import "reflect"
 // Each embedded group lives in the file with its handlers.
 type API struct {
 	pageAPI
+	signUpAPI
+	signInAPI
+	socialAPI
+	accountAPI
+	passwordAPI
+	emailVerificationAPI
+	userAPI
+	sessionAPI
+	signOutAPI
 }
 
 func newAPI(a *Auth) *API {
 	return &API{
-		pageAPI: newPageAPI(a),
+		pageAPI:              newPageAPI(a),
+		signUpAPI:            newSignUpAPI(a),
+		signInAPI:            newSignInAPI(a),
+		socialAPI:            newSocialAPI(a),
+		accountAPI:           newAccountAPI(a),
+		passwordAPI:          newPasswordAPI(a),
+		emailVerificationAPI: newEmailVerificationAPI(a),
+		userAPI:              newUserAPI(a),
+		sessionAPI:           newSessionAPI(a),
+		signOutAPI:           newSignOutAPI(a),
 	}
 }
 

@@ -3,7 +3,8 @@ package betterauth
 import (
 	"context"
 	"net/http"
-	"time"
+	"slices"
+	"strings"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
@@ -18,7 +19,10 @@ type Request struct {
 	// Header holds the request headers. It is nil if a call from Go passed
 	// none, which some operations treat as a trusted caller.
 	Header http.Header
-	// Path is the route below the base path, such as "/sign-in/email".
+	// Path is the route of the endpoint below the base path, as in Spec.Path:
+	// "/sign-in/email" or "/callback/{id}". For interceptors and middleware,
+	// which run before the endpoint is called, it is the path of the request
+	// without trailing slashes.
 	Path string
 	// Method is the HTTP method, or the endpoint's first one.
 	Method string
@@ -37,7 +41,6 @@ type Request struct {
 
 	baseURL string
 	origins originSet
-	trusted map[string]bool // providers
 
 	response http.Header
 	status   int
@@ -45,6 +48,10 @@ type Request struct {
 
 	result any
 	err    error
+	failed bool // the endpoint or an after hook failed, which fixed the status
+	halted bool // a before hook refused the request with err
+
+	ownHeader bool // Header is a copy that may be changed
 
 	session *SessionUser
 	fresh   *SessionUser // new session created by this request
@@ -58,8 +65,13 @@ func (r *Request) Auth() *Auth { return r.auth }
 // resolved for this request.
 func (r *Request) BaseURL() string { return r.baseURL }
 
-// Endpoint returns the endpoint being called.
-func (r *Request) Endpoint() *Spec { return r.endpoint.spec() }
+// Endpoint returns the endpoint being called, or nil in an interceptor.
+func (r *Request) Endpoint() *Spec {
+	if r.endpoint == nil {
+		return nil
+	}
+	return r.endpoint.spec()
+}
 
 // Body returns the undecoded JSON object or form of the request. Before hooks
 // may change it; the endpoint's input is decoded afterwards. It is nil if there
@@ -76,7 +88,11 @@ func (r *Request) RawBody() []byte { return r.raw }
 // is nil in before hooks.
 func (r *Request) Input() any { return r.input }
 
-// ResponseHeader returns the headers of the response, which may be changed.
+// ResponseHeader returns the headers of the response, which may be changed. After
+// hooks see everything set so far, including the Location of a redirect. A before
+// hook only sees its own headers, and they are dropped if it returns an error.
+//
+// Content-Type follows from the result. Return a [*Response] to choose another.
 func (r *Request) ResponseHeader() http.Header {
 	if r.response == nil {
 		r.response = http.Header{}
@@ -84,7 +100,14 @@ func (r *Request) ResponseHeader() http.Header {
 	return r.response
 }
 
-// SetStatus sets the status of a successful response.
+// ExposeHeaders lets scripts on other origins read headers of the response, in
+// addition to those already exposed.
+func (r *Request) ExposeHeaders(names ...string) {
+	mergeHeader(r.ResponseHeader(), http.Header{exposeHeaders: {strings.Join(names, ", ")}})
+}
+
+// SetStatus sets the status of the response. An error brings its own, which an
+// after hook can replace with SetStatus.
 func (r *Request) SetStatus(status int) { r.status = status }
 
 // Respond ends the request in a before hook with v as its result, without
@@ -95,7 +118,8 @@ func (r *Request) Respond(v any) { r.respond = &v }
 // an error, see Err.
 func (r *Request) Result() any { return r.result }
 
-// SetResult replaces the result in an after hook and clears the error.
+// SetResult replaces the result in an after hook and clears the error. After an
+// error the status stays, unless the hook also calls SetStatus.
 func (r *Request) SetResult(v any) { r.result, r.err = v, nil }
 
 // Err returns the error of the endpoint, for after hooks.
@@ -128,6 +152,36 @@ func (r *Request) SignedCookie(name string) (string, bool) {
 // Cookies returns the cookies of the request.
 func (r *Request) Cookies() cookie.Jar { return r.jar }
 
+// SetRequestCookie adds or replaces a cookie of the request, as if the browser
+// had sent it. Before hooks use it to turn other credentials into a session
+// cookie. The HTTP request itself does not change.
+func (r *Request) SetRequestCookie(name, value string) {
+	if !r.ownHeader {
+		r.Header, r.ownHeader = r.Header.Clone(), true
+	}
+	if r.Header == nil {
+		r.Header = http.Header{}
+	}
+	cookie.SetOnRequest(r.Header, name, value)
+	r.jar = cookie.FromHeader(r.Header)
+}
+
+// ClientIP returns the normalized address of the client, or "" if it is not
+// known. See Advanced.ClientIP.
+func (r *Request) ClientIP() string {
+	c := &r.auth.config.Advanced.ClientIP
+	ip, ok := "", false
+	if r.HTTP != nil {
+		ip, ok = c.FromRequest(r.HTTP)
+	} else {
+		ip, ok = c.FromHeader(r.Header)
+	}
+	if !ok && !c.Disabled && r.auth.config.Advanced.Development {
+		return "127.0.0.1"
+	}
+	return ip
+}
+
 // SetCookie adds a cookie to the response.
 func (r *Request) SetCookie(c cookie.Cookie) error { return cookie.Add(r.ResponseHeader(), c) }
 
@@ -157,15 +211,16 @@ func (r *Request) SetValue(key, value any) {
 
 type requestKey struct{}
 
-// RequestFrom returns the request that ctx belongs to. Callbacks and database
-// hooks use it; it reports false for work outside a request.
+// RequestFrom returns the request that ctx belongs to. Callbacks, interceptors and
+// database hooks use it; it reports false for work outside a request.
 func RequestFrom(ctx context.Context) (*Request, bool) {
 	r, ok := ctx.Value(requestKey{}).(*Request)
 	return r, ok
 }
 
-// Response is a complete HTTP response. An endpoint may return one to control
-// everything itself; after hooks do not run then.
+// Response is a complete HTTP response. An endpoint or hook may return one to
+// choose status, type and body itself. Headers set with [Request.ResponseHeader]
+// are added to it.
 type Response struct {
 	Status int
 	Header http.Header
@@ -189,14 +244,19 @@ func HTML(status int, page string) *Response {
 func (res *Response) writeTo(w http.ResponseWriter) {
 	h := w.Header()
 	for name, values := range res.Header {
-		h[http.CanonicalHeaderKey(name)] = values
+		if name = http.CanonicalHeaderKey(name); name == "Vary" {
+			// An outer handler may have set some, too.
+			h[name] = append(slices.Clip(h[name]), values...)
+			continue
+		}
+		mergeHeader(h, http.Header{name: values})
 	}
-	if res.Status == 0 {
-		res.Status = http.StatusOK
+	status := res.Status
+	if status == 0 {
+		status = http.StatusOK
 	}
-	w.WriteHeader(res.Status)
-	_, _ = w.Write(res.Body)
+	w.WriteHeader(status)
+	if len(res.Body) > 0 {
+		_, _ = w.Write(res.Body)
+	}
 }
-
-// seconds formats a duration as whole seconds in the units of the wire format.
-func seconds(d time.Duration) int64 { return int64(d / time.Second) }

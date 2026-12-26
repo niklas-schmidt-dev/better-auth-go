@@ -1,9 +1,10 @@
 package betterauth
 
 import (
+	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -13,95 +14,122 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-// ServeHTTP implements http.Handler. Mount the server on its base path.
-func (a *Auth) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	ctx := req.Context()
-	res, req, err := a.serve(ctx, req)
+// ServeHTTP implements http.Handler. Mount the server on its base path. If it is
+// mounted elsewhere it answers 404.
+func (a *Auth) ServeHTTP(w http.ResponseWriter, req *http.Request) { a.serve(req).writeTo(w) }
+
+func (a *Auth) serve(req *http.Request) *Response {
+	r := &Request{auth: a}
+	r.setHTTP(req)
+	ctx := context.WithValue(req.Context(), requestKey{}, r)
+	if res, err := a.admit(ctx, r); err != nil {
+		return a.report(ctx, err)
+	} else if res != nil {
+		return res
+	}
+	res, err := a.serveEndpoint(ctx, r)
 	if err != nil {
 		res = a.report(ctx, err)
 	}
-	for _, f := range a.onResponse {
-		if err := f(ctx, req, res); err != nil {
-			res = a.report(ctx, err)
-			break
+	for _, h := range a.onResponse {
+		ctx, end := a.tracePlugin(ctx, "onResponse", h.plugin, "", cmp.Or(res.Status, http.StatusOK))
+		err := h.run(ctx, r.HTTP, res)
+		end(err)
+		if err != nil {
+			return a.report(ctx, err)
 		}
 	}
-	res.writeTo(w)
+	return res
+}
+
+func (r *Request) setHTTP(req *http.Request) {
+	r.HTTP, r.Header, r.Method = req, req.Header, req.Method
+	if r.Header == nil {
+		r.Header = http.Header{} // nil marks a trusted call from Go
+	}
+	r.jar, r.ownHeader = cookie.FromHeader(r.Header), false
+}
+
+// admit runs the checks that come before routing. A response ends the request
+// without the plugins' response functions.
+func (a *Auth) admit(ctx context.Context, r *Request) (*Response, error) {
+	if err := a.resolve(ctx, r); err != nil {
+		return nil, err
+	}
+	r.Path = routePath(requestPath(r.HTTP.URL), basePath(r.baseURL))
+	if slices.Contains(a.config.DisabledPaths, r.Path) {
+		return &Response{Status: http.StatusNotFound, Header: http.Header{"Content-Type": {"text/plain;charset=UTF-8"}}, Body: []byte("Not Found")}, nil
+	}
+	if err := a.checkSchema(ctx); err != nil {
+		return nil, err
+	}
+	if res, err := a.rateLimit(ctx, r); res != nil || err != nil {
+		return res, err
+	}
+	for _, h := range a.onRequest {
+		ctx, end := a.tracePlugin(ctx, "onRequest", h.plugin, "", 0)
+		next, res, err := h.run(ctx, r.HTTP)
+		end(err)
+		if res != nil || err != nil {
+			return res, err
+		}
+		if next != nil {
+			r.setHTTP(next)
+		}
+	}
+	return nil, nil
+}
+
+func (a *Auth) checkSchema(ctx context.Context) error {
+	if a.check == nil {
+		return nil
+	}
+	if db.InTransaction(ctx) {
+		// The transaction of the caller may hold the only connection.
+		verdict, _ := a.check.Known()
+		return verdict
+	}
+	return a.check.Check(ctx)
 }
 
 func notFound() *Response { return &Response{Status: http.StatusNotFound, Header: http.Header{}} }
 
-// serve answers one HTTP request. It returns the request it answered, which an
-// interceptor may have replaced.
-func (a *Auth) serve(ctx context.Context, req *http.Request) (*Response, *http.Request, error) {
-	r := &Request{auth: a, HTTP: req, Header: req.Header, Method: req.Method, jar: cookie.FromHeader(req.Header)}
-	if err := a.resolve(ctx, r); err != nil {
-		return nil, req, err
-	}
-	r.Path = netx.RoutePath(r.requestURL(), a.basePath(r))
-	if slices.Contains(a.config.DisabledPaths, r.Path) {
-		return &Response{Status: http.StatusNotFound, Header: http.Header{"Content-Type": {"text/plain;charset=UTF-8"}}, Body: []byte("Not Found")}, req, nil
-	}
-	if a.check != nil {
-		if err := a.check.Check(ctx); err != nil {
-			return nil, req, err
-		}
-	}
-	if res, err := a.rateLimit(ctx, r); res != nil || err != nil {
-		return res, req, err
-	}
-	for _, intercept := range a.onRequest {
-		next, res, err := intercept(ctx, r.HTTP)
-		if res != nil || err != nil {
-			return res, r.HTTP, err
-		}
-		if next != nil {
-			r.HTTP, r.Header, r.Method = next, next.Header, next.Method
-			r.jar = cookie.FromHeader(next.Header)
-		}
-	}
-
-	path, ok := strings.CutPrefix(r.HTTP.URL.EscapedPath(), strings.TrimSuffix(a.basePath(r), "/"))
+func (a *Auth) serveEndpoint(ctx context.Context, r *Request) (*Response, error) {
+	path, ok := strings.CutPrefix(requestPath(r.HTTP.URL), basePath(r.baseURL))
 	if !ok || !strings.HasPrefix(path, "/") || strings.Contains(path, "//") {
-		return notFound(), r.HTTP, nil
+		return notFound(), nil
 	}
-	if a.config.Advanced.IgnoreTrailingSlash && len(path) > 1 {
-		path = strings.TrimSuffix(path, "/")
+	if r.endpoint, r.Params = a.routes.find(r.Method, path, a.config.Advanced.IgnoreTrailingSlash); r.endpoint == nil {
+		return notFound(), nil
 	}
-	endpoint, params := a.routes.find(r.Method, path)
-	if endpoint == nil {
-		return notFound(), r.HTTP, nil
-	}
-	r.endpoint, r.Path, r.Params = endpoint, path, params
 	r.Query = bind.Query(netx.ParseQuery(r.HTTP.URL.RawQuery).Values())
 	if err := r.readBody(); err != nil {
-		return nil, r.HTTP, err
+		return nil, err
 	}
-
-	ctx = context.WithValue(ctx, requestKey{}, r)
 	if err := a.checkOrigin(ctx, r); err != nil {
-		return nil, r.HTTP, err
+		return nil, err
 	}
 	for _, m := range a.middleware {
 		if !m.glob.Match(path) {
 			continue
 		}
-		if err := a.runMiddleware(ctx, r, m); err != nil {
-			return nil, r.HTTP, err
+		ctx, end := a.tracePlugin(ctx, "middleware", m.plugin, m.pattern, 0)
+		err := m.run(ctx, r)
+		end(err)
+		if err != nil {
+			return nil, err
 		}
 	}
 	res, err := a.dispatch(ctx, r)
-	return res, r.HTTP, err
-}
-
-func (a *Auth) runMiddleware(ctx context.Context, r *Request, m pathMiddleware) (err error) {
-	ctx, end := a.trace(ctx, "middleware "+r.Path+" "+m.plugin, map[string]any{"better_auth.hook.type": "middleware", "http.route": r.Path})
-	defer func() { end(err) }()
-	return m.run(ctx, r)
+	if r.halted && isPublic(r.err) {
+		a.handleError(ctx, r.err)
+	}
+	return res, err
 }
 
 // resolve fills in what depends on the host of the request.
@@ -115,23 +143,18 @@ func (a *Auth) resolve(ctx context.Context, r *Request) (err error) {
 	return err
 }
 
-// basePath returns the path of the base URL.
-func (a *Auth) basePath(r *Request) string {
-	u, err := url.Parse(r.baseURL)
-	if err != nil {
-		return a.config.BasePath
-	}
-	return u.EscapedPath()
-}
-
 func (r *Request) requestURL() string {
 	if r.HTTP.URL.IsAbs() {
 		return r.HTTP.URL.String()
 	}
-	return "http://" + r.HTTP.Host + r.HTTP.URL.RequestURI()
+	scheme := "http://"
+	if r.HTTP.TLS != nil {
+		scheme = "https://"
+	}
+	return scheme + r.HTTP.Host + r.HTTP.URL.RequestURI()
 }
 
-// URL returns the request URL as the client sees it.
+// URL returns the URL of the HTTP request, or "" for a call without one.
 func (r *Request) URL() string {
 	if r.HTTP == nil {
 		return ""
@@ -143,7 +166,7 @@ var jsonOnly = []string{"application/json"}
 
 // readBody buffers and parses the body if the endpoint takes one.
 func (r *Request) readBody() error {
-	if r.HTTP.Body == nil || r.HTTP.Body == http.NoBody || r.Method == http.MethodGet || r.Method == http.MethodHead {
+	if r.HTTP.Body == nil || r.HTTP.Body == http.NoBody || !hasBody(r.Method) {
 		return nil
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.HTTP.Body, r.auth.config.Advanced.MaxBodyBytes))
@@ -163,94 +186,124 @@ func (r *Request) readBody() error {
 	if len(allowed) == 0 {
 		allowed = jsonOnly
 	}
-	media := strings.ToLower(strings.TrimSpace(strings.Split(given, ";")[0]))
+	media, _, _ := strings.Cut(given, ";")
+	media = strings.ToLower(strings.TrimSpace(media))
 	if !slices.Contains(allowed, media) {
 		e := &Error{Status: http.StatusUnsupportedMediaType, Code: "UNSUPPORTED_MEDIA_TYPE"}
 		list := strings.Join(allowed, ", ")
-		if given == "" {
-			if len(raw) == 0 {
-				return nil
-			}
-			return e.WithMessage("Content-Type is required. Allowed types: " + list)
+		if given != "" {
+			return e.WithMessage(`Content-Type "` + given + `" is not allowed. Allowed types: ` + list)
 		}
-		return e.WithMessage(fmt.Sprintf("Content-Type %q is not allowed. Allowed types: %s", given, list))
+		if len(raw) == 0 {
+			return nil
+		}
+		return e.WithMessage("Content-Type is required. Allowed types: " + list)
 	}
+	r.hasBody = true
 	switch {
 	case media == "application/json" || strings.HasPrefix(media, "application/") && strings.HasSuffix(media, "+json"):
 		if r.body, err = jsonx.Decode(raw); err != nil {
 			return &Error{Status: http.StatusBadRequest, Code: "BAD_REQUEST", Message: "Invalid JSON in request body"}
 		}
-		r.hasBody = true
 	case media == "application/x-www-form-urlencoded":
-		r.body, r.hasBody = bind.Form(netx.ParseQuery(string(raw)).Values()), true
+		r.body = bind.Form(netx.ParseQuery(string(raw)).Values())
 	case media == "multipart/form-data":
 		_, params, err := mime.ParseMediaType(given)
 		if err != nil {
 			return Status(http.StatusBadRequest, "Invalid form data")
 		}
-		form, err := parseMultipart(raw, params["boundary"])
-		if err != nil {
+		if r.body, err = parseMultipart(raw, params["boundary"]); err != nil {
 			return Status(http.StatusBadRequest, "Invalid form data")
 		}
-		r.body, r.hasBody = form, true
 	default:
-		r.body, r.hasBody = string(raw), true
+		r.body = string(raw)
 	}
 	return nil
 }
 
-// dispatch runs an endpoint and turns the outcome into a response.
+// dispatch runs the endpoint of r and turns the outcome into a response. The
+// error is reserved for failures the client learns nothing about.
 func (a *Auth) dispatch(ctx context.Context, r *Request) (*Response, error) {
+	r.Path = r.endpoint.spec().Path
 	out, err := a.run(ctx, r)
 	if err != nil {
-		if e, ok := errors.AsType[*Error](err); ok {
-			res := e.response()
-			mergeHeader(res.Header, r.response)
-			mergeHeader(res.Header, e.Header)
-			return res, nil
-		}
-		if location, ok := RedirectLocation(err); ok {
-			res := &Response{Status: http.StatusFound, Header: http.Header{"Content-Type": {"application/json"}}}
-			mergeHeader(res.Header, r.response)
-			res.Header.Set("Location", location)
-			return res, nil
-		}
-		return nil, err
-	}
-	var res *Response
-	switch v := out.(type) {
-	case *Response:
-		res = v
-		if res.Header == nil {
-			res.Header = http.Header{}
-		}
-	case None:
-		res = &Response{Header: http.Header{"Content-Type": {"application/json"}}}
-	case string:
-		res = &Response{Header: http.Header{"Content-Type": {"text/plain"}}, Body: []byte(v)}
-	default:
-		if res, err = JSON(0, v); err != nil {
+		res, ok := publicResponse(err)
+		if !ok {
 			return nil, err
 		}
+		// Request.fail has already added the headers of the error.
+		r.finish(res, "application/json")
+		return res, nil
 	}
-	mergeHeader(res.Header, r.response)
+	var res *Response
+	media := ""
+	switch v := out.(type) {
+	case *Response:
+		c := *v // it may be shared
+		if c.Header = v.Header.Clone(); c.Header == nil {
+			c.Header = http.Header{}
+		}
+		mergeHeader(c.Header, r.addedHeader())
+		return &c, nil
+	case None:
+		res, media = &Response{}, "application/json"
+	case string:
+		res, media = &Response{Body: []byte(v)}, "text/plain"
+	case []byte:
+		res, media = &Response{Body: v}, "application/octet-stream"
+	default:
+		b, err := jsonx.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		res, media = &Response{Body: b}, "application/json"
+	}
+	r.finish(res, media)
+	return res, nil
+}
+
+// notInResponse are headers of requests and connections, which a hook may have
+// copied by accident. A wrong Content-Length would break the response.
+var notInResponse = []string{
+	"Host", "User-Agent", "Referer", "From", "Expect", "Authorization", "Proxy-Authorization", "Cookie", "Origin",
+	"Accept-Charset", "Accept-Encoding", "Accept-Language", "If-Match", "If-None-Match", "If-Modified-Since",
+	"If-Unmodified-Since", "If-Range", "Range", "Max-Forwards", "Connection", "Keep-Alive", "Transfer-Encoding", "Te",
+	"Upgrade", "Trailer", "Proxy-Connection", "Content-Length",
+}
+
+// addedHeader returns the headers that were set during the request.
+func (r *Request) addedHeader() http.Header {
+	if len(r.response) > 0 {
+		for _, name := range notInResponse {
+			delete(r.response, name)
+		}
+	}
+	return r.response
+}
+
+// finish sets the headers of res to those that were set during the request.
+func (r *Request) finish(res *Response, mediaType string) {
+	res.Header = r.addedHeader()
+	if res.Header == nil {
+		res.Header = make(http.Header, 1)
+	}
+	res.Header["Content-Type"] = []string{mediaType}
 	if r.status != 0 {
 		res.Status = r.status
 	}
-	return res, nil
 }
 
 // run executes hooks, input decoding, endpoint middleware and the handler.
 func (a *Auth) run(ctx context.Context, r *Request) (out any, err error) {
-	s := r.endpoint.spec()
-	ctx, end := a.trace(ctx, r.Method+" "+routeName(s), map[string]any{"http.route": routeName(s), "better_auth.operation_id": s.Name})
+	ctx, end := a.traceEndpoint(ctx, r, cmp.Or(r.Method, "?"))
 	defer func() { end(err) }()
 
 	for _, h := range a.before {
 		if !h.match(r) {
 			continue
 		}
-		if err := a.runHook(ctx, r, "before", h); err != nil {
+		if err := a.runBefore(ctx, r, h); err != nil {
+			r.err, r.halted = err, true
 			return nil, err
 		}
 		if r.respond != nil {
@@ -258,9 +311,11 @@ func (a *Auth) run(ctx context.Context, r *Request) (out any, err error) {
 		}
 	}
 
-	r.result, r.err = a.handle(ctx, r)
-	if _, raw := r.result.(*Response); raw || r.err != nil && !isPublic(r.err) {
-		return r.result, r.err
+	if r.result, r.err = a.handle(ctx, r); r.err != nil {
+		if !isPublic(r.err) {
+			return nil, r.err
+		}
+		r.fail(r.err)
 	}
 	for _, h := range a.after {
 		if !h.match(r) {
@@ -271,9 +326,51 @@ func (a *Auth) run(ctx context.Context, r *Request) (out any, err error) {
 				return nil, err
 			}
 			r.result, r.err = nil, err
+			r.fail(err)
 		}
 	}
 	return r.result, r.err
+}
+
+// runBefore runs a hook with response headers of its own. If it refuses the
+// request, what it and earlier hooks have set must not reach the client, except
+// that a redirect may come with cookies.
+func (a *Auth) runBefore(ctx context.Context, r *Request, h hook) error {
+	earlier := r.response
+	r.response = nil
+	err := a.runHook(ctx, r, "before", h)
+	if err != nil {
+		if _, redirects := RedirectLocation(err); !redirects {
+			r.response = nil
+		}
+		if isPublic(err) {
+			r.fail(err)
+		}
+		return err
+	}
+	if earlier != nil {
+		mergeHeader(earlier, r.response)
+		r.response = earlier
+	}
+	return nil
+}
+
+// fail records an error that is an answer. Its headers join those of the
+// response. The status of the first failure stays, also if an after hook reacts
+// with another error or a result.
+func (r *Request) fail(err error) {
+	status := http.StatusFound
+	if e, ok := errors.AsType[*Error](err); ok {
+		status = e.status()
+		if len(e.Header) > 0 {
+			mergeHeader(r.ResponseHeader(), e.Header)
+		}
+	} else if location, ok := RedirectLocation(err); ok {
+		r.ResponseHeader().Set("Location", location)
+	}
+	if !r.failed {
+		r.failed, r.status = true, status
+	}
 }
 
 // isPublic reports whether err is an answer for the client, not a failure.
@@ -285,16 +382,29 @@ func isPublic(err error) bool {
 	return ok
 }
 
-func (a *Auth) runHook(ctx context.Context, r *Request, kind string, h hook) (err error) {
-	route := routeName(r.endpoint.spec())
-	ctx, end := a.trace(ctx, "hook "+kind+" "+route+" "+h.source, map[string]any{
-		"better_auth.hook.type": kind, "http.route": route, "better_auth.context": h.source, "better_auth.operation_id": r.endpoint.spec().Name,
-	})
-	defer func() { end(err) }()
-	return h.run(ctx, r)
+// publicResponse returns the response for an error that isPublic.
+func publicResponse(err error) (*Response, bool) {
+	if e, ok := errors.AsType[*Error](err); ok {
+		res := e.response()
+		mergeHeader(res.Header, e.Header)
+		return res, true
+	}
+	if location, ok := RedirectLocation(err); ok {
+		return &Response{Status: http.StatusFound, Header: http.Header{"Content-Type": {"application/json"}, "Location": {location}}}, true
+	}
+	return nil, false
+}
+
+func (a *Auth) runHook(ctx context.Context, r *Request, kind string, h hook) error {
+	ctx, end := a.traceHook(ctx, r, kind, h.source)
+	err := h.run(ctx, r)
+	end(err)
+	return err
 }
 
 func (a *Auth) handle(ctx context.Context, r *Request) (out any, err error) {
+	ctx, end := a.traceEndpoint(ctx, r, "handler")
+	defer func() { end(err) }()
 	s := r.endpoint.spec()
 	in, err := r.endpoint.decode(bind.Source{Body: r.body, HasBody: r.hasBody, Query: r.Query, Path: r.Params})
 	if err != nil {
@@ -319,32 +429,16 @@ func (a *Auth) handle(ctx context.Context, r *Request) (out any, err error) {
 		r.ResponseHeader().Set("Cache-Control", "no-store")
 		r.ResponseHeader().Set("Pragma", "no-cache")
 	}
-	ctx, end := a.trace(ctx, "handler "+routeName(s), map[string]any{"http.route": routeName(s), "better_auth.operation_id": s.Name})
-	defer func() { end(err) }()
 	return r.endpoint.run(ctx, r, in)
 }
 
 // call runs an endpoint for Endpoint.Call.
 func (a *Auth) call(ctx context.Context, e AnyEndpoint, src bind.Source, o *callOptions) (any, error) {
-	s := e.spec()
-	r := &Request{
-		auth: a, endpoint: e, HTTP: o.request, Header: o.header, Path: s.Path,
-		body: src.Body, hasBody: src.HasBody, Query: src.Query, Params: src.Path,
-	}
-	switch {
-	case o.request != nil:
-		r.Method = o.request.Method
-	case len(s.Methods) > 0:
-		r.Method = s.Methods[0]
-	}
-	if r.Header != nil {
-		r.Header = r.Header.Clone()
-		r.jar = cookie.FromHeader(r.Header)
-	}
-	if err := a.resolveCall(ctx, r); err != nil {
+	ctx, r, err := a.newCall(ctx, e, src, o)
+	if err != nil {
 		return nil, err
 	}
-	out, err := a.run(context.WithValue(ctx, requestKey{}, r), r)
+	out, err := a.run(ctx, r)
 	if o.writer != nil {
 		mergeHeader(o.writer.Header(), r.response)
 	}
@@ -354,81 +448,155 @@ func (a *Auth) call(ctx context.Context, e AnyEndpoint, src bind.Source, o *call
 	return out, err
 }
 
+// newCall returns the request state of a call from Go and its context.
+func (a *Auth) newCall(ctx context.Context, e AnyEndpoint, src bind.Source, o *callOptions) (context.Context, *Request, error) {
+	if err := a.checkSchema(ctx); err != nil {
+		return nil, nil, err
+	}
+	s := e.spec()
+	r := &Request{
+		auth: a, endpoint: e, HTTP: o.request, Header: o.header.Clone(), ownHeader: true, Path: s.Path,
+		body: src.Body, hasBody: src.HasBody, Query: src.Query, Params: src.Path,
+	}
+	switch {
+	case o.request != nil:
+		r.Method = o.request.Method
+		if r.Header == nil {
+			r.Header = http.Header{}
+		}
+	case len(s.Methods) > 0:
+		r.Method = s.Methods[0]
+	}
+	r.jar = cookie.FromHeader(r.Header)
+	ctx = context.WithValue(ctx, requestKey{}, r)
+	if err := a.resolveCall(ctx, r); err != nil {
+		return nil, nil, err
+	}
+	return ctx, r, nil
+}
+
+// redispatch runs another endpoint on behalf of a request in progress.
+func (a *Auth) redispatch(ctx context.Context, outer *Request, e AnyEndpoint, src bind.Source) (any, error) {
+	r := *outer
+	if r.values == nil { // shared, so that both see what the other one stores
+		r.values = map[any]any{}
+		outer.values = r.values
+	}
+	r.endpoint, r.Path = e, e.spec().Path
+	r.body, r.hasBody, r.Query, r.Params = src.Body, src.HasBody, src.Query, src.Path
+	r.raw, r.input, r.result, r.err, r.respond = nil, nil, nil, nil, nil
+	r.response, r.status, r.failed, r.halted, r.ownHeader = nil, 0, false, false, false
+	out, err := a.run(context.WithValue(ctx, requestKey{}, &r), &r)
+	if len(r.response) > 0 {
+		// What the error carries is added when the outer endpoint returns it.
+		if _, ok := RedirectLocation(err); ok {
+			delete(r.response, "Location")
+		}
+		if e, ok := err.(*Error); ok && len(e.Header) > 0 {
+			c := *e
+			c.Header = nil
+			err = &c
+		}
+		mergeHeader(outer.ResponseHeader(), r.response)
+	}
+	return out, err
+}
+
 // resolveCall is resolve for calls that may have no HTTP request.
 func (a *Auth) resolveCall(ctx context.Context, r *Request) error {
-	if r.HTTP != nil || a.staticBaseURL != "" {
-		return a.resolve(ctx, r)
-	}
-	if r.Header != nil {
-		host := http.Request{Header: r.Header, Host: r.Header.Get("Host"), URL: &url.URL{}}
-		if u, err := a.base.Resolve(&host); err == nil {
-			r.baseURL = u
-			r.origins, err = a.resolveOrigins(ctx, &host)
+	unresolved := func(err error) error {
+		if _, ok := errors.AsType[*Error](err); ok || err == nil {
 			return err
 		}
+		return Status(http.StatusInternalServerError, "Could not resolve the base URL of this call: "+err.Error()).Because(err)
 	}
-	if d := a.config.DynamicBaseURL; d != nil && d.Fallback == "" {
-		return Status(http.StatusInternalServerError, "Dynamic baseURL could not be resolved for this call. Pass WithRequest or WithHeader, or configure DynamicBaseURL.Fallback.")
+	if r.HTTP != nil || a.staticBaseURL != "" {
+		return unresolved(a.resolve(ctx, r))
 	}
-	if a.config.DynamicBaseURL != nil {
-		u, err := a.base.Resolve(&http.Request{URL: &url.URL{}, Header: http.Header{}})
+	req := requestForHeader(r.Header)
+	if req != nil {
+		u, err := a.base.Resolve(req)
 		if err != nil {
-			return err
+			return unresolved(err)
+		}
+		r.baseURL = u
+	} else if d := a.config.DynamicBaseURL; d != nil {
+		u, err := a.base.Static()
+		if err != nil {
+			return Status(http.StatusInternalServerError, "Dynamic baseURL could not be resolved for this call. Pass WithRequest or WithHeader, or set DynamicBaseURL.Fallback.")
 		}
 		r.baseURL = u
 	}
 	var err error
-	r.origins, err = a.resolveOrigins(ctx, nil)
+	r.origins, err = a.resolveOrigins(ctx, req)
 	return err
 }
 
-// report logs an unexpected error and returns the response for it.
-func (a *Auth) report(ctx context.Context, err error) *Response {
-	if e, ok := errors.AsType[*Error](err); ok {
-		a.handleError(ctx, err)
-		res := e.response()
-		mergeHeader(res.Header, e.Header)
-		return res
+// requestForHeader returns a request that stands for a call that only has
+// headers, or nil if they do not name a host.
+func requestForHeader(h http.Header) *http.Request {
+	host := h.Get("Host")
+	if host == "" && h.Get("X-Forwarded-Host") == "" {
+		return nil
 	}
-	a.handleError(ctx, err)
-	if a.config.OnError.Propagate {
+	req := &http.Request{Method: http.MethodGet, Header: h, Host: host, URL: &url.URL{Path: "/"}}
+	if !netx.IsLoopbackHost(host) {
+		req.TLS = &tls.ConnectionState{} // public servers use HTTPS
+	}
+	return req
+}
+
+// report hands an error to the application and returns the response for it.
+func (a *Auth) report(ctx context.Context, err error) *Response {
+	res, public := publicResponse(err)
+	if !public && a.config.OnError.Propagate {
 		panic(err)
 	}
-	return &Response{Status: http.StatusInternalServerError, Header: http.Header{}}
+	a.handleError(ctx, err)
+	if !public {
+		return &Response{Status: http.StatusInternalServerError, Header: http.Header{}}
+	}
+	return res
 }
 
 func (a *Auth) handleError(ctx context.Context, err error) {
+	if _, ok := RedirectLocation(err); ok {
+		return
+	}
 	if a.config.OnError.Handle != nil {
 		a.config.OnError.Handle(ctx, err)
+		return
+	}
+	if e, ok := errors.AsType[*Error](err); ok && e.status() < 500 {
+		a.log.DebugContext(ctx, "request refused", "status", e.status(), "error", err)
+		return
+	}
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		a.log.DebugContext(ctx, "client went away", "error", err)
 		return
 	}
 	a.log.ErrorContext(ctx, "request failed", "error", err)
 }
 
-func routeName(s *Spec) string {
-	if s.Path == "" {
-		return "/:virtual"
-	}
-	return s.Path
-}
+const exposeHeaders = "Access-Control-Expose-Headers"
 
 // mergeHeader copies headers into dst. Cookies are added, the names in
 // Access-Control-Expose-Headers are united, everything else is replaced.
 func mergeHeader(dst, src http.Header) {
 	for name, values := range src {
-		switch http.CanonicalHeaderKey(name) {
+		switch name = http.CanonicalHeaderKey(name); name {
 		case "Set-Cookie":
-			dst["Set-Cookie"] = append(slices.Clip(dst["Set-Cookie"]), values...)
-		case "Access-Control-Expose-Headers":
-			names := splitList(dst.Get(name))
+			dst[name] = append(slices.Clip(dst[name]), values...)
+		case exposeHeaders:
+			names := splitList(strings.Join(dst[name], ","))
 			for _, n := range splitList(strings.Join(values, ",")) {
 				if !slices.ContainsFunc(names, func(o string) bool { return strings.EqualFold(o, n) }) {
 					names = append(names, n)
 				}
 			}
-			dst.Set(name, strings.Join(names, ", "))
+			dst[name] = []string{strings.Join(names, ", ")}
 		default:
-			dst[http.CanonicalHeaderKey(name)] = slices.Clone(values)
+			dst[name] = slices.Clone(values)
 		}
 	}
 }

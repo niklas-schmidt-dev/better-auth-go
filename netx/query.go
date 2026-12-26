@@ -119,6 +119,10 @@ func appendForm(buf []byte, s string) []byte {
 	return buf
 }
 
+// EscapeComponent escapes a query value or path segment like the JavaScript
+// function encodeURIComponent.
+func EscapeComponent(s string) string { return percentEncode(s, componentSet) }
+
 var errAmbiguousURL = errors.New("netx: not an absolute or root-relative URL")
 
 // AppendQuery adds parameters before the fragment of an absolute or

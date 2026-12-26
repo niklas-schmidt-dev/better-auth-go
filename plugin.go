@@ -78,7 +78,8 @@ func (reg *Registry) Tables(tables ...*db.Table) {
 	reg.auth.tables = append(reg.auth.tables, tables...)
 }
 
-// Before runs h before matching endpoints. It sees the undecoded body.
+// Before runs h before matching endpoints. It sees the undecoded body. Hooks of
+// the configuration run first, then those of plugins in their order.
 func (reg *Registry) Before(match Matcher, h HookFunc) {
 	reg.auth.before = append(reg.auth.before, hook{"plugin:" + reg.plugin, match, h})
 }
@@ -89,23 +90,28 @@ func (reg *Registry) After(match Matcher, h HookFunc) {
 }
 
 // Middleware runs m for HTTP requests to paths that match the pattern, before
-// all hooks. The pattern may contain the wildcards of netx.Glob.
+// all hooks and in the order of registration. The pattern may contain the
+// wildcards of netx.Glob.
 func (reg *Registry) Middleware(pattern string, m Middleware) {
-	reg.auth.middleware = append(reg.auth.middleware, pathMiddleware{reg.plugin, netx.ParseGlob(pattern), m})
+	reg.auth.middleware = append(reg.auth.middleware, pathMiddleware{reg.plugin, pattern, netx.ParseGlob(pattern), m})
 }
 
 // Interceptor sees an HTTP request before it is routed. It may return another
-// request, or a response to answer right away. Both may be nil.
+// request, or a response to answer right away. Both may be nil. Its context leads
+// to a [Request] with the base URL and the path; see [RequestFrom]. The body of
+// the request is not read yet: an interceptor that reads it has to return a
+// request with an equal one.
 type Interceptor func(ctx context.Context, r *http.Request) (*http.Request, *Response, error)
 
 // OnRequest adds an interceptor for requests.
 func (reg *Registry) OnRequest(f Interceptor) {
-	reg.auth.onRequest = append(reg.auth.onRequest, f)
+	reg.auth.onRequest = append(reg.auth.onRequest, requestFunc{reg.plugin, f})
 }
 
-// OnResponse adds a function that may change every HTTP response.
+// OnResponse adds a function that may change every HTTP response, except those of
+// disabled paths, rate limits and interceptors.
 func (reg *Registry) OnResponse(f func(ctx context.Context, r *http.Request, res *Response) error) {
-	reg.auth.onResponse = append(reg.auth.onResponse, f)
+	reg.auth.onResponse = append(reg.auth.onResponse, responseFunc{reg.plugin, f})
 }
 
 // RateLimit limits the paths for which match returns true.
@@ -115,7 +121,7 @@ func (reg *Registry) RateLimit(match func(path string) bool, window time.Duratio
 
 // DatabaseHooks adds hooks around writes to the core tables.
 func (reg *Registry) DatabaseHooks(h DatabaseHooks) {
-	reg.auth.dbHooks = append(reg.auth.dbHooks, h)
+	reg.auth.dbHooks = append(reg.auth.dbHooks, sourcedHooks{"plugin:" + reg.plugin, h})
 }
 
 // Providers adds identity providers for social sign-in.
@@ -167,9 +173,20 @@ type hook struct {
 }
 
 type pathMiddleware struct {
+	plugin  string
+	pattern string
+	glob    *netx.Glob
+	run     Middleware
+}
+
+type requestFunc struct {
 	plugin string
-	glob   *netx.Glob
-	run    Middleware
+	run    Interceptor
+}
+
+type responseFunc struct {
+	plugin string
+	run    func(ctx context.Context, r *http.Request, res *Response) error
 }
 
 type pathLimit struct {

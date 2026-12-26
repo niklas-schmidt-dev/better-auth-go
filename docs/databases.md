@@ -1,0 +1,161 @@
+# Databases
+
+An adapter connects the server to a database. Each one takes a connection pool
+or client that the application creates and closes. The snippets here are
+shortened; every package has a complete, compiled one in its `example_test.go`.
+
+| Database | Package | Client | Migrations |
+|---|---|---|---|
+| PostgreSQL | `adapters/postgres` | pgx pool, or `database/sql` | yes |
+| MySQL 8 | `adapters/mysql` | `database/sql` | yes |
+| SQLite 3.35 | `adapters/sqlite` | `database/sql` | yes |
+| SQL Server | `adapters/mssql` | `database/sql` | yes |
+| MongoDB | `adapters/mongodb` | mongo-driver v2 | indexes only |
+| memory | `adapters/memory` | | not needed |
+
+Tables, columns and stored values are those of the TypeScript server, so both
+can work on the same database. Names can be changed and columns added, see
+[configuration.md](configuration.md#tables-and-columns).
+
+## Migrations
+
+`betterauth.New` never changes the database. `auth.PlanMigration` compares it
+with the configuration, including the tables of plugins, and returns a
+`*db.Migration`:
+
+- `Statements` are the commands that bring it up to date. Empty means there is
+  nothing to do.
+- `Unsafe` lists changes that existing rows would not survive, such as a
+  required column without a default. `Apply` then changes nothing and returns
+  `db.ErrUnsafeMigration`.
+- `Problems` lists differences that no statement repairs.
+- `Apply(ctx)` runs the statements. On PostgreSQL, SQLite and SQL Server that
+  happens in one transaction. Several processes may do it at the same time.
+
+`Example_migration` in `adapters/postgres/example_test.go` is a complete
+command.
+
+**In the deployment.** Run that command once before the new version starts, with
+a database user that may change the schema. The user of the server itself then
+needs no such right. If you manage the schema with another tool, print
+`Statements` and put them into a migration of that tool.
+
+**At startup.** For a single small service it is enough to plan and apply right
+after `New`. An unsafe change then keeps the service from starting.
+
+Before the first request the server compares the tables with the configuration.
+If a table or column is missing, all requests fail with an error in the log that
+names it. `Advanced.SkipSchemaCheck` turns that off.
+
+## PostgreSQL
+
+```go
+pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+if err != nil {
+	return err
+}
+defer pool.Close()
+auth, err := betterauth.New(ctx, betterauth.Config{Database: postgres.New(pool)})
+```
+
+- Share the pool with the rest of the application.
+- Tables are found through the `search_path`. `postgres.WithSchema("auth")`
+  puts them into a schema of their own, which the migration creates.
+- `postgres.NewSQL(db)` takes a `*sql.DB`, for example from lib/pq.
+- PgBouncer works in transaction mode. Versions before 1.21 also need
+  `default_query_exec_mode=exec` in the connection string.
+- `postgres.WithoutTransactions()` is for proxies without transactions.
+
+## MySQL
+
+```go
+database, err := sql.Open("mysql", "user:password@tcp(localhost:3306)/app?parseTime=true&interpolateParams=true")
+auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database)})
+```
+
+- Keep the time zone of the connection (`loc`) at UTC. If a TypeScript server
+  with another time zone shares the database, set `loc` to that zone.
+- MySQL commits after every statement that changes the schema. If a migration
+  fails halfway, solve the cause and run it again.
+
+## SQLite
+
+```go
+database, err := sql.Open("sqlite", "file:auth.db?_pragma=journal_mode(wal)&_pragma=foreign_keys(1)")
+auth, err := betterauth.New(ctx, betterauth.Config{Database: sqlite.New(database)})
+```
+
+- Any `database/sql` driver works. The parameters above are those of
+  `modernc.org/sqlite`.
+- An in-memory database lives on one connection, so the adapter limits the pool
+  to one.
+
+## SQL Server
+
+```go
+database, err := sql.Open("sqlserver", "sqlserver://user:password@localhost:1433?database=app")
+auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database)})
+```
+
+- Text columns are `varchar`. Create the database with a UTF-8 collation, such
+  as `Latin1_General_100_CI_AS_SC_UTF8`, or names lose characters.
+- `ALTER DATABASE app SET READ_COMMITTED_SNAPSHOT ON` keeps readers from waiting
+  for writers.
+- A unique constraint allows only one row with NULL. For optional unique columns
+  the migration creates a filtered index instead.
+
+## MongoDB
+
+```go
+client, err := mongo.Connect(options.Client().ApplyURI(uri))
+if err != nil {
+	return err
+}
+defer client.Disconnect(ctx)
+auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"))})
+if err != nil {
+	return err
+}
+defer auth.Close(ctx) // before the client disconnects
+```
+
+- Ids are ObjectIds, or UUIDs with `Advanced.IDs: db.UUIDs`. `db.SerialIDs` is
+  not supported.
+- Transactions are used if the deployment is a replica set or a sharded cluster.
+  A standalone server has none: when an operation fails halfway, the completed
+  steps stay. `mongodb.WithoutTransactions()` forces that behavior.
+- Collections need no migration, but unique values depend on indexes. The first
+  statement creates missing ones. On a collection that holds documents this
+  happens in the background, and a failure, for example because of existing
+  duplicates, is only logged. Run the migration in the deployment to find out
+  earlier.
+- There are no foreign keys. The server deletes the sessions and accounts of a
+  user itself; plugins of your own have to do the same.
+
+## Redis
+
+Redis is not a database adapter but the secondary storage:
+
+```go
+client := goredis.NewClient(&goredis.Options{Addr: "localhost:6379"})
+auth, err := betterauth.New(ctx, betterauth.Config{
+	Database:         postgres.New(pool),
+	SecondaryStorage: redis.New(client),
+})
+```
+
+- Sessions, verification values and rate limit counters then live in Redis
+  only. Set `Session.StoreInDatabase` and `Verification.StoreInDatabase` to keep
+  them in the database as well.
+- Rate limits hold across all instances of the server. Without Redis each
+  instance counts for itself, unless `RateLimit.Storage` is
+  `betterauth.RateLimitDatabase`.
+- Keys start with `better-auth:`. Applications that share a server need
+  different prefixes: `redis.WithPrefix("shop:auth:")`.
+- Clusters, rings and Sentinel work, since every operation touches one key.
+- Do not let Redis evict keys (`maxmemory-policy noeviction`), or users are
+  signed out at random.
+- `Clear` deletes all keys with the prefix and `Keys` lists them.
+
+Other stores need the five methods of `db.KV`. `db.NewMemoryKV()` is one for
+tests and single instances, and `dbtest.TestKV` checks an implementation.

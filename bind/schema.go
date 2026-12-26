@@ -84,6 +84,9 @@ type Parameter struct {
 	In       string  `json:"in"`
 	Required bool    `json:"required,omitzero"`
 	Schema   *Schema `json:"schema"`
+	// Choice marks a parameter that belongs to one alternative of a union. The
+	// open-api plugin of the JavaScript implementation does not list those.
+	Choice bool `json:"-"`
 }
 
 // Schemaer is implemented by types that describe their own JSON form.
@@ -112,8 +115,34 @@ func (p *Plan[T]) Parameters() []Parameter {
 		for _, f := range p.query.fields {
 			list = append(list, Parameter{Name: f.name, In: "query", Schema: f.node.schema(nil)})
 		}
+		for _, c := range p.query.choices {
+			for _, f := range choiceFields(c.node) {
+				if !slices.ContainsFunc(list, func(o Parameter) bool { return o.In == "query" && o.Name == f.name }) {
+					list = append(list, Parameter{Name: f.name, In: "query", Schema: f.node.schema(nil), Choice: true})
+				}
+			}
+		}
 	}
 	return list
+}
+
+// choiceFields returns the fields of all alternatives.
+func choiceFields(n node) []field {
+	switch n := n.(type) {
+	case *objectNode:
+		return n.fields
+	case *pointerNode:
+		return choiceFields(n.elem)
+	case *validateNode:
+		return choiceFields(n.node)
+	case *unionNode:
+		var all []field
+		for _, a := range n.alternatives {
+			all = append(all, choiceFields(a.node)...)
+		}
+		return all
+	}
+	return nil
 }
 
 // describedNode adds to the schema of a field.

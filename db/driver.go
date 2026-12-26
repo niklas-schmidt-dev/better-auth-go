@@ -190,7 +190,8 @@ type Delete struct {
 }
 
 // Opener connects a backend to a resolved schema. It is the type of the
-// Database configuration field.
+// Database configuration field. A Driver with work in the background is an
+// io.Closer as well; closing it leaves the connections of the application open.
 type Opener interface {
 	Open(ctx context.Context, opts OpenOptions) (Driver, error)
 }
@@ -261,6 +262,9 @@ func (i IDs) UUID() bool { return i.mode == idUUID }
 
 // Database reports whether a default in the database generates ids.
 func (i IDs) Database() bool { return i.mode == idDatabase }
+
+// Custom reports whether a function supplied by the application generates ids.
+func (i IDs) Custom() bool { return i.mode == idCustom }
 
 // CustomIDs calls generate with the schema key of the table for every insert.
 func CustomIDs(generate func(table string) string) IDs {

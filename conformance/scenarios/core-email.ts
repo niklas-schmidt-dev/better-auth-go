@@ -1,3 +1,4 @@
+import { SignJWT } from "jose";
 import { password, scenario } from "../src/scenario.ts";
 
 scenario("basic", "sign up, get session, sign out, sign in", async (t) => {
@@ -386,4 +387,63 @@ scenario("restricted", "sign-up, linking and paths are off", async (t) => {
 	await browser.request("//list-sessions");
 	await browser.request("/list-sessions/");
 	await browser.request("/sign-in/email", { json: { email: "ada@example.com", password, callbackURL: "https://app.example.com" } });
+});
+
+scenario("email-at-once", "sign up twice with a synthetic user of the application", async (t) => {
+	const browser = t.browser();
+	const body = { email: "ada@example.com", password, name: "Ada", invitedBy: "bob", note: "internal" };
+	const first = t.data(await browser.client.signUp.email(body));
+	const second = t.data(await browser.client.signUp.email({ ...body, name: "Imposter", image: "https://app.example.com/x.png" }));
+	t.check(Object.keys(first.user).sort().join() === Object.keys(second.user).sort().join(), "both have the same members");
+	for (const extra of [{}, { invitedBy: null }, { score: 7 }, { nickname: "x" }]) {
+		await browser.request("/sign-up/email", { json: { email: "ada@example.com", password, name: "Ada", ...extra }, label: `known ${JSON.stringify(extra)}` });
+		await browser.request("/sign-up/email", { json: { email: `${Object.keys(extra)[0] ?? "none"}@example.com`, password, name: "Ada", ...extra }, label: `new ${JSON.stringify(extra)}` });
+	}
+	t.check(!browser.jar.size, "nobody is signed in");
+});
+
+scenario("email-at-once", "change an unverified address at once", async (t) => {
+	const browser = t.browser();
+	for (const email of ["ada@example.com", "taken@example.com"]) t.data(await browser.client.signUp.email({ email, password, name: "Ada" }));
+	t.data(await browser.client.signIn.email({ email: "ada@example.com", password, rememberMe: false }));
+	t.data(await browser.client.changeEmail({ newEmail: "taken@example.com" }));
+	t.data(await browser.client.changeEmail({ newEmail: "Byron@example.com", callbackURL: "/settings?a=1&b=2" }));
+	t.check(t.data(await browser.client.getSession()).user.email === "byron@example.com", "changed");
+	t.error(await browser.client.signIn.email({ email: "ada@example.com", password }));
+	const mail = await t.mail("verification-email");
+	t.status(await t.browser().open(mail.url), 302);
+	t.check((await t.db.row("user", { email: "byron@example.com" })).emailVerified, "verified");
+	t.data(await browser.client.getSession({ query: { disableCookieCache: true } }));
+	t.data(await browser.client.changeEmail({ newEmail: "third@example.com" }));
+	t.check(t.data(await browser.client.getSession()).user.email === "byron@example.com", "a verified address needs a proof");
+	const change = await t.mail("verification-email", (m) => m.to === "third@example.com");
+	const reply = t.status(await browser.request(`/verify-email?token=${change.token}`), 200);
+	t.check(t.data(await browser.client.getSession()).user.email === "third@example.com", "changed");
+	t.observe("body", reply.body);
+});
+
+scenario("email-at-once", "tokens of older versions and foreign tokens", async (t) => {
+	const browser = t.browser();
+	for (const email of ["ada@example.com", "bob@example.com"]) t.data(await browser.client.signUp.email({ email, password, name: "Ada" }));
+	const { user } = t.data(await browser.client.signIn.email({ email: "ada@example.com", password }));
+	const verify = async (label: string, claims: Record<string, unknown>, options: { secret?: string; alg?: string; expiresIn?: number; callbackURL?: string } = {}) => {
+		const { secret = t.secret, alg = "HS256", expiresIn = 3600, callbackURL } = options;
+		const now = Math.floor(t.now() / 1000);
+		const token = await new SignJWT(claims).setProtectedHeader({ alg }).setIssuedAt(now).setExpirationTime(now + expiresIn).sign(new TextEncoder().encode(secret));
+		return browser.request(`/verify-email?token=${token}${callbackURL ? `&callbackURL=${encodeURIComponent(callbackURL)}` : ""}`, { label });
+	};
+	await verify("other secret", { email: "ada@example.com" }, { secret: "another-secret-0123456789-abcdefghijklmnopqrstuvwxyz" });
+	await verify("other algorithm", { email: "ada@example.com" }, { alg: "HS512" });
+	await verify("unknown address", { email: "nobody@example.com" }, { callbackURL: "/done?a=%2F&b#top" });
+	await verify("another user", { email: "ada@example.com", userId: "x" });
+	await verify("change without user", { email: "ada@example.com", updateTo: "new@example.com" });
+	await verify("change of an unknown user", { email: "ada@example.com", updateTo: "new@example.com", userId: "x" });
+	await verify("change of another address", { email: "bob@example.com", updateTo: "new@example.com", userId: user.id });
+	await verify("change of an unverified user", { email: "ada@example.com", updateTo: "new@example.com", userId: user.id, requestType: "change-email-verification" });
+	await verify("change without a purpose", { email: "new@example.com", updateTo: "newer@example.com", userId: user.id });
+	t.check(t.data(await browser.client.getSession()).user.email === "newer@example.com", "changed");
+	t.status(await browser.open((await t.mail("verification-email", (m) => m.to === "newer@example.com")).url), 302);
+	await verify("confirmation", { email: "newer@example.com", updateTo: "newest@example.com", userId: user.id, requestType: "change-email-confirmation" });
+	await verify("verified without user", { email: "newer@example.com" });
+	await verify("without user", { email: "bob@example.com" });
 });

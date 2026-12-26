@@ -2,99 +2,207 @@ package betterauth
 
 import (
 	"bytes"
+	"cmp"
 	"io"
+	"maps"
 	"mime/multipart"
+	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // routes finds endpoints by method and path. Unlike http.ServeMux it neither
-// redirects nor answers 405, since clients expect 404 for both.
+// redirects nor answers 405 nor decodes the path, since clients expect 404 for
+// all of these.
 type routes struct {
-	static map[string]AnyEndpoint // "GET /ok"
-	params []paramRoute
+	static map[routeKey]*route // without parameters
+	root   routeNode
 }
 
-type paramRoute struct {
-	method   string
-	segments []string // "{name}" matches one segment
+type routeKey struct{ method, path string }
+
+// routeNode is a position in the tree of path segments. A literal segment wins
+// over a parameter, as long as the rest of the path matches too.
+type routeNode struct {
+	static map[string]*routeNode
+	param  *routeNode
+	leaves map[string]*route // by method
+}
+
+type route struct {
 	endpoint AnyEndpoint
+	names    []string // of the parameters
+	slash    bool     // the path ends with a slash
 }
 
-func newRoutes(endpoints map[string]AnyEndpoint) routes {
-	rt := routes{static: map[string]AnyEndpoint{}}
-	names := make([]string, 0, len(endpoints))
-	for name := range endpoints {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		e := endpoints[name]
+// newRoutes builds the table. Of several endpoints with one route the first one
+// wins.
+func newRoutes(endpoints []AnyEndpoint) routes {
+	rt := routes{static: map[routeKey]*route{}}
+	for _, e := range endpoints {
 		s := e.spec()
-		if s.Path == "" || s.ServerOnly {
+		if !routable(s) {
 			continue
 		}
-		for _, method := range s.Methods {
-			if strings.Contains(s.Path, "{") {
-				rt.params = append(rt.params, paramRoute{method, strings.Split(s.Path, "/"), e})
+		leaf := &route{endpoint: e, slash: strings.HasSuffix(s.Path, "/")}
+		node := &rt.root
+		for _, segment := range splitPath(s.Path) {
+			if name, ok := parameterName(segment); ok {
+				leaf.names = append(leaf.names, name)
+				if node.param == nil {
+					node.param = &routeNode{}
+				}
+				node = node.param
 				continue
 			}
-			rt.static[method+" "+s.Path] = e
+			next := node.static[segment]
+			if next == nil {
+				next = &routeNode{}
+				if node.static == nil {
+					node.static = map[string]*routeNode{}
+				}
+				node.static[segment] = next
+			}
+			node = next
+		}
+		for _, method := range s.Methods {
+			if node.leaves[method] != nil {
+				continue
+			}
+			if node.leaves == nil {
+				node.leaves = map[string]*route{}
+			}
+			node.leaves[method] = leaf
+			if len(leaf.names) == 0 {
+				rt.static[routeKey{method, strings.TrimSuffix(s.Path, "/")}] = leaf
+			}
 		}
 	}
 	return rt
 }
 
-func (rt *routes) find(method, path string) (AnyEndpoint, map[string]string) {
-	if e, ok := rt.static[method+" "+path]; ok {
-		return e, nil
+func routable(s *Spec) bool { return s.Path != "" && !s.ServerOnly }
+
+func parameterName(segment string) (string, bool) {
+	name, ok := strings.CutPrefix(segment, "{")
+	return strings.TrimSuffix(name, "}"), ok
+}
+
+func splitPath(path string) []string {
+	path = strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
+	if path == "" {
+		return nil
 	}
-	segments := strings.Split(path, "/")
-	for _, p := range rt.params {
-		if p.method != method || len(p.segments) != len(segments) {
-			continue
+	return strings.Split(path, "/")
+}
+
+// find returns the endpoint for a path and its parameters, which stay
+// percent-encoded. A trailing slash has to be the same as in the route unless
+// ignoreSlash is set.
+func (rt *routes) find(method, path string, ignoreSlash bool) (AnyEndpoint, map[string]string) {
+	var values []string
+	leaf := rt.static[routeKey{method, strings.TrimSuffix(path, "/")}]
+	if leaf == nil {
+		leaf, values = rt.root.find(method, splitPath(path), nil)
+	}
+	if leaf == nil || !ignoreSlash && leaf.slash != strings.HasSuffix(path, "/") {
+		return nil, nil
+	}
+	if len(values) == 0 {
+		return leaf.endpoint, nil
+	}
+	params := make(map[string]string, len(values))
+	for i, name := range leaf.names {
+		params[name] = values[i]
+	}
+	return leaf.endpoint, params
+}
+
+func (n *routeNode) find(method string, segments, values []string) (*route, []string) {
+	if len(segments) == 0 {
+		return n.leaves[method], values
+	}
+	if next := n.static[segments[0]]; next != nil {
+		if leaf, found := next.find(method, segments[1:], values); leaf != nil {
+			return leaf, found
 		}
-		if params, ok := p.match(segments); ok {
-			return p.endpoint, params
-		}
+	}
+	if n.param != nil && segments[0] != "" {
+		return n.param.find(method, segments[1:], append(slices.Clip(values), segments[0]))
 	}
 	return nil, nil
 }
 
-func (p *paramRoute) match(segments []string) (map[string]string, bool) {
-	params := map[string]string{}
-	for i, want := range p.segments {
-		if name, ok := strings.CutPrefix(want, "{"); ok {
-			if segments[i] == "" {
-				return nil, false
+// requestPath returns the path of a request the way browsers and the JavaScript
+// server see it: percent-encoded and without dot segments.
+func requestPath(u *url.URL) string {
+	path := u.EscapedPath()
+	for i := range len(path) {
+		switch c := path[i]; {
+		case c == '/' && i+1 < len(path) && (path[i+1] == '.' || path[i+1] == '%'),
+			c <= ' ', c >= 0x7f, strings.IndexByte("\"<>\\^`{|}", c) >= 0:
+			if normal, err := netx.ParseURL("http://localhost" + path); err == nil {
+				return normal.Path
 			}
-			params[strings.TrimSuffix(name, "}")] = segments[i]
-		} else if want != segments[i] {
-			return nil, false
+			return path
 		}
 	}
-	return params, true
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+
+// basePath returns the path of a base URL without a trailing slash.
+func basePath(baseURL string) string {
+	_, rest, _ := strings.Cut(baseURL, "://")
+	i := strings.IndexByte(rest, '/')
+	if i < 0 {
+		return ""
+	}
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		rest = rest[:max(i, end)]
+	}
+	return strings.TrimRight(rest[i:], "/")
+}
+
+// routePath returns path below base without trailing slashes, for comparing it
+// with configured paths. It is "/" for the base path itself.
+func routePath(path, base string) string {
+	path = strings.TrimRight(path, "/")
+	if rest, ok := strings.CutPrefix(path, base); ok && (rest == "" || rest[0] == '/') {
+		path = rest
+	}
+	return cmp.Or(path, "/")
 }
 
 func sameRoute(a, b *Spec) bool {
-	return a.Path == b.Path && a.ServerOnly == b.ServerOnly && slices.Equal(slices.Sorted(slices.Values(a.Methods)), slices.Sorted(slices.Values(b.Methods)))
+	if !routable(a) || !routable(b) {
+		return routable(a) == routable(b)
+	}
+	methods := func(s *Spec) []string { return slices.Compact(slices.Sorted(slices.Values(s.Methods))) }
+	return a.Path == b.Path && slices.Equal(methods(a), methods(b))
 }
 
-// warnConflicts logs plugins whose endpoints share a route.
+// warnConflicts logs endpoints that are out of reach, because an earlier one has
+// the same route.
 func (a *Auth) warnConflicts() {
 	owners := map[string][]string{}
-	for _, e := range a.Endpoints() {
+	for _, e := range a.orderedEndpoints() {
 		s := e.spec()
-		if s.Path == "" || s.ServerOnly || e.Plugin() == "" {
+		if !routable(s) {
 			continue
 		}
-		for _, m := range s.Methods {
-			owners[m+" "+s.Path] = append(owners[m+" "+s.Path], e.Plugin())
+		for _, m := range slices.Compact(slices.Sorted(slices.Values(s.Methods))) {
+			owners[m+" "+s.Path] = append(owners[m+" "+s.Path], cmp.Or(e.Plugin(), "core"))
 		}
 	}
-	for route, plugins := range owners {
-		if len(plugins) > 1 {
-			a.log.Error("several plugins use the same route", "route", route, "plugins", plugins)
+	for _, route := range slices.Sorted(maps.Keys(owners)) {
+		if plugins := owners[route]; len(plugins) > 1 {
+			a.log.Error("several endpoints have the same route and only the first one is served; use one of the plugins, or give them different paths",
+				"route", route, "plugins", slices.Compact(plugins))
 		}
 	}
 }

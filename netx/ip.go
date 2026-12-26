@@ -102,7 +102,6 @@ func parseIPv6(s string) (ip ipv6, ok bool) {
 			ip[piece] = binary.BigEndian.Uint16(b[:])
 			ip[piece+1] = binary.BigEndian.Uint16(b[2:])
 			piece += 2
-			i = len(s)
 			break
 		}
 		if i < len(s) {

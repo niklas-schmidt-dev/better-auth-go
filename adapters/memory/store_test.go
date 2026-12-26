@@ -105,9 +105,8 @@ func randomHistory(t *testing.T, r *rand.Rand) {
 	}
 
 	type open struct {
-		tx    db.Tx
-		rows  map[string]modelRow
-		wrote bool
+		tx   db.Tx
+		rows map[string]modelRow
 	}
 	var txs []*open
 	for range 400 {

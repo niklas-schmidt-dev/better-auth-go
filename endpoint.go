@@ -1,9 +1,14 @@
 package betterauth
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
@@ -21,7 +26,7 @@ type Spec struct {
 	Path string
 	// ServerOnly keeps an endpoint that has a path off the HTTP server.
 	ServerOnly bool
-	// Use runs after the input is decoded and before the handler.
+	// Use runs after the input is decoded and before the handler, in order.
 	Use []Middleware
 	// NeedsHeader and NeedsRequest refuse calls from Go that pass none.
 	NeedsHeader  bool
@@ -60,6 +65,7 @@ type Endpoint[In, Out any] struct {
 	s       Spec
 	plan    *bind.Plan[In]
 	handler Handler[In, Out]
+	path    string // see AnyEndpoint.route
 	auth    *Auth
 	plugin  string
 }
@@ -81,7 +87,7 @@ type SuccessResult struct {
 // NewEndpoint creates an endpoint. It panics if the tags of In are invalid,
 // which is a programming error.
 func NewEndpoint[In, Out any](spec Spec, h Handler[In, Out]) *Endpoint[In, Out] {
-	return &Endpoint[In, Out]{s: spec, plan: bind.MustFor[In](), handler: h}
+	return &Endpoint[In, Out]{s: spec, path: spanPath(spec.Path), plan: bind.MustFor[In](), handler: h}
 }
 
 // AnyEndpoint is an *Endpoint of any type.
@@ -98,6 +104,9 @@ type AnyEndpoint interface {
 	OutputSchema() *bind.Schema
 
 	spec() *Spec
+	// route is the path in the notation of upstream's spans, "/callback/:id".
+	route() string
+	operationID() string
 	attach(a *Auth, plugin string) error
 	decode(bind.Source) (any, error)
 	run(ctx context.Context, r *Request, in any) (any, error)
@@ -120,12 +129,46 @@ func (e *Endpoint[In, Out]) OutputSchema() *bind.Schema { return outputSchema[Ou
 
 func (e *Endpoint[In, Out]) spec() *Spec { return &e.s }
 
+func (e *Endpoint[In, Out]) route() string { return e.path }
+
+func (e *Endpoint[In, Out]) operationID() string { return cmp.Or(e.s.Doc.OperationID, e.s.Name) }
+
 func (e *Endpoint[In, Out]) attach(a *Auth, plugin string) error {
 	if e.auth != nil && e.auth != a {
 		return errAttached
 	}
+	if err := e.s.check(e.plan.ReadsBody()); err != nil {
+		return err
+	}
 	e.auth, e.plugin = a, plugin
 	return nil
+}
+
+// check finds mistakes that would make an endpoint unreachable.
+func (s *Spec) check(readsBody bool) error {
+	switch {
+	case s.Name == "":
+		return errors.New("Spec.Name is empty")
+	case !routable(s):
+		return nil
+	case !strings.HasPrefix(s.Path, "/") || strings.Contains(s.Path, "//"):
+		return fmt.Errorf("path %q must start with a slash and not contain two in a row", s.Path)
+	case len(s.Methods) == 0:
+		return errors.New("an endpoint with a path needs Spec.Methods")
+	case readsBody && !slices.ContainsFunc(s.Methods, hasBody):
+		return errors.New("GET and HEAD requests have no body")
+	}
+	return nil
+}
+
+func hasBody(method string) bool { return method != http.MethodGet && method != http.MethodHead }
+
+// spanPath returns a route in upstream's notation, or "/:virtual" for none.
+func spanPath(path string) string {
+	if path == "" {
+		return "/:virtual"
+	}
+	return strings.NewReplacer("{", ":", "}", "").Replace(path)
 }
 
 func (e *Endpoint[In, Out]) decode(src bind.Source) (any, error) { return e.plan.Decode(src) }
@@ -158,15 +201,44 @@ func (e *Endpoint[In, Out]) Call(ctx context.Context, in In, opts ...CallOption)
 	if err != nil {
 		return zero, err
 	}
-	if out, ok := res.(Out); ok {
+	return convert[Out](res)
+}
+
+// convert returns a result as the type of the endpoint. A hook may have replaced
+// it with another type of the same shape, or with a whole response.
+func convert[Out any](result any) (out Out, err error) {
+	if out, ok := result.(Out); ok {
 		return out, nil
 	}
-	// A hook replaced the result with another type of the same shape.
-	b, err := jsonx.Marshal(res)
+	var b []byte
+	if res, ok := result.(*Response); ok {
+		if b = res.Body; len(b) == 0 {
+			return out, nil
+		}
+	} else if b, err = jsonx.Marshal(result); err != nil {
+		return out, err
+	}
+	return out, jsonx.Unmarshal(b, &out)
+}
+
+// Dispatch runs the endpoint within a request that is being answered, with all
+// hooks, and adds the headers it sets to those of r. It resumes an operation that
+// had to wait for another one, such as an authorization request after sign-in.
+// The endpoint sees the session, the values and the HTTP request of r.
+func (e *Endpoint[In, Out]) Dispatch(ctx context.Context, r *Request, in In) (Out, error) {
+	var zero Out
+	if e.auth == nil {
+		return zero, errDetached
+	}
+	src, err := e.plan.Encode(&in)
 	if err != nil {
 		return zero, err
 	}
-	return zero, jsonx.Unmarshal(b, &zero)
+	res, err := e.auth.redispatch(ctx, r, e, src)
+	if err != nil {
+		return zero, err
+	}
+	return convert[Out](res)
 }
 
 // Invoke calls the handler directly, without hooks, for endpoints that build

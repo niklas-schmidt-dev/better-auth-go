@@ -3,7 +3,7 @@
 // mattn/go-sqlite3.
 //
 //	database, err := sql.Open("sqlite", "file:auth.db?_pragma=journal_mode(wal)")
-//	auth, err := betterauth.New(betterauth.Config{Database: sqlite.New(database)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: sqlite.New(database)})
 //
 // Foreign keys are enforced for the statements of this package even if the
 // connection has them turned off, which is the default of SQLite in Go. Turning

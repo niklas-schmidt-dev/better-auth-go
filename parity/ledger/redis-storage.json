@@ -1,0 +1,13 @@
+[
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "uses GETDEL when it is supported", "go": ["adapters/redis:TestStoredFormat", "adapters/redis:TestKV/suite/GetAndDeleteSingleWinner"]},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "falls back to Lua when GETDEL is unavailable", "go": "adapters/redis:TestWithoutGetDel"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "rethrows GETDEL errors that are not unknown-command errors", "go": "adapters/redis:TestErrors/server"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "increments atomically and sets the ttl only on creation", "go": ["adapters/redis:TestKV/suite/Increment", "adapters/redis:TestKV/suite/IncrementKeepsExpiry"]},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "clears every prefixed key by paging through SCAN", "go": ["adapters/redis:TestKeys", "adapters/redis:TestClearFails"]},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "does not call DEL when clearing an empty store", "go": "adapters/redis:TestKeys"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "propagates a mid-iteration failure, leaving earlier pages deleted", "go": "adapters/redis:TestClearFails"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "lists keys via SCAN, stripping the prefix and deduping across pages", "go": "adapters/redis:TestKeys"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "escapes glob metacharacters in the prefix so SCAN matches it literally", "go": "adapters/redis:TestKeys"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "only sets the ttl on the call that creates the key", "go": "adapters/redis:TestKV/suite/IncrementKeepsExpiry"},
+  {"file": "packages/redis-storage/test/redis-storage.test.ts", "title": "rejects invalid ttl %s before mutating Redis", "go": "adapters/redis:TestKV/suite/IncrementNeedsTTL"}
+]

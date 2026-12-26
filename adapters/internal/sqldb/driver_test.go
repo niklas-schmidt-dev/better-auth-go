@@ -337,7 +337,8 @@ func TestBuffered(t *testing.T) {
 	if err := b.Scan(&s); err == nil {
 		t.Error("too few destinations were accepted")
 	}
-	if b.Next() || b.Next() || b.Scan(&s, &n, &meta, &note) == nil {
+	first, second := b.Next(), b.Next()
+	if first || second || b.Scan(&s, &n, &meta, &note) == nil {
 		t.Error("read past the end")
 	}
 }

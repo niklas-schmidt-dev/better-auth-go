@@ -1,0 +1,12 @@
+[
+  {"file": "packages/better-auth/src/test-utils/test-instance-cleanup-errors.test.ts", "title": "should run the remaining cleanups when one throws", "skip": "runtime-specific: testing.T runs all cleanup functions"},
+  {"file": "packages/better-auth/src/test-utils/test-instance-cleanup-errors.test.ts", "title": "should report every error when several cleanups throw", "skip": "runtime-specific: testing.T runs all cleanup functions"},
+  {"file": "packages/better-auth/src/test-utils/test-instance-cleanup.test.ts", "title": "closes the SQLite database the instance used", "go": "betterauthtest:TestCleanup"},
+  {"file": "packages/better-auth/src/test-utils/test-instance-cleanup.test.ts", "title": "destroys the Postgres pool the instance used", "go": "betterauthtest:TestCleanup", "note": "needs BETTERAUTH_TEST_POSTGRES"},
+  {"file": "packages/better-auth/src/test-utils/test-instance-mongodb.test.ts", "title": "should give each test file its own database", "skip": "not-implemented: betterauthtest offers SQLite, Postgres and memory; the adapter has tests of its own"},
+  {"file": "packages/better-auth/src/test-utils/test-instance-mongodb.test.ts", "title": "should close the client when dropping the database fails", "skip": "not-implemented: betterauthtest offers SQLite, Postgres and memory; the adapter has tests of its own"},
+  {"file": "packages/better-auth/src/test-utils/test-instance.test.ts", "title": "should normalize passwords with NFKC", "go": "betterauthtest:TestHasher"},
+  {"file": "packages/better-auth/src/test-utils/test-instance.test.ts", "title": "should preserve a caller-provided password implementation", "go": "betterauthtest:TestTestUser/own_hasher"},
+  {"file": "packages/better-auth/src/test-utils/test-instance.test.ts", "title": "should migrate and sign in the test user", "skip": "not-implemented: betterauthtest offers SQLite, Postgres and memory; the adapter has tests of its own"},
+  {"file": "packages/better-auth/src/test-utils/test-instance.test.ts", "title": "should give each instance its own database", "skip": "not-implemented: betterauthtest offers SQLite, Postgres and memory; the adapter has tests of its own"}
+]

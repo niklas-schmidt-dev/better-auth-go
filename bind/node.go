@@ -164,9 +164,10 @@ type node interface {
 }
 
 type stringNode struct {
-	checks []check
-	enum   *check // set when oneof takes the place of the type check
-	coerce bool
+	checks  []check
+	enum    *check // set when oneof takes the place of the type check
+	coerce  bool
+	typeMsg string
 }
 
 func (n *stringNode) decode(d *decoder, v any, dst reflect.Value) {
@@ -180,7 +181,11 @@ func (n *stringNode) decode(d *decoder, v any, dst reflect.Value) {
 	}
 	s, ok := v.(string)
 	if !ok {
-		d.wrongType("string", v)
+		issue := typeIssue("string", v, skip)
+		if n.typeMsg != "" {
+			issue.Message = n.typeMsg
+		}
+		d.add(issue)
 	}
 	if len(n.checks) > 0 {
 		s = d.checkString(n.checks, v, s, start)

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
@@ -83,6 +84,8 @@ type provider struct {
 	spec
 	cfg    Config
 	client oauth.Client
+
+	registered sync.Once
 }
 
 // The capabilities of a provider are part of its type, so each combination
@@ -120,11 +123,8 @@ func build(c Config, s spec) oauth.Provider {
 	if s.features&prompt != 0 {
 		s.authorize.Prompt = cmp.Or(c.Prompt, s.authorize.Prompt)
 	}
-	if s.idToken != nil {
-		s.idToken.Keys = jose.NewRemoteKeySet(s.endpoints.Keys, jose.RemoteOptions{Client: c.HTTPClient})
-		if s.idToken.Audiences == nil {
-			s.idToken.Audiences = c.clientIDs()
-		}
+	if s.idToken != nil && s.idToken.Audiences == nil {
+		s.idToken.Audiences = c.clientIDs()
 	}
 	p := &provider{spec: s, cfg: c, client: oauth.Client{
 		ID:                    c.ClientID,
@@ -133,8 +133,8 @@ func build(c Config, s spec) oauth.Provider {
 		AuthorizationEndpoint: s.endpoints.Authorization,
 		TokenEndpoint:         s.endpoints.Token,
 		Auth:                  s.auth,
-		HTTPClient:            c.HTTPClient,
 	}}
+	p.setHTTPClient(c.HTTPClient)
 	refreshes := s.features&noRefresh == 0
 	verifies := s.idToken != nil || s.verifyIDToken != nil || c.VerifyIDToken != nil
 	switch {
@@ -152,6 +152,22 @@ func build(c Config, s spec) oauth.Provider {
 
 func (p *provider) ID() string   { return p.id }
 func (p *provider) Name() string { return p.name }
+
+func (p *provider) setHTTPClient(client *http.Client) {
+	p.cfg.HTTPClient, p.client.HTTPClient = client, client
+	if p.idToken != nil {
+		p.idToken.Keys = jose.NewRemoteKeySet(p.endpoints.Keys, jose.RemoteOptions{Client: client})
+	}
+}
+
+// UseHTTPClient implements [oauth.HTTPClientUser].
+func (p *provider) UseHTTPClient(client *http.Client) {
+	p.registered.Do(func() {
+		if p.cfg.HTTPClient == nil {
+			p.setHTTPClient(client)
+		}
+	})
+}
 
 // Validate implements [oauth.Validator].
 func (p *provider) Validate() error { return p.err }

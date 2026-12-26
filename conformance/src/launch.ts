@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { send } from "./transport.ts";
@@ -22,31 +22,84 @@ export async function resolveProgram(candidate: string, output: string): Promise
 		throw new Error(`${source} contains no Go files yet. Use --candidate reference to check the harness itself.`);
 	}
 	const binary = join(output, "goserver");
-	await run(["go", "build", ...(process.env.CONFORMANCE_RACE ? ["-race"] : []), "-o", binary, "./conformance/goserver"], resolve(project, ".."));
+	const race = !!process.env.CONFORMANCE_RACE;
+	// The go command leaves a program alone that is up to date, which saves
+	// linking it. Every run works on a copy, since several may be active.
+	const cached = join(project, "out", race ? "goserver-race" : "goserver");
+	if (existsSync(cached)) copyFileSync(cached, binary, constants.COPYFILE_FICLONE);
+	const go = (...args: string[]) => run(["go", ...args], resolve(project, ".."));
+	await go("build", ...(race ? ["-race"] : []), "-tags", "conformance_clock", "-overlay", await clockOverlay(join(project, "out")), "-o", binary, "./conformance/goserver");
+	copyFileSync(binary, `${cached}.${process.pid}`, constants.COPYFILE_FICLONE);
+	renameSync(`${cached}.${process.pid}`, cached);
 	return { name: "go", command: [binary], cwd: project };
 }
+
+/** Writes a file unless it has the content already, for parallel runs. */
+function ensure(path: string, content: string) {
+	if (existsSync(path) && readFileSync(path, "utf8") === content) return;
+	writeFileSync(`${path}.${process.pid}`, content);
+	renameSync(`${path}.${process.pid}`, path);
+}
+
+/** Creates the overlay for go build that gives package time a movable clock.
+ * Times lose their monotonic reading, so that differences between two of them
+ * follow the clock as well. Timers and deadlines are not affected. */
+async function clockOverlay(output: string): Promise<string> {
+	// The go command skips directories with a dot when it expands ./...
+	const directory = join(output, ".overlay");
+	mkdirSync(directory, { recursive: true });
+	const root = (await capture(["go", "env", "GOROOT"], resolve(output, "../.."))).trim();
+	const original = join(root, "src/time/time.go");
+	const source = readFileSync(original, "utf8");
+	const patched = source.replace("\nfunc Now() Time {\n", "\nfunc systemNow() Time {\n");
+	if (patched === source) throw new Error(`${original} has no function Now that the conformance clock could replace`);
+	const files = { "time.go": patched, "conformance.go": conformanceClock };
+	for (const [name, content] of Object.entries(files)) ensure(join(directory, name), content);
+	const overlay = join(directory, "overlay.json");
+	ensure(overlay, JSON.stringify({ Replace: Object.fromEntries(Object.keys(files).map((name) => [join(root, "src/time", name), join(directory, name)])) }, null, 2));
+	return overlay;
+}
+
+const conformanceClock = `package time
+
+import "sync/atomic"
+
+var conformanceOffset atomic.Int64
+
+// SetConformanceOffset moves the clock of Now.
+func SetConformanceOffset(d Duration) { conformanceOffset.Store(int64(d)) }
+
+// Now returns the current local time.
+func Now() Time { return systemNow().Round(0).Add(Duration(conformanceOffset.Load())) }
+`;
 
 function run(command: string[], cwd: string): Promise<void> {
 	return new Promise((done, fail) => {
 		const child = spawn(command[0]!, command.slice(1), { cwd, stdio: "inherit" });
 		child.on("error", fail);
-		child.on("exit", (code) => (code === 0 ? done() : fail(new Error(`${command.join(" ")} exited with ${code}`))));
+		child.on("exit", (code) => (code === 0 ? done() : fail(new Error(`${command.slice(0, 2).join(" ")} failed`))));
 	});
+}
+
+async function capture(command: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+	const child = spawn(command[0]!, command.slice(1), { cwd, stdio: ["ignore", "pipe", "inherit"], env });
+	let out = "";
+	child.stdout.on("data", (chunk) => (out += chunk));
+	const code = await new Promise((done, fail) => child.on("error", fail).on("close", done));
+	if (code !== 0) throw new Error(`${command.join(" ")} exited with ${code}`);
+	return out;
 }
 
 /** The configurations a server program knows. */
 export async function listConfigs(program: Program): Promise<Set<string>> {
-	const child = spawn(program.command[0]!, [...program.command.slice(1), "--list"], { cwd: program.cwd, stdio: ["ignore", "pipe", "inherit"], env: environment() });
-	let out = "";
-	child.stdout.on("data", (chunk) => (out += chunk));
-	const code = await new Promise((done, fail) => child.on("error", fail).on("close", done));
-	if (code !== 0) throw new Error(`${program.name} --list exited with ${code}`);
-	return new Set(JSON.parse(out) as string[]);
+	return new Set(JSON.parse(await capture([...program.command, "--list"], program.cwd, environment())) as string[]);
 }
 
 // Servers get no secrets or settings from the caller's shell, and run as in
 // production: upstream relaxes several checks in development and test.
-const environment = () => ({ PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "production", TZ: "UTC", BETTER_AUTH_TELEMETRY: "0", NODE_COMPILE_CACHE: join(here, "node_modules/.cache/compile") }) as Record<string, string>;
+// GORACE ends a server built with the race detector at the first race, so that
+// the scenario fails.
+const environment = () => ({ GORACE: "halt_on_error=1", PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, NODE_ENV: "production", TZ: "UTC", BETTER_AUTH_TELEMETRY: "0", NODE_COMPILE_CACHE: join(here, "node_modules/.cache/compile") }) as Record<string, string>;
 
 const children = new Set<ChildProcess>();
 export function killAll() {

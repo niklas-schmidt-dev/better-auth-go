@@ -1,7 +1,7 @@
 // Package memory is a storage driver that keeps everything in the memory of
 // the process. It is made for tests and prototypes:
 //
-//	auth, err := betterauth.New(betterauth.Config{Database: memory.New(), ...})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: memory.New(), ...})
 //
 // It behaves like a SQL database with snapshot isolation: a transaction sees
 // the state at its start plus its own writes, others see its writes once it

@@ -1,0 +1,10 @@
+{
+	"core": {
+		"endpoint getSession: no-store is true, want false": "Upstream sets the header in the handler instead of the endpoint's metadata. The response is the same.",
+		"endpoint updateSession: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
+		"endpoint updateUser: body.name: not in the manifest": "Upstream takes a record and documents name and image separately for OpenAPI. Go has fields for them.",
+		"endpoint updateUser: body.image: not in the manifest": "As for name.",
+		"endpoint updateUser: body: accepts other members is false, want true": "As for updateSession.",
+		"column rateLimit.lastRequest: no default, want *": "The limiter always sets it. A default is not part of the database schema."
+	}
+}

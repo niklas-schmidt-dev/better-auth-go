@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -7,14 +7,16 @@ import { closeDatabases, dropDatabases } from "./database.ts";
 import { killAll, listConfigs, reference, resolveProgram } from "./launch.ts";
 import { applyKnown, coverage, describe, show, summary, unusedKnown } from "./report.ts";
 import { runScenarios } from "./runner.ts";
-import { scenarios } from "./scenario.ts";
+import { type Scenario, scenarios } from "./scenario.ts";
 
 const usage = `Runs scenarios against the TypeScript server and a candidate and compares both.
 
   node src/cli.ts [options]
 
   --candidate <x>   go (builds ./conformance/goserver), reference, or a binary. Default: go
-  --filter <text>   only scenarios whose "config/name" contains the text, or /matches/ it
+  --filter <text>   only scenarios whose "config/name" contains the text or /matches/ it, or
+                    whose file in scenarios/ starts with it, such as core- or core-session.
+                    May be repeated
   --database <x>    a postgres:// URL or sqlite. Default: $BETTERAUTH_TEST_POSTGRES, else sqlite
   --workers <n>     configurations tested at the same time
   --shard <i/n>     runs one of n parts, for example 2/3
@@ -23,6 +25,7 @@ const usage = `Runs scenarios against the TypeScript server and a candidate and 
   --json <file>     writes a machine-readable report
   --coverage        lists endpoints of the manifest that no scenario calls
   --list            prints the scenarios
+  --brief           prints only the names of failing scenarios and the summary
   --show            prints every exchange of the reference, to read what a scenario does
   --verbose         prints every scenario, not only failures
 `;
@@ -40,6 +43,7 @@ const { values: flags } = parseArgs({
 		"require-all": { type: "boolean" },
 		list: { type: "boolean" },
 		show: { type: "boolean" },
+		brief: { type: "boolean" },
 		verbose: { type: "boolean" },
 		help: { type: "boolean" },
 	},
@@ -50,10 +54,17 @@ if (flags.help) {
 }
 
 const here = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-for (const file of readdirSync(join(here, "scenarios")).sort()) if (file.endsWith(".ts")) await import(pathToFileURL(join(here, "scenarios", file)).href);
+const files = new Map<Scenario, string>();
+for (const file of readdirSync(join(here, "scenarios")).sort()) {
+	if (!file.endsWith(".ts")) continue;
+	const before = scenarios.length;
+	await import(pathToFileURL(join(here, "scenarios", file)).href);
+	for (const s of scenarios.slice(before)) files.set(s, file);
+}
 
 const filters = (flags.filter ?? []).map((f) => (f.length > 1 && f.startsWith("/") && f.endsWith("/") ? new RegExp(f.slice(1, -1)) : f));
-let selected = scenarios.filter((s) => !filters.length || filters.some((f) => (typeof f === "string" ? `${s.config}/${s.name}`.includes(f) : f.test(`${s.config}/${s.name}`))));
+const matches = (s: Scenario, f: string | RegExp) => (typeof f === "string" ? `${s.config}/${s.name}`.includes(f) || files.get(s)!.startsWith(f) : f.test(`${s.config}/${s.name}`));
+let selected = scenarios.filter((s) => !filters.length || filters.some((f) => matches(s, f)));
 if (flags.shard) {
 	const [part, count] = flags.shard.split("/").map(Number) as [number, number];
 	if (!(part >= 1 && part <= count)) throw new Error(`bad shard ${flags.shard}`);
@@ -71,15 +82,22 @@ const duplicate = scenarios.find((s, i) => scenarios.findIndex((o) => o.config =
 if (duplicate) throw new Error(`two scenarios are called ${duplicate.config}/${duplicate.name}`);
 
 const project = process.env.PROJECT_DIR ?? here;
-const output = join(project, "out");
-rmSync(output, { recursive: true, force: true });
-mkdirSync(output, { recursive: true });
+// Several runs may be active, so each has its own directory. Traces of the last
+// day stay.
+const outputs = join(project, "out", "runs");
+mkdirSync(outputs, { recursive: true });
+for (const name of readdirSync(outputs)) {
+	const path = join(outputs, name);
+	if (Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 86_400_000) rmSync(path, { recursive: true, force: true });
+}
+const output = mkdtempSync(join(outputs, `${new Date().toISOString().slice(11, 19).replaceAll(":", "")}-`));
 const directory = mkdtempSync(join(tmpdir(), "conformance-"));
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
 	process.once(signal, async () => {
 		killAll();
 		await dropDatabases();
 		rmSync(directory, { recursive: true, force: true });
+		rmSync(output, { recursive: true, force: true });
 		process.exit(130);
 	});
 }
@@ -87,10 +105,10 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 const began = performance.now();
 let failed = true;
 try {
-	const candidate = await resolveProgram(flags.candidate!, output);
 	const database = flags.database ?? process.env.BETTERAUTH_TEST_POSTGRES ?? "sqlite";
+	const [known, candidate] = await Promise.all([listConfigs(reference), resolveProgram(flags.candidate!, output)]);
+	const candidateConfigs = await listConfigs(candidate);
 	console.log(`reference: better-auth ${process.env.BETTER_AUTH_VERSION ?? ""}  candidate: ${candidate.name}  database: ${database.split(":")[0]}`);
-	const [known, candidateConfigs] = await Promise.all([listConfigs(reference), listConfigs(candidate)]);
 	const orphan = selected.find((s) => !known.has(s.config));
 	if (orphan) throw new Error(`the reference server has no configuration "${orphan.config}"`);
 
@@ -103,7 +121,7 @@ try {
 		workers: Number(flags.workers ?? Math.max(2, Math.min(16, Math.floor(availableParallelism() * 0.75)))),
 		onResult: (result) => {
 			applyKnown(result, project);
-			const text = describe(result, Number(flags.limit), flags.verbose === true, output);
+			const text = describe(result, Number(flags.limit), flags.verbose === true, flags.brief === true, output);
 			if (text) console.log(text);
 			if (flags.show && result.traces) console.log(show(result.traces.reference));
 		},
@@ -125,5 +143,7 @@ try {
 	killAll();
 	await closeDatabases();
 	rmSync(directory, { recursive: true, force: true });
+	rmSync(join(output, "goserver"), { force: true });
+	if (!readdirSync(output).length) rmdirSync(output);
 }
 process.exit(failed ? 1 : 0);

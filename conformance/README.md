@@ -11,8 +11,6 @@ eval "$(../scripts/testdb.sh env)"        # optional: Postgres and Redis
 
 pnpm self                                 # TypeScript against itself: checks the harness
 pnpm conformance                          # against ./goserver
-pnpm conformance --filter two-factor      # part of it; also /regular expressions/
-pnpm conformance --filter social/unlink --show   # prints each exchange
 pnpm conformance --coverage               # endpoints of the manifest no scenario reaches
 pnpm test && pnpm typecheck               # tests of the comparison itself
 node src/cli.ts --help
@@ -21,6 +19,28 @@ node src/cli.ts --help
 Without `BETTERAUTH_TEST_POSTGRES` (or `--database`) it uses SQLite files.
 Without `BETTERAUTH_TEST_REDIS` the `secondary-storage` configuration is
 skipped. Node 26 runs the TypeScript directly. `openssl` must be on the path.
+
+### While working on one area
+
+Every run builds the Go server first and takes a few seconds:
+
+```sh
+node src/cli.ts --filter core- --brief            # all of scenarios/core-*.ts, one line per failure
+node src/cli.ts --filter sessions/                # one configuration, with all differences
+node src/cli.ts --filter "sessions/list and"      # one scenario
+node src/cli.ts --filter sessions/ --show         # what the scenario does, request by request
+node src/cli.ts --filter sessions/ --database sqlite
+node src/cli.ts --filter interop.ts               # both servers on one database
+node src/cli.ts --filter "two-factor/wrong values" # validation of all inputs of a plugin
+```
+
+A filter matches a part of `configuration/scenario`, or the beginning of a
+file name in `scenarios/`. It may be repeated. The table at the end counts the
+results per configuration. A failure lists the differences, what the Go server
+wrote to standard error during the scenario, and a file with both traces in
+`out/runs/`. Several runs may be active at the same time.
+
+`CONFORMANCE_RACE=1` builds the Go server with the race detector.
 
 To test another Better Auth version, without changing this directory:
 
@@ -36,7 +56,7 @@ node ../upstream/with-version.mjs beta . node src/cli.ts --candidate reference
 |---|---|
 | `scenarios/` | What happens. Written once, for any server |
 | `reference/` | The TypeScript server. `reference/configs/` defines the named configurations |
-| `goserver/` | The Go server, a `main` package that follows the contract below |
+| `goserver/` | The Go server, a `main` package that follows the contract below. `configs_*.go` are the counterparts of `reference/configs/` |
 | `src/compare.ts` | What counts as equal |
 | `src/world/` | The internet as the servers see it: OpenID and SAML providers, social networks, Stripe, captcha services |
 | `known-differences.json` | Accepted differences, each with a reason |
@@ -123,6 +143,34 @@ of the comparison:
 | `scim` | `scim-projection`: `user`, `active`, `sources`, `grants` |
 | `stripe*` | `stripe-customer`, `stripe-event`, `subscription-*` |
 
+### The Go server
+
+A configuration of a plugin goes into a file of its own,
+`goserver/configs_plugins_<name>.go`:
+
+```go
+func init() {
+	register("magic-link", func(env *Environment) betterauth.Config {
+		return withPlugins(env, magiclink.New(magiclink.Config{
+			Send: func(_ context.Context, m magiclink.Mail) error {
+				env.Send("magic-link", Message{"to": m.Email, "url": m.URL, "token": m.Token})
+				return nil
+			},
+		}))
+	})
+}
+```
+
+`base`, `with` and `withPlugins` in `configs.go` correspond to `base.ts`. The
+function runs again at every reset and must create new plugin values.
+`env.HTTPClient` and `env.LookupTXT` lead to the fake internet; the server
+already uses the client for requests without one of their own.
+
+The code under test calls `time.Now`. To move its clock, the runner builds with
+`go build -overlay` and a copy of the standard library's `time.go` that adds an
+offset. A server from a plain `go build` works too, but answers 501 to
+`clock`.
+
 ## What counts as equal
 
 Both servers get the same requests, but return their own ids, tokens and
@@ -170,6 +218,11 @@ sure that it still does what its name says: when one fails on the reference,
 the scenario is broken. Prefer `t.advance("8d")` over sleeping and
 `t.db.update` over waiting for rare states. Give requests a `label` when they
 repeat; labels must not contain random values.
+
+`src/inputs.ts` sends wrong values for every member of every input in the
+manifest. `scenarios/core-inputs.ts` and `scenarios/plugins-inputs.ts` register
+that per configuration, so validation and its messages need no scenarios of
+their own. A new plugin is one line there.
 
 `interop(...)` registers a scenario for two servers with one database:
 `t.first` and `t.second`. It runs with the candidate in either role, and the

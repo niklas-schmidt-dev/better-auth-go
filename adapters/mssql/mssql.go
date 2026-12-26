@@ -1,7 +1,7 @@
 // Package mssql stores Better Auth data in Microsoft SQL Server.
 //
 //	database, err := sql.Open("sqlserver", "sqlserver://user:password@localhost:1433?database=app")
-//	auth, err := betterauth.New(betterauth.Config{Database: mssql.New(database)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database)})
 //
 // Migrations declare text columns as varchar, like the TypeScript version. They
 // only hold characters of the code page of the database collation, so use a

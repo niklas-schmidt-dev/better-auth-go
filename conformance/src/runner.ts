@@ -16,6 +16,8 @@ export type Result = {
 	differences: Difference[];
 	message?: string;
 	traces?: { reference: Trace; candidate: Trace };
+	/** What the candidate printed during the scenario. */
+	log?: string[];
 	milliseconds: number;
 };
 
@@ -71,6 +73,7 @@ class Group {
 		await this.database?.truncate();
 		await this.clearRedis();
 		for (const server of this.servers) {
+			server.log.length = 0;
 			const reply = await server.control("reset", {});
 			if (reply.status !== 200) throw new Error(`${server.program.name} reset: ${reply.status} ${reply.text}`);
 		}
@@ -153,6 +156,7 @@ async function runLane(lane: Lane, options: RunOptions, report: (result: Result)
 				try {
 					const [x, y] = await Promise.all([expected, other.run(scenario, order)]);
 					result.traces = { reference: x, candidate: y };
+					result.log = other.servers.filter((s) => s.program === options.candidate).flatMap((s) => [...s.log]);
 					if (x.failure) {
 						result.outcome = "broken";
 						result.message = `the scenario fails on the reference: ${x.failure}\n${base.servers[0]!.log.slice(-5).join("\n")}`;
@@ -163,6 +167,7 @@ async function runLane(lane: Lane, options: RunOptions, report: (result: Result)
 				} catch (error) {
 					result.outcome = error instanceof Unsupported ? "unsupported" : "broken";
 					result.message = error instanceof Unsupported ? `the candidate does not support ${error.message}` : String((error as Error).stack);
+					result.log = other.servers.filter((s) => s.program === options.candidate).flatMap((s) => [...s.log]);
 				}
 				result.milliseconds = performance.now() - began;
 				report(result);

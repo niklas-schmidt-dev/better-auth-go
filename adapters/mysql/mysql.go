@@ -1,7 +1,7 @@
 // Package mysql stores Better Auth data in MySQL 8.
 //
 //	database, err := sql.Open("mysql", "user:password@tcp(localhost:3306)/app?parseTime=true&interpolateParams=true")
-//	auth, err := betterauth.New(betterauth.Config{Database: mysql.New(database)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database)})
 //
 // Keep the loc parameter of the driver at its default, UTC, unless parseTime is
 // set. A TypeScript server writes times in the time zone of its process: if it

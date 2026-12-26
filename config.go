@@ -70,7 +70,8 @@ type Config struct {
 	// plugins.
 	DatabaseHooks DatabaseHooks
 
-	// DisabledPaths answer 404.
+	// DisabledPaths answer 404, for example "/sign-up/email". They stay
+	// callable from Go.
 	DisabledPaths []string
 	OnError       ErrorConfig
 	Advanced      Advanced
@@ -268,7 +269,8 @@ type SessionConfig struct {
 type CookieCache struct {
 	Enabled bool
 	MaxAge  time.Duration // default 5 minutes
-	// Strategy is CacheCompact, CacheJWT or CacheJWE.
+	// Strategy is CacheCompact, CacheJWT or CacheJWE. The default is
+	// CacheCompact, or CacheJWE for a stateless server.
 	Strategy CacheStrategy
 	// Refresh renews the cookie without a database. RefreshAge is the
 	// remaining lifetime at which it does; the default is a fifth of MaxAge.
@@ -286,7 +288,7 @@ type CacheStrategy uint8
 
 const (
 	// CacheCompact is signed base64url JSON, the smallest format.
-	CacheCompact CacheStrategy = iota
+	CacheCompact CacheStrategy = iota + 1
 	// CacheJWT is a signed JWT that other services can read.
 	CacheJWT
 	// CacheJWE is an encrypted JWT.
@@ -363,7 +365,9 @@ type RateLimit struct {
 	Mode   RateLimitMode
 	Window time.Duration // default 10 seconds
 	Max    int           // default 100
-	// Rules override the limits of paths, which may contain wildcards.
+	// Rules override the limits of paths, which may contain the wildcards of
+	// netx.Glob, as in "/sign-in/*". The path of a request takes precedence over
+	// a wildcard and a longer pattern over a shorter one.
 	Rules   map[string]RateLimitRule
 	Storage RateLimitStorage
 	Table   db.TableOptions
@@ -392,7 +396,8 @@ const (
 	RateLimitSecondary
 )
 
-// RateLimitRule is the limit of one path.
+// RateLimitRule is the limit of one path. Zero values of a rule in
+// RateLimit.Rules keep the limit that would apply without it.
 type RateLimitRule struct {
 	Window time.Duration
 	Max    int
@@ -402,19 +407,14 @@ type RateLimitRule struct {
 	Func func(ctx context.Context, r *http.Request, current RateLimitRule) (RateLimitRule, error)
 }
 
-// Limiter counts requests. Allow reports whether one more is allowed for key
-// and, if not, when to try again.
-type Limiter interface {
-	Allow(ctx context.Context, key string, rule RateLimitRule) (ok bool, retryAfter time.Duration, err error)
-}
-
 // ErrorConfig configures how errors are reported.
 type ErrorConfig struct {
-	// Handle is called with errors that escape an endpoint, instead of logging
-	// them.
+	// Handle is called with errors that are not the regular answer of an
+	// endpoint, instead of logging them: unexpected ones, and [*Error] values
+	// for requests that were refused before they reached an endpoint.
 	Handle func(ctx context.Context, err error)
 	// Propagate makes ServeHTTP panic with unexpected errors, so that outer
-	// middleware can handle them.
+	// middleware can handle them. Handle is not called for these.
 	Propagate bool
 	// URL is a page of the application that shows errors of redirect flows
 	// instead of the built-in one.
@@ -423,14 +423,29 @@ type ErrorConfig struct {
 	Page *ErrorPage
 }
 
-// ErrorPage styles the built-in error page. Empty values keep the default.
+// ErrorPage styles the built-in error page. Empty values keep the default, others
+// go into the style sheet as they are.
 type ErrorPage struct {
-	Colors                   map[string]string
-	Sizes                    map[string]string
-	DefaultFont, MonoFont    string
+	Colors                   ErrorPageColors
+	Sizes                    ErrorPageSizes
+	DefaultFont, MonoFont    string // font families
 	DisableTitleBorder       bool
 	DisableCornerDecorations bool
 	DisableBackgroundGrid    bool
+}
+
+// ErrorPageColors are CSS colors.
+type ErrorPageColors struct {
+	Background, Foreground, CardBackground string
+	Primary, PrimaryForeground             string
+	MutedForeground, Border, Destructive   string
+	TitleBorder, TitleColor                string
+	GridColor, CornerBorder                string
+}
+
+// ErrorPageSizes are CSS lengths.
+type ErrorPageSizes struct {
+	RadiusSm, TextSm, Text2xl, Text4xl, Text6xl string
 }
 
 // Advanced holds settings most applications never need.
@@ -450,10 +465,12 @@ type Advanced struct {
 
 	// DisableCSRFCheck accepts requests from any site.
 	DisableCSRFCheck bool
-	// DisableOriginCheck accepts any redirect target, on all paths or only
-	// below OriginCheckExempt.
+	// DisableOriginCheck accepts any redirect target, which makes the server an
+	// open redirect, and requests from any site.
 	DisableOriginCheck bool
-	OriginCheckExempt  []string
+	// OriginCheckExempt has the same effect for these paths and those below
+	// them, such as "/sign-in/social".
+	OriginCheckExempt []string
 
 	// IDs selects how primary keys are generated.
 	IDs db.IDs
@@ -490,18 +507,4 @@ type CookieConfig struct {
 	// Customize may change any cookie. The key is its name without prefix, such
 	// as "session_token".
 	Customize func(key string, c *cookie.Cookie)
-}
-
-// TraceFunc is called when an operation starts. The returned context is used
-// for the operation, and the returned function is called with its outcome.
-type TraceFunc func(ctx context.Context, op Operation) (context.Context, func(error))
-
-// Operation describes traced work.
-type Operation struct {
-	// Name is a short description such as "POST /sign-in/email",
-	// "hook before /sign-in/email plugin:captcha" or "db findOne session".
-	Name string
-	// Attributes use the keys of upstream's OpenTelemetry spans, such as
-	// "http.route" and "better_auth.operation_id".
-	Attributes map[string]any
 }

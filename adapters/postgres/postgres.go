@@ -1,7 +1,7 @@
 // Package postgres stores Better Auth data in PostgreSQL.
 //
 //	pool, err := pgxpool.New(ctx, dsn)
-//	auth, err := betterauth.New(betterauth.Config{Database: postgres.New(pool)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: postgres.New(pool)})
 //
 // Tables are found through the search_path of the connection, or in the schema
 // given with [WithSchema]. The drivers implement [db.Migrator] and

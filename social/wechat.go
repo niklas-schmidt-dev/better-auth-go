@@ -74,7 +74,7 @@ func wechatToken(ctx context.Context, p *provider, endpoint string, query oauth.
 		return nil, err
 	}
 	tokens := oauth.ParseTokens(raw)
-	tokens.TokenType = "Bearer"
+	tokens.TokenType, tokens.IDToken = "Bearer", "" // WeChat has no ID tokens
 	tokens.Scopes = strings.Split(raw.str("scope"), ",")
 	return tokens, nil
 }

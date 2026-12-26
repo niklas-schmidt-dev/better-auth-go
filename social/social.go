@@ -1,7 +1,7 @@
 // Package social provides ready-made sign-in providers.
 //
-//	auth, err := betterauth.New(betterauth.Config{
-//		SocialProviders: []oauth.Provider{
+//	auth, err := betterauth.New(ctx, betterauth.Config{
+//		Social: []oauth.Provider{
 //			social.GitHub(social.Config{ClientID: id, ClientSecret: secret}),
 //			social.Google(social.GoogleConfig{
 //				Config:       social.Config{ClientID: id, ClientSecret: secret},
@@ -79,8 +79,8 @@ type Config struct {
 	// sign-in.
 	UpdateUserInfoOnSignIn bool
 
-	// HTTPClient sends the requests to the provider. The default has a timeout
-	// of ten seconds.
+	// HTTPClient sends the requests to the provider. The default is that of the
+	// server, or one with a timeout of ten seconds without a server.
 	HTTPClient *http.Client
 }
 

@@ -59,6 +59,14 @@ func (c *SchemaCheck) Check(ctx context.Context) error {
 	}
 }
 
+// Known returns the verdict if a comparison has finished, without waiting for
+// one.
+func (c *SchemaCheck) Known() (verdict error, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.verdict, c.known
+}
+
 func (c *SchemaCheck) run(ctx context.Context, l *schemaLookup) {
 	findings, err := c.checker.CheckSchema(ctx)
 	c.mu.Lock()

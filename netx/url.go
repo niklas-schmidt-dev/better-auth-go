@@ -168,7 +168,8 @@ var (
 	specialQuerySet = newSet(querySet, "'")
 	pathSet         = newSet(querySet, "?^`{}")
 	userinfoSet     = newSet(pathSet, "/:;=@[\\]|")
-	formSet         = newSet(userinfoSet, "$%&+,!'()~")
+	componentSet    = newSet(userinfoSet, "$%&+,")
+	formSet         = newSet(componentSet, "!'()~")
 
 	forbiddenHost   = newSet(asciiSet{}, "\x00\t\n\r #/:<>?@[\\]^|")
 	forbiddenDomain = newSet(asciiSet{forbiddenHost[0] | controlSet[0], forbiddenHost[1] | controlSet[1]}, "%")

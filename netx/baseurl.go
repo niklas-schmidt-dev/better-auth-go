@@ -120,6 +120,8 @@ func (b *BaseURL) scheme(r *http.Request) string {
 	if b.TrustProxyHeaders {
 		if proto := forwarded(r, "X-Forwarded-Proto"); validProto(proto) {
 			return proto
+		} else if proto != "" && !IsLoopbackHost(b.Host(r)) {
+			return "https" // malformed, but there is a proxy
 		}
 	}
 	return requestScheme(r)
