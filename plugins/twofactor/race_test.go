@@ -3,6 +3,9 @@ package twofactor_test
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +81,127 @@ func (s *server) factors(t *testing.T) []twofactor.Factor {
 		t.Fatal(err)
 	}
 	return rows
+}
+
+// TestSetupsAtTheSameTime is what a double click does. The user goes on with one of
+// the answers, whichever it is.
+func TestSetupsAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	for _, store := range raceStores {
+		for _, before := range []string{"nothing", "a pending setup", "a wrong guess"} {
+			t.Run(store.name+" after "+before, func(t *testing.T) {
+				t.Parallel()
+				// The backup codes are made after the row was read, so the requests wait
+				// for each other there.
+				var both *sync.WaitGroup
+				var n atomic.Int64
+				srv := newServerOn(t, store.database, twofactor.Config{BackupCodes: twofactor.BackupCodes{Generate: func(context.Context) ([]string, error) {
+					if both != nil {
+						both.Done()
+						both.Wait()
+					}
+					return []string{fmt.Sprint("code-", n.Add(1))}, nil
+				}}}, store.configure)
+				c := srv.SignIn(t)
+				switch before {
+				case "a pending setup":
+					enableTOTP(t, c)
+				case "a wrong guess":
+					enableOTP(t, c)
+					other := srv.challenged(t)
+					verifyOTP(t, other, wrong(srv.sendCode(t, other))).Want(t, 401)
+				}
+				both = new(sync.WaitGroup)
+				both.Add(2)
+				var answers [2]*twofactor.EnableResult
+				var wg sync.WaitGroup
+				for i := range answers {
+					wg.Go(func() { answers[i] = enableTOTP(t, c.Clone()) })
+				}
+				wg.Wait()
+				both = nil
+				if rows := srv.factors(t); len(rows) != 1 {
+					t.Fatalf("%d rows", len(rows))
+				}
+				for i, res := range answers {
+					verifyTOTP(t, c, srv.code(t, res.TOTPURI)).Want(t, 200)
+					stored, err := srv.plugin.API.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID})
+					if err != nil || !slices.Equal(stored.BackupCodes, res.BackupCodes) {
+						t.Errorf("answer %d has the backup codes %q, stored are %q, %v", i, res.BackupCodes, stored.BackupCodes, err)
+					}
+				}
+				verifyTOTP(t, srv.challenged(t), srv.code(t, answers[0].TOTPURI)).Want(t, 200)
+			})
+		}
+	}
+}
+
+// Without a first code the setup is complete at once, so only one can succeed.
+func TestCompleteSetupsAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	for _, store := range raceStores {
+		t.Run(store.name, func(t *testing.T) {
+			t.Parallel()
+			var both sync.WaitGroup
+			both.Add(2)
+			srv := newServerOn(t, store.database, twofactor.Config{DisableSetupVerification: true, BackupCodes: twofactor.BackupCodes{Generate: func(context.Context) ([]string, error) {
+				both.Done()
+				both.Wait()
+				return []string{"code"}, nil
+			}}}, store.configure)
+			var uri string
+			codes := together(t, srv.SignIn(t), 2, func(c *betterauthtest.Client, _ int) *betterauthtest.Reply {
+				r := c.Post(t, "/two-factor/enable", object{"password": user.Password})
+				if r.Status == 200 {
+					uri = r.Decode[twofactor.EnableResult](t).TOTPURI
+				}
+				return r
+			})
+			if codes[""] != 1 || codes["TOTP_ALREADY_ENABLED"] != 1 {
+				t.Fatalf("replies %v", codes)
+			}
+			if rows := srv.factors(t); len(rows) != 1 {
+				t.Errorf("%d rows", len(rows))
+			}
+			verifyTOTP(t, srv.challenged(t), srv.code(t, uri)).Want(t, 200)
+		})
+	}
+}
+
+// Earlier versions could store two rows for a user.
+func TestSeveralRows(t *testing.T) {
+	t.Parallel()
+	for _, verified := range []bool{false, true} {
+		t.Run(fmt.Sprint("verified ", verified), func(t *testing.T) {
+			t.Parallel()
+			srv := newServerOn(t, "postgres", twofactor.Config{})
+			c := srv.SignIn(t)
+			res := enableTOTP(t, c)
+			if verified {
+				verifyTOTP(t, c, srv.code(t, res.TOTPURI)).Want(t, 200)
+			}
+			for _, id := range []string{"0", "z"} { // before and after the first one
+				row := srv.factors(t)[0]
+				row.ID, row.Verified = id, new(false)
+				row.Secret = srv.Keys().Encrypt("another")
+				if err := srv.DB().InsertWithID(t.Context(), &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !verified {
+				// The database may return the rows in another order after an update.
+				for range 3 {
+					res = enableTOTP(t, c)
+				}
+				verifyTOTP(t, c, srv.code(t, res.TOTPURI)).Want(t, 200)
+			}
+			verifyTOTP(t, srv.challenged(t), srv.code(t, res.TOTPURI)).Want(t, 200)
+			c.Post(t, "/two-factor/disable", object{"password": user.Password}).Want(t, 200)
+			if rows := srv.factors(t); len(rows) != 0 {
+				t.Errorf("%d rows are left", len(rows))
+			}
+		})
+	}
 }
 
 // Every guess belongs to a sign-in of its own, so that only the lockout limits them.
