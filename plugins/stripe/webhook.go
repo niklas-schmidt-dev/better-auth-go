@@ -55,7 +55,11 @@ func (p *Plugin) payload(r *betterauth.Request) ([]byte, error) {
 	if raw := r.RawBody(); raw != nil || r.HTTP == nil || r.HTTP.Body == nil {
 		return raw, nil
 	}
-	return io.ReadAll(http.MaxBytesReader(nil, r.HTTP.Body, p.Auth().Config().Advanced.MaxBodyBytes))
+	body := r.HTTP.Body
+	if limit := p.Auth().Config().Advanced.MaxBodyBytes; limit >= 0 {
+		body = http.MaxBytesReader(nil, body, limit)
+	}
+	return io.ReadAll(body)
 }
 
 func (p *Plugin) handle(ctx context.Context, e *stripeapi.Event) error {

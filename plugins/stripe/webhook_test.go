@@ -119,6 +119,17 @@ func TestWebhookElsewhere(t *testing.T) {
 		t.Errorf("the event is refused: %v", err)
 	}
 	wantError(t, send("t=1,v1=00"), http.StatusBadRequest, stripe.ErrInvalidEvent)
+	for limit, want := range map[int64]*betterauth.Error{-1: nil, 10: stripe.ErrInvalidRequestBody, 1000: nil} {
+		a := start(t, stripe.Config{}, func(c *betterauth.Config) { c.Advanced.MaxBodyBytes = limit })
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/hooks/stripe", strings.NewReader(string(body)))
+		req.Header.Set("Stripe-Signature", stripeapi.SignPayload(body, secret, time.Now()))
+		_, err := a.billing.API.Webhook.Call(t.Context(), betterauth.None{}, betterauth.WithRequest(req))
+		if want == nil && err != nil {
+			t.Errorf("a limit of %d bytes: %v", limit, err)
+		} else if want != nil {
+			wantError(t, err, http.StatusBadRequest, want)
+		}
+	}
 	_, err := a.billing.API.Webhook.Call(t.Context(), betterauth.None{})
 	wantError(t, err, http.StatusBadRequest, stripe.ErrInvalidRequestBody)
 }
