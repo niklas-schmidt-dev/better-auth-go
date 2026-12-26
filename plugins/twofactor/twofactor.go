@@ -361,9 +361,13 @@ func (p *Plugin) factor(ctx context.Context, userID string) (*Factor, error) {
 	return p.first(ctx, db.Eq("userId", userID), db.Ne("secret", ""))
 }
 
-// counter returns the row that counts wrong guesses of a user without an
-// authenticator app, or nil if there were none.
-func (p *Plugin) counter(ctx context.Context, userID string) (*Factor, error) {
+// row returns the authenticator app of a user or, without one, the row that counts
+// wrong guesses. It is nil if there is neither.
+func (p *Plugin) row(ctx context.Context, userID string) (*Factor, error) {
+	f, err := p.factor(ctx, userID)
+	if f != nil || err != nil {
+		return f, err
+	}
 	return p.first(ctx, db.Eq("userId", userID), db.Eq("secret", ""))
 }
 

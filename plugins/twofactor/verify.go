@@ -10,6 +10,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/rowlock"
 )
 
 // maxAttempts is the number of wrong TOTP and backup codes per sign-in.
@@ -131,8 +132,9 @@ func (v *verifier) finish(ctx context.Context, trustDevice bool) (VerifyResult, 
 }
 
 // guess compares a code with the factor of the user and returns wrong if it does
-// not match. During a sign-in the number of guesses is limited. After a right one
-// the caller has to call [Plugin.unlock].
+// not match, or errChanged if the factor was removed. During a sign-in the number
+// of guesses is limited. After a right one the caller has to call [Plugin.unlock], or
+// [Plugin.release] if the code cannot be used.
 func (v *verifier) guess(ctx context.Context, f *Factor, matches func() (bool, error), wrong *betterauth.Error) error {
 	if !v.signingIn() {
 		if ok, err := matches(); ok || err != nil {
@@ -147,18 +149,20 @@ func (v *verifier) guess(ctx context.Context, f *Factor, matches func() (bool, e
 	if err != nil {
 		return err
 	}
+	if err := v.p.reserve(ctx, f); err != nil {
+		v.putAttempts(ctx, used) // nothing was compared
+		return err
+	}
 	ok, err := matches()
 	if err != nil {
-		v.putAttempts(ctx, used) // nothing was compared
+		v.putAttempts(ctx, used) // likewise
+		v.p.release(ctx, f)
 		return err
 	}
 	if ok {
 		return nil
 	}
 	v.putAttempts(ctx, used+1)
-	if err := v.p.countFailure(ctx, v.user.ID, f); err != nil {
-		return err
-	}
 	return wrong
 }
 
@@ -222,55 +226,136 @@ func (p *Plugin) checkLock(ctx context.Context, f *Factor) error {
 	return p.changeLock(ctx, db.Patch{"failedVerificationCount": 0, "lockedUntil": nil}, db.Eq("id", f.ID), db.Lte("lockedUntil", t))
 }
 
-// countFailure counts a wrong guess of a user and locks the account if it was one
-// too many. f is what counts them, or nil if this is the first one of a user without
-// an authenticator app.
-func (p *Plugin) countFailure(ctx context.Context, userID string, f *Factor) error {
+// errChanged means that another request has stored, replaced or removed the row of
+// the user since it was read.
+var errChanged = errors.New("twofactor: the second factor has changed")
+
+// maxRaces is how often an operation starts over because other requests of the same
+// user were faster.
+const maxRaces = 20
+
+// reserve counts a guess as a wrong one before it is compared. So the limit also
+// holds for guesses at the same time, and the one that uses it up locks the account
+// in the same statement. After a right guess comes [Plugin.unlock], and after one that
+// was not compared [Plugin.release].
+func (p *Plugin) reserve(ctx context.Context, f *Factor) error {
 	c := &p.config.Lockout
 	if !c.on() {
 		return nil
 	}
-	ctx = context.WithoutCancel(ctx) // hanging up does not make it uncounted
-	if f == nil {
-		var err error
-		if f, err = p.startCounter(ctx, userID); f == nil || err != nil {
-			return err // or a right guess has removed it already
+	conn, id, unlocked := p.Auth().DB(), db.Eq("id", f.ID), db.Eq("lockedUntil", nil)
+	last := c.MaxFailures - 1
+	for range maxRaces {
+		if f.FailedVerificationCount == nil { // a row from before the column existed
+			if err := p.changeLock(ctx, db.Patch{"failedVerificationCount": 0}, id, db.Eq("failedVerificationCount", nil)); err != nil {
+				return err
+			}
+		}
+		n, err := conn.UpdateAll[Factor](ctx, db.Patch{"failedVerificationCount": db.Add(1)}, id, unlocked, db.Lt("failedVerificationCount", last))
+		if n == 0 && err == nil {
+			set := db.Patch{"failedVerificationCount": db.Add(1), "lockedUntil": time.Now().Add(c.ExpiresIn)}
+			n, err = conn.UpdateAll[Factor](ctx, set, id, unlocked, db.Gte("failedVerificationCount", last))
+		}
+		if n > 0 || err != nil {
+			return err
+		}
+		if f, err = p.first(ctx, id); err != nil {
+			return err
+		}
+		if f == nil {
+			return errChanged
+		}
+		if err := p.checkLock(ctx, f); err != nil {
+			return err
 		}
 	}
-	updated, err := p.Auth().DB().Update[Factor](ctx, db.Patch{"failedVerificationCount": db.Add(1)}, db.Eq("id", f.ID))
-	if errors.Is(err, db.ErrNotFound) {
-		return nil
+	return ErrLocked.WithStatus(http.StatusTooManyRequests) // so many guesses are under way
+}
+
+// reserveAny is reserve for a code that needs no authenticator app. It returns the row
+// that counts the guess, which is a new one for the first guess of a user without an
+// app, or nil without a lockout.
+func (p *Plugin) reserveAny(ctx context.Context, userID string) (*Factor, error) {
+	c := &p.config.Lockout
+	if !c.on() {
+		return nil, nil
 	}
+	for range maxRaces {
+		f, err := p.row(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if f == nil {
+			f = &Factor{UserID: userID, Verified: new(false), FailedVerificationCount: new(int64(1))}
+			if c.MaxFailures == 1 {
+				f.LockedUntil = new(time.Now().Add(c.ExpiresIn))
+			}
+			err = p.create(ctx, f)
+		} else if err = p.checkLock(ctx, f); err == nil {
+			err = p.reserve(ctx, f)
+		}
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, errChanged) {
+			return nil, err
+		}
+	}
+	return nil, ErrLocked.WithStatus(http.StatusTooManyRequests)
+}
+
+// release takes back a guess that was not compared, and the lock if there is one: it
+// was set with this guess in the count. If that fails the guess stays counted, which
+// is the safe outcome.
+func (p *Plugin) release(ctx context.Context, f *Factor) {
+	if !p.config.Lockout.on() {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	id := db.Eq("id", f.ID)
+	err := p.changeLock(ctx, db.Patch{"failedVerificationCount": db.Add(-1), "lockedUntil": nil}, id, db.Gt("failedVerificationCount", 0))
+	if err == nil && f.Secret == "" {
+		_, err = p.Auth().DB().Delete[Factor](ctx, id, db.Eq("secret", ""), db.Eq("failedVerificationCount", 0))
+	}
+	if err != nil {
+		p.Auth().Logger().ErrorContext(ctx, "failed to take back the count of a two-factor code", "error", err)
+	}
+}
+
+// create stores the only row of a user. The error is errChanged if there is one by now.
+func (p *Plugin) create(ctx context.Context, f *Factor) error {
+	conn, ids := p.Auth().DB(), p.Auth().Config().Advanced.IDs
+	if ids.Random() || ids.UUID() {
+		// An id that follows from the user cannot be stored twice.
+		sum := sha256.Sum256([]byte("two-factor counter:" + f.UserID))
+		id, err := conn.DeterministicID[Factor](sum[:24])
+		if err != nil {
+			return err
+		}
+		f.ID = id
+		if err = conn.InsertWithID(ctx, f); errors.Is(err, db.ErrUnique) {
+			return errChanged
+		}
+		return err
+	}
+	// Others choose the ids, so it takes a lock.
+	u, err := conn.First[betterauth.User](ctx, db.Eq("id", f.UserID))
 	if err != nil {
 		return err
 	}
-	if n := updated.FailedVerificationCount; n == nil || *n < int64(c.MaxFailures) {
-		return nil
-	}
-	// The condition gives way to a success in the meantime.
-	return p.changeLock(ctx, db.Patch{"lockedUntil": time.Now().Add(c.ExpiresIn)}, db.Eq("id", f.ID), db.Gte("failedVerificationCount", c.MaxFailures))
-}
-
-// startCounter stores a row that counts the wrong guesses of a user without an
-// authenticator app.
-func (p *Plugin) startCounter(ctx context.Context, userID string) (*Factor, error) {
-	conn := p.Auth().DB()
-	f := &Factor{UserID: userID, Verified: new(false)}
-	if p.Auth().Config().Advanced.IDs.Serial() {
-		return f, conn.Insert(ctx, f)
-	}
-	// An id that follows from the user keeps guesses at the same time from getting
-	// a counter each.
-	sum := sha256.Sum256([]byte("two-factor counter:" + userID))
-	id, err := conn.DeterministicID[Factor](sum[:24])
-	if err != nil {
-		return nil, err
-	}
-	f.ID = id
-	if err = conn.InsertWithID(ctx, f); errors.Is(err, db.ErrUnique) {
-		return p.first(ctx, db.Eq("id", id))
-	}
-	return f, err
+	return conn.InTx(ctx, func(ctx context.Context) error {
+		if err := rowlock.User(ctx, conn, u); err != nil {
+			return err
+		}
+		n, err := conn.Count[Factor](ctx, db.Eq("userId", f.UserID))
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return errChanged
+		}
+		return conn.Insert(ctx, f)
+	})
 }
 
 // unlock forgets the wrong guesses after a right one. It always writes, since f
@@ -280,8 +365,10 @@ func (p *Plugin) unlock(ctx context.Context, f *Factor) error {
 		return nil
 	}
 	if f.Secret == "" {
-		_, err := p.Auth().DB().Delete[Factor](ctx, db.Eq("id", f.ID), db.Eq("secret", ""))
-		return err
+		// The row may have become that of an app since.
+		if n, err := p.Auth().DB().Delete[Factor](ctx, db.Eq("id", f.ID), db.Eq("secret", "")); n > 0 || err != nil {
+			return err
+		}
 	}
 	return p.changeLock(ctx, db.Patch{"failedVerificationCount": 0, "lockedUntil": nil}, db.Eq("id", f.ID))
 }

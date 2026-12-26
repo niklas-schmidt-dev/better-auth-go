@@ -58,10 +58,7 @@ func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableIn
 		return EnableResult{}, ErrTOTPNotConfigured.WithStatus(http.StatusBadRequest)
 	}
 
-	existing, err := p.factor(ctx, s.User.ID)
-	if existing == nil && err == nil {
-		existing, err = p.counter(ctx, s.User.ID) // becomes the row of the app
-	}
+	existing, err := p.row(ctx, s.User.ID) // one that only counts becomes that of the app
 	if err != nil {
 		return EnableResult{}, err
 	}

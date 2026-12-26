@@ -85,16 +85,21 @@ func (p *Plugin) verifyBackupCode(ctx context.Context, r *betterauth.Request, in
 		}
 		return len(left) < len(codes), nil
 	}, ErrInvalidBackupCode.WithStatus(http.StatusUnauthorized))
+	if errors.Is(err, errChanged) {
+		return VerifyResult{}, ErrBackupCodesNotEnabled.WithStatus(http.StatusBadRequest)
+	}
 	if err != nil {
 		return VerifyResult{}, err
 	}
 	sealed, err := p.sealBackupCodes(ctx, slices.Clip(left))
-	if err != nil {
-		return VerifyResult{}, err
+	if err == nil {
+		// Of several requests that use a code at the same time only one still finds
+		// the list it was read from.
+		_, err = p.Auth().DB().Update[Factor](ctx, db.Patch{"backupCodes": sealed}, db.Eq("id", f.ID), db.Eq("backupCodes", f.BackupCodes))
 	}
-	// Of several requests that use a code at the same time only one still finds
-	// the list it was read from.
-	_, err = p.Auth().DB().Update[Factor](ctx, db.Patch{"backupCodes": sealed}, db.Eq("id", f.ID), db.Eq("backupCodes", f.BackupCodes))
+	if err != nil && v.signingIn() {
+		p.release(ctx, f)
+	}
 	if errors.Is(err, db.ErrNotFound) {
 		return VerifyResult{}, betterauth.StatusError(http.StatusConflict, "Failed to verify backup code. Please try again.")
 	}
