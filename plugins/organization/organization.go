@@ -39,11 +39,14 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/keylock"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 )
 
 // Config configures the plugin. The zero value allows every user to create any
 // number of organizations with up to 100 members.
+//
+// Limits also hold for requests at the same time, if the database has transactions.
 type Config struct {
 	// CreatorRole is given to whoever creates an organization, "owner" by
 	// default. An organization keeps at least one member with it, and only such
@@ -202,6 +205,7 @@ type Plugin struct {
 	config Config
 	roles  access.Roles // Config.Roles or the default ones
 	hooks  []Hooks
+	queue  keylock.Lock // see exclusive
 	// hidden columns by table key, only for tables that have any.
 	hidden map[string][]*db.Column
 }
@@ -396,6 +400,3 @@ func optional[T any](v *T, err error) (*T, error) {
 	}
 	return v, err
 }
-
-// reached reports whether n is as many as a limit allows. A negative one is none.
-func reached(limit, n int) bool { return limit >= 0 && n >= limit }

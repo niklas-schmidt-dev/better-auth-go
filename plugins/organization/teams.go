@@ -133,14 +133,6 @@ func (p *Plugin) team(ctx context.Context, organizationID, id string) (*Team, er
 	return t, err
 }
 
-// teamLimit returns the number of members a team may have, or a negative one.
-func (p *Plugin) teamLimit(ctx context.Context, organizationID, teamID string, s *betterauth.SessionUser) (int, error) {
-	if f := p.config.Teams.MaxMembersFunc; f != nil {
-		return f(ctx, MaxTeamMembersInput{TeamID: teamID, OrganizationID: organizationID, Session: s})
-	}
-	return p.config.Teams.MaxMembers, nil
-}
-
 // membershipKey equals what the TypeScript server stores.
 func membershipKey(teamID, userID string) (string, error) {
 	pair, err := jsonx.Marshal([]string{teamID, userID})
@@ -153,14 +145,10 @@ func (p *Plugin) teamMember(ctx context.Context, teamID, userID string) (*TeamMe
 	return optional(p.Auth().DB().First[TeamMember](ctx, db.Eq("teamId", teamID), db.Eq("userId", userID)))
 }
 
-// joinTeam adds a user to a team, or returns the membership they have. The
-// member count of the team is what enforces the limit: raising it locks the row,
-// so requests for the last seat wait for each other.
-func (p *Plugin) joinTeam(ctx context.Context, organizationID, teamID, userID string, s *betterauth.SessionUser) (*TeamMember, error) {
-	limit, err := p.teamLimit(ctx, organizationID, teamID, s)
-	if err != nil {
-		return nil, err
-	}
+// joinTeam adds a user to a team with at most limit members, or returns the
+// membership they have. The member count of the team is what enforces the limit:
+// raising it locks the row, so requests for the last seat wait for each other.
+func (p *Plugin) joinTeam(ctx context.Context, limit int, teamID, userID string) (*TeamMember, error) {
 	key, err := membershipKey(teamID, userID)
 	if err != nil {
 		return nil, err
@@ -340,20 +328,12 @@ func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *Crea
 			return Team{}, err
 		}
 	}
-	limit := p.config.Teams.Max
-	if p.config.Teams.MaxFunc != nil {
-		if limit, err = p.config.Teams.MaxFunc(ctx, MaxTeamsInput{OrganizationID: id, Session: session}); err != nil {
-			return Team{}, err
-		}
+	limit, err := p.teamLimit(ctx, id, session)
+	if err != nil {
+		return Team{}, err
 	}
-	if limit >= 0 {
-		n, err := p.Auth().DB().Count[Team](ctx, db.Eq("organizationId", id))
-		if err != nil {
-			return Team{}, err
-		}
-		if reached(limit, n) {
-			return Team{}, ErrTooManyTeams.WithStatus(http.StatusBadRequest)
-		}
+	if err := p.checkTeamLimit(ctx, limit, id); err != nil {
+		return Team{}, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
 	if err != nil {
@@ -369,7 +349,18 @@ func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *Crea
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.BeforeCreateTeam }); err != nil {
 		return Team{}, err
 	}
-	if err := p.Auth().DB().InsertWithID(ctx, t); err != nil {
+	insert := func(ctx context.Context) error { return p.Auth().DB().InsertWithID(ctx, t) }
+	if limit < 0 {
+		err = insert(ctx)
+	} else {
+		err = p.inOrganization(ctx, o, func(ctx context.Context) error {
+			if err := p.checkTeamLimit(ctx, limit, id); err != nil {
+				return err
+			}
+			return insert(ctx)
+		})
+	}
+	if err != nil {
 		return Team{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.AfterCreateTeam }); err != nil {
@@ -693,7 +684,11 @@ func (p *Plugin) addTeamMember(ctx context.Context, r *betterauth.Request, in *T
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.BeforeAddTeamMember }); err != nil {
 		return TeamMember{}, err
 	}
-	if e.TeamMember, err = p.joinTeam(ctx, e.Organization.ID, in.TeamID, in.UserID, r.Session()); err != nil {
+	limit, err := p.seatLimit(ctx, e.Organization.ID, in.TeamID, r.Session())
+	if err != nil {
+		return TeamMember{}, err
+	}
+	if e.TeamMember, err = p.joinTeam(ctx, limit, in.TeamID, in.UserID); err != nil {
 		return TeamMember{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.AfterAddTeamMember }); err != nil {

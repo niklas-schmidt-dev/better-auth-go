@@ -226,7 +226,11 @@ func (p *Plugin) createRole(ctx context.Context, r *betterauth.Request, in *Crea
 	if err != nil {
 		return CreateRoleResult{}, err
 	}
-	if err := p.checkRoleLimit(ctx, id); err != nil {
+	limit, err := p.roleLimit(ctx, id)
+	if err != nil {
+		return CreateRoleResult{}, err
+	}
+	if err := p.checkRoleLimit(ctx, limit, id); err != nil {
 		return CreateRoleResult{}, err
 	}
 	if err := p.checkGrant(m, roles, in.Permission, ErrNotAllowedToCreateRole); err != nil {
@@ -240,28 +244,23 @@ func (p *Plugin) createRole(ctx context.Context, r *betterauth.Request, in *Crea
 		return CreateRoleResult{}, err
 	}
 	role := &DynamicRole{OrganizationID: id, Name: name, Permission: in.Permission, CreatedAt: js.Now(), Extra: extra}
-	if err := p.Auth().DB().Insert(ctx, role); err != nil {
+	o, err := p.organization(ctx, db.Eq("id", id))
+	if err != nil {
+		return CreateRoleResult{}, err
+	}
+	err = p.inOrganization(ctx, o, func(ctx context.Context) error {
+		if err := p.checkRoleLimit(ctx, limit, id); err != nil {
+			return err
+		}
+		if err := p.checkRoleName(ctx, id, name); err != nil {
+			return err
+		}
+		return p.Auth().DB().Insert(ctx, role)
+	})
+	if err != nil {
 		return CreateRoleResult{}, err
 	}
 	return CreateRoleResult{Success: true, RoleData: *p.public(role, roleExtra), Statements: in.Permission}, nil
-}
-
-func (p *Plugin) checkRoleLimit(ctx context.Context, organizationID string) error {
-	limit := p.config.DynamicRoles.Max
-	if f := p.config.DynamicRoles.MaxFunc; f != nil {
-		var err error
-		if limit, err = f(ctx, organizationID); err != nil {
-			return err
-		}
-	}
-	if limit < 0 {
-		return nil
-	}
-	n, err := p.Auth().DB().Count[DynamicRole](ctx, db.Eq("organizationId", organizationID))
-	if err == nil && reached(limit, n) {
-		return ErrTooManyRoles.WithStatus(http.StatusBadRequest)
-	}
-	return err
 }
 
 // role returns a role of the organization.

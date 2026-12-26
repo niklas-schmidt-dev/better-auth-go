@@ -1,15 +1,22 @@
 package organization_test
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
 )
 
@@ -46,6 +53,380 @@ func onDatabases(t *testing.T, c organization.Config, test func(t *testing.T, a 
 			t.Parallel()
 			test(t, startOn(t, d.options, c, d.configure(t)), d)
 		})
+	}
+}
+
+// meeting is a point that nobody passes before all others have arrived. A hook that
+// waits there runs after the first check of a limit and before anything is stored.
+type meeting struct {
+	expected atomic.Int64
+	open     atomic.Pointer[chan struct{}]
+}
+
+// expect makes the next n callers of wait meet.
+func (m *meeting) expect(n int) {
+	m.open.Store(new(make(chan struct{})))
+	m.expected.Store(int64(n))
+}
+
+func (m *meeting) wait() {
+	open := m.open.Load()
+	if open == nil {
+		return
+	}
+	switch left := m.expected.Add(-1); {
+	case left == 0:
+		close(*open)
+	case left > 0:
+		<-*open
+	}
+}
+
+func meet[E any](m *meeting) organization.Hook[E] {
+	return func(context.Context, *E) error { m.wait(); return nil }
+}
+
+// twoServers share a database. Requests that race have to use both, since those to
+// the same one wait for each other before they reach the database.
+type twoServers struct {
+	*app
+	other *organization.Plugin
+	*meeting
+}
+
+// server returns one of the two.
+func (a *twoServers) server(i int) *organization.API {
+	if i%2 == 0 {
+		return &a.org.API
+	}
+	return &a.other.API
+}
+
+// onLockingDatabases is onDatabases for what takes a transaction.
+func onLockingDatabases(t *testing.T, c func(m *meeting) organization.Config, test func(t *testing.T, a *twoServers)) {
+	for _, d := range databases {
+		if !d.transactions {
+			continue
+		}
+		t.Run(d.name, func(t *testing.T) {
+			t.Parallel()
+			m, configure := new(meeting), d.configure(t)
+			var shared db.Opener
+			config := c(m)
+			a := startOn(t, d.options, config, configure, func(c *betterauth.Config) { shared = c.Database })
+			other := organization.New(config)
+			betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
+				c.Database, c.Plugins = shared, append(c.Plugins, other)
+			})
+			test(t, &twoServers{a, other, m})
+		})
+	}
+}
+
+func TestMemberLimitAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	const limit, people = 4, 8
+	var asked, created atomic.Int64
+	onLockingDatabases(t, func(m *meeting) organization.Config {
+		return organization.Config{
+			MaxMembersFunc: func(context.Context, organization.MaxMembersInput) (int, error) { asked.Add(1); return limit, nil },
+			Hooks: organization.Hooks{
+				BeforeAcceptInvitation: meet[organization.InvitationEvent](m),
+				BeforeAddMember:        meet[organization.MemberEvent](m),
+				AfterAcceptInvitation:  func(context.Context, *organization.InvitationEvent) error { created.Add(1); return nil },
+				AfterAddMember:         func(context.Context, *organization.MemberEvent) error { created.Add(1); return nil },
+			},
+			Tables: organization.Tables{Organization: db.TableOptions{Extra: []*db.Column{
+				{Name: "changedAt", Kind: db.KindTime, Nullable: true, OnUpdate: func() any { return time.Now() }},
+			}}},
+		}
+	}, func(t *testing.T, a *twoServers) {
+		o := a.create(t, a.owner, "acme")
+		call(t, a.org.API.Update, a.owner, organization.UpdateInput{Data: organization.Changes{Name: new("Acme")}})
+		before := a.first[organization.Organization](t)
+		var join []func() error
+		for i := range people {
+			p := a.person(t, "user"+strconv.Itoa(i)+"@example.com")
+			if i%2 == 0 {
+				join = append(join, attempt(t, a.server(i/2).AcceptInvitation, p, answer(a.invite(t, a.owner, p.Email, nil, "member"))))
+			} else {
+				join = append(join, attempt(t, a.server(i/2).AddMember, nil, organization.AddMemberInput{UserID: p.ID, OrganizationID: o.ID, Role: []string{"member"}}))
+			}
+		}
+		a.expect(people)
+		if won := race(t, []*betterauth.Error{organization.ErrMemberLimitReached}, join...); won != limit-1 {
+			t.Errorf("%d people joined", won)
+		}
+		if n := a.count[organization.Member](t); n != limit {
+			t.Errorf("%d members", n)
+		}
+		if open, accepted := a.count[organization.Invitation](t, db.Eq("status", organization.Pending)), a.count[organization.Invitation](t, db.Eq("status", organization.Accepted)); open+accepted != people/2 || accepted > limit-1 {
+			t.Errorf("%d invitations are open and %d accepted", open, accepted)
+		}
+		if after := a.first[organization.Organization](t); !reflect.DeepEqual(after, before) {
+			t.Errorf("the organization has changed from %+v to %+v", before, after)
+		}
+	})
+	t.Cleanup(func() {
+		// Nobody is asked again and nothing announced twice, however often a transaction runs.
+		if n := int(asked.Load()); n%people != 0 {
+			t.Errorf("MaxMembersFunc ran %d times for %d requests per database", n, people)
+		}
+		if n := int(created.Load()); n%limit != 0 { // with the creator
+			t.Errorf("the hooks ran %d times for %d members per database", n, limit)
+		}
+	})
+}
+
+func TestOneMembershipPerUser(t *testing.T) {
+	t.Parallel()
+	onLockingDatabases(t, func(m *meeting) organization.Config {
+		return organization.Config{Hooks: organization.Hooks{
+			BeforeAcceptInvitation: meet[organization.InvitationEvent](m), BeforeAddMember: meet[organization.MemberEvent](m),
+		}}
+	}, func(t *testing.T, a *twoServers) {
+		o := a.create(t, a.owner, "acme")
+		bob := a.person(t, "bob@example.com")
+		accept := attempt(t, a.org.API.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, nil, "member")))
+		add := func(i int) func() error {
+			return attempt(t, a.server(i).AddMember, nil, organization.AddMemberInput{UserID: bob.ID, OrganizationID: o.ID, Role: []string{"admin"}})
+		}
+		a.expect(4)
+		// Whoever accepts an invitation as a member gets the membership they have.
+		if won := race(t, []*betterauth.Error{organization.ErrAlreadyMember}, add(0), accept, add(1), add(1)); won != 1 && won != 2 {
+			t.Errorf("%d requests succeeded", won)
+		}
+		if n := a.count[organization.Member](t, db.Eq("userId", bob.ID)); n != 1 {
+			t.Errorf("%d memberships", n)
+		}
+	})
+}
+
+func TestOrganizationLimitAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	const limit, requests = 2, 8
+	onLockingDatabases(t, func(m *meeting) organization.Config {
+		return organization.Config{MaxOrganizations: limit, Hooks: organization.Hooks{BeforeCreateOrganization: meet[organization.OrganizationEvent](m)}}
+	}, func(t *testing.T, a *twoServers) {
+		before, err := a.Users.Get(t.Context(), a.owner.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var create []func() error
+		for i := range requests {
+			create = append(create, attempt(t, a.server(i).Create, a.owner, organization.CreateInput{Name: "x", Slug: "x" + strconv.Itoa(i)}))
+		}
+		a.expect(requests)
+		if won := race(t, []*betterauth.Error{organization.ErrTooManyOrganizations}, create...); won != limit {
+			t.Errorf("created %d times", won)
+		}
+		if n, members := a.count[organization.Organization](t), a.count[organization.Member](t); n != limit || members != limit {
+			t.Errorf("%d organizations with %d members", n, members)
+		}
+		if after, err := a.Users.Get(t.Context(), a.owner.ID); err != nil || !reflect.DeepEqual(after, before) {
+			t.Errorf("the user has changed from %+v to %+v, %v", before, after, err)
+		}
+	})
+}
+
+func TestTeamLimitAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	const limit, requests = 2, 8
+	onLockingDatabases(t, func(m *meeting) organization.Config {
+		return organization.Config{
+			Teams: organization.Teams{Enabled: true, DisableDefaultTeam: true, Max: limit, MaxMembers: limit},
+			Hooks: organization.Hooks{BeforeCreateTeam: meet[organization.TeamEvent](m), BeforeAddTeamMember: meet[organization.TeamMemberEvent](m)},
+		}
+	}, func(t *testing.T, a *twoServers) {
+		o := a.create(t, a.owner, "acme")
+		var create, join []func() error
+		for i := range requests {
+			create = append(create, attempt(t, a.server(i).CreateTeam, a.owner, organization.CreateTeamInput{Name: strconv.Itoa(i)}))
+		}
+		a.expect(requests)
+		if won := race(t, []*betterauth.Error{organization.ErrTooManyTeams}, create...); won != limit {
+			t.Errorf("created %d times", won)
+		}
+		if n := a.count[organization.Team](t); n != limit {
+			t.Fatalf("%d teams", n)
+		}
+		team := a.first[organization.Team](t).ID
+		for i := range requests {
+			p := a.person(t, "user"+strconv.Itoa(i)+"@example.com")
+			a.join(t, o.ID, p, "member")
+			join = append(join, attempt(t, a.server(i).AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team, UserID: p.ID}))
+		}
+		a.expect(requests)
+		if won := race(t, []*betterauth.Error{organization.ErrTeamMemberLimitReached}, join...); won != limit {
+			t.Errorf("%d people joined the team", won)
+		}
+		if n := a.count[organization.TeamMember](t); n != limit {
+			t.Errorf("%d members of the team", n)
+		}
+	})
+}
+
+func TestInvitationsAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	const limit, requests = 2, 8
+	for name, tt := range map[string]struct {
+		same, resend, replace bool
+		refused               *betterauth.Error
+		won, sent, pending    int
+	}{
+		"different addresses": {refused: organization.ErrInvitationLimitReached, won: limit, sent: limit, pending: limit},
+		"same address":        {same: true, refused: organization.ErrAlreadyInvited, won: 1, sent: 1, pending: 1},
+		"resend":              {same: true, resend: true, won: requests, sent: requests, pending: 1},
+		"replace":             {same: true, replace: true, won: requests, sent: requests, pending: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var sent sync.Map
+			onLockingDatabases(t, func(m *meeting) organization.Config {
+				n := new(atomic.Int64)
+				sent.Store(m, n)
+				return organization.Config{
+					MaxInvitations: limit, ReplaceInvitations: tt.replace,
+					SendInvitation: func(context.Context, organization.InvitationMail) error { n.Add(1); return nil },
+					Hooks:          organization.Hooks{BeforeCreateInvitation: meet[organization.InvitationEvent](m)},
+				}
+			}, func(t *testing.T, a *twoServers) {
+				a.create(t, a.owner, "acme")
+				var invite []func() error
+				for i := range requests {
+					in := inviteInput("user@example.com", "member")
+					if !tt.same {
+						in = inviteInput("user"+strconv.Itoa(i)+"@example.com", "member")
+					}
+					in.Resend = tt.resend
+					invite = append(invite, attempt(t, a.server(i).CreateInvitation, a.owner, in))
+				}
+				var allowed []*betterauth.Error
+				if tt.refused != nil {
+					allowed = append(allowed, tt.refused)
+				}
+				a.expect(requests)
+				if won := race(t, allowed, invite...); won != tt.won {
+					t.Errorf("%d requests succeeded, want %d", won, tt.won)
+				}
+				if n := a.count[organization.Invitation](t, db.Eq("status", organization.Pending)); n != tt.pending {
+					t.Errorf("%d pending invitations, want %d", n, tt.pending)
+				}
+				mails, _ := sent.Load(a.meeting)
+				if n := int(mails.(*atomic.Int64).Load()); n != tt.sent {
+					t.Errorf("%d mails, want %d", n, tt.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestDynamicRolesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	const limit, requests = 2, 8
+	for name, tt := range map[string]struct {
+		same    bool
+		refused *betterauth.Error
+		won     int
+	}{
+		"different names": {false, organization.ErrTooManyRoles, limit},
+		"same name":       {true, organization.ErrRoleNameTaken, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			onLockingDatabases(t, func(m *meeting) organization.Config {
+				return organization.Config{
+					Control: access.New(organization.Statements()),
+					// It runs before the first check, and there is no hook after that.
+					DynamicRoles: organization.DynamicRoles{Enabled: true, MaxFunc: func(context.Context, string) (int, error) { m.wait(); return limit, nil }},
+				}
+			}, func(t *testing.T, a *twoServers) {
+				a.create(t, a.owner, "acme")
+				var create []func() error
+				for i := range requests {
+					in := organization.CreateRoleInput{Role: "role", Permission: access.Statements{}}
+					if !tt.same {
+						in.Role += strconv.Itoa(i)
+					}
+					create = append(create, attempt(t, a.server(i).CreateRole, a.owner, in))
+				}
+				a.expect(requests)
+				if won := race(t, []*betterauth.Error{tt.refused}, create...); won != tt.won {
+					t.Errorf("created %d times, want %d", won, tt.won)
+				}
+				if n := a.count[organization.DynamicRole](t); n != tt.won {
+					t.Errorf("%d roles, want %d", n, tt.won)
+				}
+			})
+		})
+	}
+}
+
+// Whoever joins an organization that is being deleted leaves nothing behind.
+func TestDeleteWhileJoining(t *testing.T) {
+	t.Parallel()
+	onLockingDatabases(t, func(m *meeting) organization.Config {
+		return organization.Config{Teams: organization.Teams{Enabled: true}, Hooks: organization.Hooks{
+			BeforeAcceptInvitation: meet[organization.InvitationEvent](m), BeforeAddMember: meet[organization.MemberEvent](m),
+			BeforeDeleteOrganization: meet[organization.OrganizationEvent](m),
+		}}
+	}, func(t *testing.T, a *twoServers) {
+		o := a.create(t, a.owner, "acme")
+		team := a.team(t, a.owner, "Team")
+		run := []func() error{attempt(t, a.org.API.Delete, a.owner, organization.DeleteInput{OrganizationID: o.ID})}
+		for i := range 6 {
+			p := a.person(t, "user"+strconv.Itoa(i)+"@example.com")
+			if i%2 == 0 {
+				run = append(run, attempt(t, a.server(i/2).AcceptInvitation, p, answer(a.invite(t, a.owner, p.Email, []string{team.ID}, "member"))))
+			} else {
+				run = append(run, attempt(t, a.server(i/2).AddMember, nil, organization.AddMemberInput{UserID: p.ID, OrganizationID: o.ID, TeamID: team.ID, Role: []string{"member"}}))
+			}
+		}
+		a.expect(len(run))
+		race(t, []*betterauth.Error{organization.ErrOrganizationNotFound}, run...)
+		if n := []int{a.count[organization.Organization](t), a.count[organization.Member](t), a.count[organization.Team](t), a.count[organization.TeamMember](t), a.count[organization.Invitation](t)}; !slices.Equal(n, make([]int, len(n))) {
+			t.Errorf("%v organizations, members, teams, members of teams and invitations are left", n)
+		}
+	})
+}
+
+// An after hook runs while others wait for the organization or the user, and may use
+// them itself.
+func TestAfterHookUsesTheSameRow(t *testing.T) {
+	t.Parallel()
+	var p *organization.Plugin
+	nested := 0
+	a := start(t, organization.Config{MaxOrganizations: 2, Hooks: organization.Hooks{
+		AfterCreateOrganization: func(ctx context.Context, e *organization.OrganizationEvent) error {
+			if nested++; nested > 1 {
+				return nil
+			}
+			_, err := p.API.Create.Call(ctx, organization.CreateInput{Name: "y", Slug: "y", UserID: e.User.ID})
+			return err
+		},
+	}})
+	p = a.org
+	a.create(t, a.owner, "x")
+	if n := a.count[organization.Organization](t); n != 2 {
+		t.Errorf("%d organizations", n)
+	}
+	refused(t, a.org.API.Create, a.owner, organization.CreateInput{Name: "z", Slug: "z"}, http.StatusForbidden, organization.ErrTooManyOrganizations)
+
+	// A caller with a transaction of its own does not wait for the queue.
+	bob := a.person(t, "bob@example.com")
+	o := a.first[organization.Organization](t, db.Eq("slug", "x"))
+	err := a.DB().InTx(t.Context(), func(ctx context.Context) error {
+		if _, err := a.org.API.AddMember.Call(ctx, organization.AddMemberInput{UserID: bob.ID, OrganizationID: o.ID, Role: []string{"member"}}); err != nil {
+			return err
+		}
+		_, err := a.org.API.AddMember.Call(ctx, organization.AddMemberInput{UserID: bob.ID, OrganizationID: o.ID, Role: []string{"member"}})
+		if !errors.Is(err, organization.ErrAlreadyMember) {
+			t.Errorf("a second membership: %v", err)
+		}
+		return nil
+	})
+	if n := a.count[organization.Member](t, db.Eq("userId", bob.ID)); n != 1 || err != nil {
+		t.Errorf("%d memberships, %v", n, err)
 	}
 }
 

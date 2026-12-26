@@ -219,7 +219,11 @@ func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, 
 			return CreateResult{}, betterauth.StatusError(http.StatusUnauthorized, "")
 		}
 	}
-	if err := p.checkOrganizationLimit(ctx, user); err != nil {
+	limit, err := p.organizationLimit(ctx, user)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if err := p.checkOrganizationLimit(ctx, limit, user.ID); err != nil {
 		return CreateResult{}, err
 	}
 	if taken, err := p.slugTaken(ctx, in.Slug, ""); err != nil {
@@ -239,7 +243,7 @@ func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, 
 
 	var o *Organization
 	var m *Member
-	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+	store := func(ctx context.Context) error {
 		c := *template
 		o = &c
 		if err := p.Auth().DB().InsertWithID(ctx, o); err != nil {
@@ -264,7 +268,12 @@ func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, 
 		}
 		_, err = p.activate(ctx, r, active)
 		return err
-	})
+	}
+	if limit < 0 {
+		err = p.Auth().DB().InTx(ctx, store)
+	} else {
+		err = p.withinOrganizationLimit(ctx, limit, user.ID, store)
+	}
 	if errors.Is(err, db.ErrUnique) {
 		// Somebody else was faster, unless it is about an additional column.
 		if taken, lookup := p.slugTaken(ctx, template.Slug, ""); lookup == nil && taken {
@@ -291,24 +300,6 @@ func (p *Plugin) mayCreate(ctx context.Context, u *betterauth.User) error {
 		return ErrNotAllowedToCreateOrganization.WithStatus(http.StatusForbidden)
 	}
 	return nil
-}
-
-func (p *Plugin) checkOrganizationLimit(ctx context.Context, u *betterauth.User) error {
-	limit := p.config.MaxOrganizations
-	if f := p.config.MaxOrganizationsFunc; f != nil {
-		var err error
-		if limit, err = f(ctx, u); err != nil {
-			return err
-		}
-	}
-	if limit < 0 {
-		return nil
-	}
-	n, err := p.Auth().DB().Count[Member](ctx, db.Eq("userId", u.ID))
-	if err == nil && reached(limit, n) {
-		return ErrTooManyOrganizations.WithStatus(http.StatusForbidden)
-	}
-	return err
 }
 
 // slugTaken reports whether an organization other than except has the slug.
@@ -458,7 +449,7 @@ func (p *Plugin) deleteOrganization(ctx context.Context, r *betterauth.Request, 
 	if err := p.before(ctx, e, func(h *Hooks) Hook[OrganizationEvent] { return h.BeforeDeleteOrganization }); err != nil {
 		return Organization{}, err
 	}
-	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+	err = p.inOrganization(ctx, o, func(ctx context.Context) error {
 		if err := p.deleteRows(ctx, id); err != nil {
 			return err
 		}
