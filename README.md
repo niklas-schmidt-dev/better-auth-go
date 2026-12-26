@@ -24,6 +24,26 @@ go get github.com/niklas-schmidt-dev/better-auth-go@beta   # follows the beta
 ```
 
 ```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+
+	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/adapters/postgres"
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
+	"github.com/niklas-schmidt-dev/better-auth-go/social"
+)
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -86,7 +106,7 @@ The server does not change your database on its own. Create the tables with
 `auth.PlanMigration` in your deployment, or from the command line:
 
 ```sh
-go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth migrate \
+go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@main migrate \
   --database "$DATABASE_URL" --plugins organization,two-factor
 ```
 
