@@ -187,6 +187,9 @@ repository, so you can run them yourself.
 | [parity/REPORT.md](parity/REPORT.md) | Maps each of the 9391 test cases in the Better Auth repository to the Go test that covers it, or to the reason why it does not apply. |
 | [upstream/1.8.0-beta.13/manifest.json](upstream/1.8.0-beta.13/manifest.json) | Endpoints, input schemas, tables, error codes, cookies and rate limits, read from the npm package. A Go test compares them with this server. |
 
+[conformance/bench](conformance/bench) compares the speed of both servers and says
+how it was measured.
+
 The servers differ on purpose in a few places, for example where upstream
 answers 500 to a wrong type and Go answers 400. The full list with reasons is
 [conformance/known-differences.json](conformance/known-differences.json).
