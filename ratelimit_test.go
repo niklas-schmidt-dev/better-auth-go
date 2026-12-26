@@ -373,6 +373,46 @@ func TestRateLimitPruning(t *testing.T) {
 	}
 }
 
+// Pruning reads the whole table, so not every new window may do it.
+func TestRateLimitPruningInterval(t *testing.T) {
+	t.Parallel()
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, limitOn, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase })
+	for i := range 3 {
+		old := time.Now().Add(-time.Hour).UnixMilli()
+		if err := srv.DB().Insert(t.Context(), &limitRow{Key: fmt.Sprint("old", i), Count: 5, LastRequest: old}); err != nil {
+			t.Fatal(err)
+		}
+		// Rows for invented paths begin a window as well.
+		srv.Client().Get(t, fmt.Sprint("/invented/", i)).Want(t, 404)
+	}
+	rows, err := srv.DB().Find[limitRow](t.Context(), db.Lt("lastRequest", time.Now().Add(-time.Minute).UnixMilli()))
+	if err != nil || len(rows) != 2 {
+		t.Errorf("%d old rows are left, want 2: %v", len(rows), err)
+	}
+}
+
+// The column for the key is short on some databases.
+func TestRateLimitLongPath(t *testing.T) {
+	t.Parallel()
+	for name, storage := range map[string]betterauth.RateLimitStorage{"database": betterauth.RateLimitDatabase, "secondary": betterauth.RateLimitSecondary} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := betterauthtest.Options{DisableTestUser: true}.New(t, limitOn, func(c *betterauth.Config) {
+				c.RateLimit.Storage, c.SecondaryStorage = storage, db.NewMemoryKV()
+			})
+			for _, n := range []int{200, 240, 250, 260, 100_000} {
+				path := "/" + strings.Repeat("x", n)
+				if got := limitAllowed(t, srv, path); got != 5 {
+					t.Errorf("%d requests allowed for a path of %d bytes", got, n)
+				}
+				if got := limitAllowed(t, srv, path+"y"); got != 5 {
+					t.Errorf("%d requests allowed for another path of %d bytes", got, n+1)
+				}
+			}
+		})
+	}
+}
+
 func TestRateLimitInKV(t *testing.T) {
 	t.Parallel()
 	kv := db.NewMemoryKV()
