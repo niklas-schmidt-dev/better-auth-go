@@ -154,7 +154,7 @@ func (p *Plugin) authenticateOIDC(ctx context.Context, r *betterauth.Request, pr
 func (p *Plugin) exchange(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig, st *betterauth.OAuthState, code string) (*oauth.Tokens, error) {
 	client := oauth.Client{
 		ID: c.ClientID, Secret: c.ClientSecret, Endpoints: c.Endpoints, Auth: oauth.AuthBasic,
-		HTTPClient: p.fetch.clientFor(tokenEndpoint, r.TrustsURL),
+		HTTPClient: p.fetch.clientFor(tokenEndpoint, r.TrustsTarget),
 	}
 	switch c.TokenEndpointAuth {
 	case oauth.AuthPost:
@@ -264,7 +264,7 @@ func (p *Plugin) claims(ctx context.Context, r *betterauth.Request, provider *Pr
 		if c.KeysURL == "" {
 			return nil, nil, invalidProvider("jwks_endpoint_not_found")
 		}
-		idToken, err = p.verifyIDToken(ctx, tokens.IDToken, c, provider.Issuer, r.TrustsURL)
+		idToken, err = p.verifyIDToken(ctx, tokens.IDToken, c, provider.Issuer, r.TrustsTarget)
 		if e, ok := errors.AsType[*DiscoveryError](err); ok {
 			return nil, nil, &betterauth.OAuthError{Code: "invalid_provider", Description: e.Message, Err: err}
 		}
@@ -288,7 +288,7 @@ func (p *Plugin) claims(ctx context.Context, r *betterauth.Request, provider *Pr
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := (oauth.Fetcher{Client: p.fetch.clientFor(userInfoEndpoint, r.TrustsURL)}).JSON(req, &claims); err != nil {
+	if err := (oauth.Fetcher{Client: p.fetch.clientFor(userInfoEndpoint, r.TrustsTarget)}).JSON(req, &claims); err != nil {
 		return nil, nil, endpointFailure(err, "userinfo_response_error")
 	}
 	if claims == nil {

@@ -81,15 +81,12 @@ func (p *Plugin) introspect(ctx context.Context, r *betterauth.Request, in *Toke
 		return nil, err
 	}
 	info, err := p.introspectToken(ctx, r, in, client, token)
-	if isAnswer(err) {
-		return inactive, nil
+	if isAnswer(err) || err == nil && !info.Active() {
+		return maps.Clone(inactive), nil // which a hook may change
 	}
 	if err != nil {
 		p.Auth().Logger().ErrorContext(ctx, "OAuth introspection failed", "error", err)
 		return nil, bare(http.StatusInternalServerError)
-	}
-	if info == nil {
-		return inactive, nil
 	}
 	return info, nil
 }
@@ -368,7 +365,7 @@ func (p *Plugin) IntrospectAccessToken(ctx context.Context, r *betterauth.Reques
 	if found == nil {
 		return nil, invalidTokenError()
 	}
-	return found.claims, nil
+	return maps.Clone(found.claims), nil // that of an inactive token is shared
 }
 
 // RequireAccessToken returns the claims of an access token, or an error with

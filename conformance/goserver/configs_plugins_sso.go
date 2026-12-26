@@ -19,11 +19,15 @@ func init() {
 		}
 	}
 	one := func(make func(env *Environment) sso.Config) Configure {
-		return ssoConfig(func(env *Environment) []betterauth.Plugin { return []betterauth.Plugin{sso.New(make(env))} })
+		return ssoConfig(func(env *Environment) []betterauth.Plugin {
+			c := make(env)
+			c.LookupHost = env.LookupIP
+			return []betterauth.Plugin{sso.New(c)}
+		})
 	}
 	register("sso", ssoConfig(func(env *Environment) []betterauth.Plugin {
 		return []betterauth.Plugin{organization.New(organization.Config{}), sso.New(sso.Config{
-			MaxProviders: 3,
+			MaxProviders: 3, LookupHost: env.LookupIP,
 			ProvisionUser: func(_ context.Context, p sso.Provisioning) error {
 				env.Send("sso-provision", Message{"email": p.User.Email, "provider": p.Provider.ProviderID})
 				return nil

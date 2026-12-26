@@ -12,6 +12,7 @@
   "beta": {
     "version": "1.8.0-beta.13",
     "commit": "d29ccd3e7d0958c5ed08644d052a63f3681756af",
+    "base": "1.7.30",
     "extraPackages": [
       "@better-auth/ciba"
     ],

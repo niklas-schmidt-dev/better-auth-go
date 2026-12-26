@@ -230,6 +230,9 @@ func (s *Verifications) find(ctx context.Context, identifier string) (v *Verific
 
 // cleanup removes expired values, at most once a minute. If a lookup has found
 // one it removes at least that, since not every caller checks the expiry.
+//
+// The caller does not depend on it, so it waits for the transaction of ctx, and
+// failures are only logged.
 func (s *Verifications) cleanup(ctx context.Context, found *Verification) {
 	if s.a.config.Verification.DisableCleanup {
 		return
@@ -242,9 +245,15 @@ func (s *Verifications) cleanup(ctx context.Context, found *Verification) {
 		}
 		where = append(where, db.Eq("identifier", found.Identifier))
 	}
-	if err := canceled(s.w.deleteRows(ctx, where...)); err != nil {
-		s.a.log.ErrorContext(ctx, "failed to remove expired verification values", "error", err)
+	report := func(err error) {
+		if err != nil {
+			s.a.log.ErrorContext(ctx, "failed to remove expired verification values", "error", err)
+		}
 	}
+	report(db.AfterCommitAlways(ctx, func(ctx context.Context) error {
+		report(canceled(s.w.deleteRows(ctx, where...)))
+		return nil
+	}))
 }
 
 // Take removes and returns a value that has not expired, or db.ErrNotFound. Of

@@ -30,10 +30,15 @@ const (
 // signed in to.
 type endedSession struct {
 	sessionID     string
+	userID        string
 	issuer        string
 	accessTokens  []string // ids
 	refreshTokens []string
 	clients       []endedClient // to be told
+
+	plannedAt time.Time
+	// detached are access tokens that had no session before this one was deleted.
+	detached []string
 }
 
 type endedClient struct {
@@ -50,9 +55,6 @@ func (p *Plugin) sessionEnding(ctx context.Context, s *betterauth.Session) error
 	e, err := p.planEnd(ctx, s)
 	if err != nil {
 		p.Auth().Logger().ErrorContext(ctx, "failed to prepare the OAuth logout of a session", "error", err)
-		return nil
-	}
-	if e == nil {
 		return nil
 	}
 	if r, ok := betterauth.RequestFrom(ctx); ok {
@@ -79,11 +81,12 @@ func (p *Plugin) sessionEnded(ctx context.Context, s *betterauth.Session) error 
 	return nil
 }
 
-// planEnd returns nil if no client has tokens of the session. Refresh tokens with
-// offline_access outlive it (§2.7), access tokens never do.
+// planEnd collects the tokens of the session and the clients that have them. Refresh
+// tokens with offline_access outlive it (§2.7), access tokens never do.
 func (p *Plugin) planEnd(ctx context.Context, s *betterauth.Session) (*endedSession, error) {
 	conn, of := p.Auth().DB(), db.Eq("sessionId", s.ID)
-	access, err := conn.Find[AccessToken](ctx, of, db.NoLimit())
+	e := &endedSession{sessionID: s.ID, userID: s.UserID, issuer: p.issuerIn(ctx), plannedAt: time.Now()}
+	access, err := conn.Find[AccessToken](ctx, db.Or(of, e.withoutSession()), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}
@@ -91,9 +94,12 @@ func (p *Plugin) planEnd(ctx context.Context, s *betterauth.Session) (*endedSess
 	if err != nil {
 		return nil, err
 	}
-	e := &endedSession{sessionID: s.ID}
 	var ids []string
 	for _, t := range access {
+		if text(t.SessionID) != s.ID {
+			e.detached = append(e.detached, t.ID)
+			continue
+		}
 		ids = append(ids, t.ClientID)
 		if t.RevokedAt == nil {
 			e.accessTokens = append(e.accessTokens, t.ID)
@@ -105,11 +111,8 @@ func (p *Plugin) planEnd(ctx context.Context, s *betterauth.Session) (*endedSess
 			e.refreshTokens = append(e.refreshTokens, t.ID)
 		}
 	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if p.config.OpaqueTokens {
-		return e, nil // nobody could verify a logout token
+	if len(ids) == 0 || p.config.OpaqueTokens { // nobody could verify a logout token
+		return e, nil
 	}
 	clients, err := conn.Find[Client](ctx, db.In("clientId", unique(ids)), db.NoLimit())
 	if err != nil {
@@ -127,8 +130,33 @@ func (p *Plugin) planEnd(ctx context.Context, s *betterauth.Session) (*endedSess
 		}
 		e.clients = append(e.clients, endedClient{c, subject})
 	}
-	e.issuer = p.issuerIn(ctx)
 	return e, nil
+}
+
+// planMargin is by how much the clocks of the servers that share a database may differ.
+const planMargin = time.Minute
+
+// withoutSession selects the recent access tokens of the user that have no session and
+// may still be used.
+func (e *endedSession) withoutSession() db.Query {
+	return db.And(db.Eq("userId", e.userID), db.Eq("sessionId", nil), db.Eq("revoked", nil), db.Gte("createdAt", e.plannedAt.Add(-planMargin)))
+}
+
+// addLate adds the access tokens that were stored between the plan and the deletion.
+// Databases with foreign keys have cleared their session, so nothing else tells that it
+// has ended. None can come later: such a database refuses one for a session that is gone,
+// and the others keep the session, which is looked up when the token is used.
+//
+// A token that a grant with offline_access gets in the same moment, but after the
+// deletion, looks the same. Its client has to refresh once more.
+func (p *Plugin) addLate(ctx context.Context, e *endedSession) error {
+	tokens, err := p.Auth().DB().Find[AccessToken](ctx, e.withoutSession(), db.NoLimit())
+	for _, t := range tokens {
+		if !slices.Contains(e.detached, t.ID) && !slices.Contains(e.accessTokens, t.ID) {
+			e.accessTokens = append(e.accessTokens, t.ID)
+		}
+	}
+	return err
 }
 
 // issuerIn is configuredIssuer for work that may have no request.
@@ -144,6 +172,9 @@ func (p *Plugin) issuerIn(ctx context.Context) string {
 
 func (p *Plugin) applyEnd(ctx context.Context, e *endedSession) error {
 	conn, set, log := p.Auth().DB(), db.Patch{"revoked": time.Now()}, p.Auth().Logger()
+	if err := p.addLate(ctx, e); err != nil {
+		log.ErrorContext(ctx, "failed to look for access tokens that were issued while their session has ended", "error", err)
+	}
 	if len(e.accessTokens) > 0 {
 		if _, err := conn.UpdateAll[AccessToken](ctx, set, db.In("id", e.accessTokens)); err != nil {
 			log.ErrorContext(ctx, "failed to revoke the access tokens of a session", "error", err)

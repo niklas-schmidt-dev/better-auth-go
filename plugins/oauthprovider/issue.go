@@ -96,6 +96,7 @@ type issuance struct {
 
 	accessToken  string // as stored if it is opaque
 	refreshToken string // as stored
+	refreshID    string // of the row
 	response     TokenResponse
 }
 
@@ -148,6 +149,9 @@ func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, in *Issue) (T
 	i.response.ExpiresAt, i.response.ExpiresIn = i.expires.Unix(), i.expires.Unix()-i.now.Unix()
 	i.response.Scope = strings.Join(i.policy.scopes, " ")
 	if err := i.store(ctx); err != nil {
+		return TokenResponse{}, err
+	}
+	if err := i.confirm(ctx); err != nil {
 		return TokenResponse{}, err
 	}
 	return i.response, nil
@@ -324,27 +328,97 @@ func (i *issuance) refreshSession() string {
 
 // store writes the tokens in one transaction, together with what they replace.
 func (i *issuance) store(ctx context.Context) error {
-	return i.p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+	err := i.p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if i.claim != nil {
 			if err := i.claim(ctx); err != nil {
 				return err
 			}
 		}
-		refreshID, err := i.storeRefreshToken(ctx)
-		if err != nil || i.jwt {
+		if err := i.storeRefreshToken(ctx); err != nil || i.jwt {
 			return err
 		}
-		return i.storeAccessToken(ctx, refreshID)
+		return i.storeAccessToken(ctx)
 	})
+	if err == nil || isAnswer(err) || errors.Is(err, errCodeTaken) {
+		return err
+	}
+	if gone, ok := errors.AsType[*betterauth.Error](i.missing(ctx)); ok {
+		return gone.Because(err)
+	}
+	return err
 }
 
-func (i *issuance) storeRefreshToken(ctx context.Context) (id string, err error) {
+// missing explains why a database has refused the tokens: a row that they refer to may be
+// gone. It returns nil if that is not the reason.
+func (i *issuance) missing(ctx context.Context) error {
+	if n, err := i.p.Auth().DB().Count[Client](ctx, db.Eq("clientId", i.Client.ClientID)); err != nil {
+		return err
+	} else if n == 0 {
+		return grantEnded()
+	}
+	if i.User != nil {
+		if user, err := i.p.user(ctx, i.User.ID); err != nil {
+			return err
+		} else if user == nil {
+			return grantEnded()
+		}
+	}
+	id := i.refreshSession()
+	if id == "" {
+		return nil
+	}
+	switch live, err := i.p.liveSession(ctx, id); {
+	case live != "" || err != nil:
+		return err
+	case i.code != nil:
+		return sessionGone()
+	}
+	// The grant may go on without it, but these tokens were made for it. Nothing is used
+	// up, so the client can try again.
+	return Error(http.StatusServiceUnavailable, codeUnavailable, "the session has ended while the tokens were being issued, try again")
+}
+
+// confirm looks whether the session of a code has ended while its tokens were being
+// stored, and removes them if so. Whoever has ended it may also end all grants of the user,
+// see forgetGrants, and has not found these. It cannot come first, since then the session
+// could end in between. Databases with foreign keys have refused the tokens already.
+//
+// Without a refresh token there is nothing to do: access tokens end with their session.
+// A client that has hung up does not stop it.
+func (i *issuance) confirm(ctx context.Context) error {
+	if i.code == nil || i.refreshID == "" {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	live, err := i.p.liveSession(ctx, i.SessionID)
+	if live != "" {
+		return nil
+	}
+	conn := i.p.Auth().DB()
+	_, failed := conn.Delete[AccessToken](ctx, db.Eq("refreshId", i.refreshID))
+	if failed == nil {
+		_, failed = conn.Delete[RefreshToken](ctx, db.Eq("id", i.refreshID))
+	}
+	if failed != nil { // nobody gets to know them
+		i.p.Auth().Logger().ErrorContext(ctx, "failed to remove the tokens of an ended session", "error", failed)
+	}
+	if err == nil {
+		err = sessionGone()
+	}
+	return err
+}
+
+func sessionGone() error { return badRequest(codeInvalidRequest, "session no longer exists") }
+
+func grantEnded() error { return badRequest(codeInvalidGrant, "grant revoked during token issuance") }
+
+func (i *issuance) storeRefreshToken(ctx context.Context) error {
 	if i.refreshToken == "" {
-		return "", nil
+		return nil
 	}
 	if i.parent != nil {
 		if err := i.rotate(ctx); err != nil {
-			return "", err
+			return err
 		}
 	}
 	row := &RefreshToken{
@@ -355,8 +429,9 @@ func (i *issuance) storeRefreshToken(ctx context.Context) (id string, err error)
 	if !i.AuthTime.IsZero() {
 		row.AuthTime = &i.AuthTime
 	}
-	err = i.p.Auth().DB().Insert(ctx, row)
-	return row.ID, err
+	err := i.p.Auth().DB().Insert(ctx, row)
+	i.refreshID = row.ID
+	return err
 }
 
 func (i *issuance) refreshResources() Strings {
@@ -390,11 +465,11 @@ func (i *issuance) rotate(ctx context.Context) error {
 	return err
 }
 
-func (i *issuance) storeAccessToken(ctx context.Context, refreshID string) error {
+func (i *issuance) storeAccessToken(ctx context.Context) error {
 	conn := i.p.Auth().DB()
 	row := &AccessToken{
 		Token: i.accessToken, ClientID: i.Client.ClientID, SessionID: ptr(i.SessionID), ReferenceID: ptr(i.ReferenceID),
-		CodeID: ptr(i.codeID), Resources: i.Resources, UserInfo: i.userInfo, RefreshID: ptr(refreshID), CreatedAt: i.now,
+		CodeID: ptr(i.codeID), Resources: i.Resources, UserInfo: i.userInfo, RefreshID: ptr(i.refreshID), CreatedAt: i.now,
 		ExpiresAt: i.expires, Confirmation: i.confirmation, Scopes: i.policy.scopes,
 	}
 	if i.User != nil {
@@ -403,19 +478,19 @@ func (i *issuance) storeAccessToken(ctx context.Context, refreshID string) error
 	if err := conn.Insert(ctx, row); err != nil {
 		return err
 	}
-	if refreshID == "" || db.CanRollBack(ctx) {
+	if i.refreshID == "" || db.CanRollBack(ctx) {
 		return nil
 	}
 	// Without transactions the grant may have been revoked in between. The
 	// revocation deletes access tokens again at its end, so one of the two finds
 	// this row.
-	if n, err := conn.Count[RefreshToken](ctx, db.Eq("id", refreshID)); err != nil || n > 0 {
+	if n, err := conn.Count[RefreshToken](ctx, db.Eq("id", i.refreshID)); err != nil || n > 0 {
 		return err
 	}
 	if _, err := conn.Delete[AccessToken](ctx, db.Eq("id", row.ID)); err != nil {
 		return err
 	}
-	return badRequest(codeInvalidGrant, "grant revoked during token issuance")
+	return grantEnded()
 }
 
 // idToken returns "" for a client that could not verify one.

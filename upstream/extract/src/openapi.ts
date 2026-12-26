@@ -13,13 +13,25 @@ const store = () => new Proxy({} as Record<string, any[]>, { get: (rows, table: 
 const base = { baseURL: "http://localhost:3000", secret: "extract-extract-extract-extract-0123456789", logger: { disabled: true }, telemetry: { enabled: false } };
 const endpoints = (list: any[]) => betterAuth({ ...base, database: memoryAdapter(store()), emailAndPassword: { enabled: true }, plugins: list } as any).api as Record<string, any>;
 
+/** Moves a list of required members that stands next to a schema into it. OpenAPI
+ * does not know it there. */
+function repaired(responses: Record<string, any> | undefined) {
+	for (const response of Object.values(responses ?? {}))
+		for (const media of Object.values<any>(response?.content ?? {}))
+			if (media.required && media.schema) {
+				media.schema.required ??= media.required;
+				delete media.required;
+			}
+	return responses;
+}
+
 const out: Record<string, any> = {};
 function collect(all: Record<string, any>, plugin?: any) {
 	for (const [name, endpoint] of Object.entries(all)) {
 		const options = endpoint?.options;
 		if (!endpoint?.path || !options || options.metadata?.SERVER_ONLY || out[name] || (plugin && !plugin.endpoints?.[name])) continue;
 		const { operationId, description, parameters, requestBody, responses } = options.metadata?.openapi ?? {};
-		out[name] = canonical({ plugin: plugin?.id, operationId, description, parameters, requestBody, responses });
+		out[name] = canonical({ plugin: plugin?.id, operationId, description, parameters, requestBody, responses: repaired(responses) });
 	}
 }
 collect(endpoints([]));

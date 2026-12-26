@@ -503,7 +503,7 @@ func (s *OIDCSettings) endpoints() *OIDCConfig {
 // returns the configuration to store.
 func (p *Plugin) registeredOIDC(ctx context.Context, r *betterauth.Request, in *RegisterInput) (*string, error) {
 	c := in.OIDC.endpoints()
-	if err := c.checkEndpoints(r.TrustsURL); err != nil {
+	if err := c.checkEndpoints(r.TrustsTarget); err != nil {
 		return nil, discoveryResponse(err)
 	}
 	m, err := members(in.OIDC)
@@ -513,7 +513,7 @@ func (p *Plugin) registeredOIDC(ctx context.Context, r *betterauth.Request, in *
 	if in.OIDC.SkipDiscovery != nil && *in.OIDC.SkipDiscovery {
 		c.TokenEndpointAuth = cmp.Or(c.TokenEndpointAuth, oauth.AuthBasic)
 		c.DiscoveryURL = cmp.Or(c.DiscoveryURL, in.Issuer+"/.well-known/openid-configuration")
-	} else if c, err = p.discover(ctx, in.Issuer, c, r.TrustsURL); err != nil {
+	} else if c, err = p.discover(ctx, in.Issuer, c, r.TrustsTarget); err != nil {
 		return nil, discoveryResponse(err)
 	}
 	delete(m, "skipDiscovery")
@@ -802,7 +802,7 @@ func notConfigured(kind string) error {
 // updatedOIDC returns the merged configuration, and whether users are now
 // authenticated by somebody else.
 func (p *Plugin) updatedOIDC(r *betterauth.Request, provider *Provider, in *UpdateInput) (text string, identity bool, err error) {
-	if err := in.OIDC.endpoints().checkEndpoints(r.TrustsURL); err != nil {
+	if err := in.OIDC.endpoints().checkEndpoints(r.TrustsTarget); err != nil {
 		return "", false, discoveryResponse(err)
 	}
 	current, err := rawConfig(provider.OIDCConfig)

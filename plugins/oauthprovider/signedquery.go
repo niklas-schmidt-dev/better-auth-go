@@ -125,7 +125,9 @@ func AuthorizationQuery(r *betterauth.Request) (netx.Query, bool) {
 	if f == nil {
 		return nil, false
 	}
-	return slices.Clone(f.query), true
+	q := slices.Clone(f.query)
+	q.Del(paramNames) // which stays in the stored request, as in Better Auth
+	return q, true
 }
 
 func parseFlow(q netx.Query) *flow {

@@ -3,6 +3,7 @@ package oauthprovider_test
 import (
 	"context"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,6 +106,9 @@ func (caseless) Begin(context.Context) (db.Tx, error) { return nil, db.ErrNoTran
 // apply to the client or resource that was found.
 func TestIdentifiersAreExact(t *testing.T) {
 	t.Parallel()
+	if os.Getenv("BETTERAUTH_TEST_DB") == "memory" {
+		t.Skip("caseless needs a database with migrations")
+	}
 	e := start(t, func(c *config) {
 		c.TrustedClients = []string{"Trusted-App"}
 		c.GenerateClientID = func(context.Context) (string, error) { return "Trusted-App", nil }

@@ -110,7 +110,7 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 	}
 	session, err := p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", grant.SessionID))
 	if errors.Is(err, db.ErrNotFound) || err == nil && session.ExpiresAt.Before(time.Now()) {
-		return TokenResponse{}, badRequest(codeInvalidRequest, "session no longer exists")
+		return TokenResponse{}, sessionGone()
 	} else if err != nil {
 		return TokenResponse{}, err
 	}

@@ -134,6 +134,15 @@ test("another alphabet is a difference", () => {
 	}
 });
 
+test("user codes match in texts and signed queries", () => {
+	const page = (code: string, other = code) => codes("page", [{ user_code: code }, { error_description: `Send the user to /oauth2/authorize?user_code=${other}.` }, { oauth_query: `user_code=${other}&scope=openid+profile` }] as any);
+	assert.deepEqual(compareTraces(page("YB9ZCCWU"), page("DVCXKDTZ")), []);
+	assert.equal(compareTraces(page("YB9ZCCWU"), page("DVCXKDTZ", "JNXK23RW")).length, 2, "another code");
+	const [a, b] = [page("YB9ZCCWU"), page("DVCXKDTZ")] as any[];
+	b.steps[2].value.page.oauth_query = "user_code=DVCXKDTZ&scope=openid";
+	assert.equal(compareTraces(a, b).length, 1, "another scope");
+});
+
 test("claims inside tokens are compared", () => {
 	const other = trace() as any;
 	const [header, payload, signature] = other.steps[0].response.body.jwt.split(".");
@@ -182,4 +191,17 @@ test("ciphertext is one random value with and without padding", () => {
 test("words are not random values", () => {
 	for (const word of ["EMAIL_PASSWORD_SIGN_UP_DISABLED", "requestPasswordResetCallback", "organization", "urn:ietf:params", "get-full-organization", "INVALID_CALLBACK_URL", "newUserCallbackURL"]) assert.equal(isRandom(word), false, word);
 	assert.notDeepEqual(compareTraces({ ...trace(), outbox: ["USER_ALREADY_EXISTS"] }, { ...trace(), outbox: ["USER_ALREADY_MISSING".slice(0, 19)] }), []);
+});
+
+test("a DPoP nonce is a time with a signature", () => {
+	const answer = (seconds: number, nonce?: string) => {
+		const t = trace(1_800_000_000_000);
+		const stamp = Buffer.alloc(8);
+		stamp.writeBigUInt64BE(BigInt(1_800_000_000 + seconds));
+		set(t, ["steps", 0, "response", "headers", "dpop-nonce"], nonce ?? `${stamp.toString("base64url")}.${randomBytes(32).toString("base64url")}`);
+		return t;
+	};
+	assert.deepEqual(compareTraces(answer(0), answer(1)), []);
+	assert.equal(compareTraces(answer(0), answer(600)).length, 1);
+	assert.equal(compareTraces(answer(0), answer(0, "something else")).length, 1);
 });

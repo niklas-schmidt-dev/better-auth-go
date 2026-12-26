@@ -91,6 +91,33 @@ func TestDialGuard(t *testing.T) {
 	f.close()
 }
 
+// TestOldDialers covers the fields that http.Transport had before those with a context,
+// and still uses.
+func TestOldDialers(t *testing.T) {
+	t.Parallel()
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; _, _ = w.Write([]byte("{}")) }))
+	t.Cleanup(server.Close)
+	dialed := ""
+	dial := func(network, address string) (net.Conn, error) {
+		dialed = address
+		return net.Dial(network, server.Listener.Addr().String())
+	}
+	//lint:ignore SA1019 this is about the old fields
+	f := newFetcher(&http.Client{Transport: &http.Transport{Dial: dial, DialTLS: dial}}, nil)
+	defer f.close()
+	for url, address := range map[string]string{"http://idp.internal.example/token": "idp.internal.example:80", "https://idp.internal.example/token": "idp.internal.example:443"} {
+		dialed = ""
+		res, err := f.clientFor(tokenEndpoint, never).Get(url)
+		if err == nil {
+			_ = res.Body.Close()
+		}
+		if e, ok := errors.AsType[*DiscoveryError](err); !ok || e.Code != DiscoveryPrivateHost || dialed != address || hits != 0 {
+			t.Errorf("%s: dialed %q, %d requests, error %v", url, dialed, hits, err)
+		}
+	}
+}
+
 // TestLookupGuard covers transports whose connections are out of reach.
 func TestLookupGuard(t *testing.T) {
 	t.Parallel()

@@ -76,8 +76,8 @@ func TestClientAssertion(t *testing.T) {
 		"HS256":                    {hs, 400, "unsupported assertion signing algorithm: HS256"},
 		"no JWT":                   {"garbage", 400, "malformed client assertion: invalid JWT header"},
 	} {
+		// Not in parallel: on a busy machine the assertion would expire before its turn.
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			r := e.token(t, nil, exchange(e.code(t, c, nil), asserted(tc.assertion)))
 			if tc.status == 0 {
 				if got := decodeTokens(t, r); got.TokenType != "Bearer" {

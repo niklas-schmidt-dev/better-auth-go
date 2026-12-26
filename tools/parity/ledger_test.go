@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,6 +68,46 @@ func TestAssign(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAhead(t *testing.T) {
+	t.Parallel()
+	in := func(titles ...string) *ledger {
+		var cases []upstream.Case
+		for i, title := range titles {
+			cases = append(cases, upstream.Case{File: "a.test.ts", Title: title, Line: i + 1})
+		}
+		return newLedger(cases, nil)
+	}
+	e := func(file, title string) *entry { return &entry{File: file, Title: title, Go: names{"x:Test"}} }
+	beta := in("kept", "new in the beta")
+	stable := in("kept", "gone", "fixed later", "kept")
+	stable.byFile["b.test.ts"] = stable.items[:1]
+	rest := beta.splitAhead([]*entry{
+		e("a.test.ts", "kept"), e("a.test.ts", "kept #2"), e("a.test.ts", "gone"), e("a.test.ts", "fixed later"), e("a.test.ts", "misspelled"), e("b.test.ts", "*"),
+	}, stable, in("kept", "gone"))
+	titles := func(entries []*entry) (out []string) {
+		for _, e := range entries {
+			out = append(out, e.Title)
+		}
+		return out
+	}
+	if got, want := titles(rest), []string{"kept", "gone", "misspelled"}; !slices.Equal(got, want) {
+		t.Errorf("rest %q, want %q", got, want)
+	}
+	if got, want := titles(beta.ahead), []string{"kept #2", "fixed later", "*"}; !slices.Equal(got, want) {
+		t.Errorf("ahead %q, want %q", got, want)
+	}
+	beta.assign(rest[:1])
+	// Their tests are checked as well.
+	if problems := beta.verify(&goTests{listed: map[string]map[string]bool{"x": {}}}); len(problems) != 4 {
+		t.Errorf("problems: %q", problems)
+	}
+	var b strings.Builder
+	beta.table().markdown(&b, "1.1.0-beta.1", "1.0.2")
+	if !strings.Contains(b.String(), "3 more entries, for cases of Better Auth 1.0.2") {
+		t.Error(b.String())
 	}
 }
 
@@ -173,7 +214,7 @@ func TestTable(t *testing.T) {
 		t.Errorf("percent: %s", total.percent())
 	}
 	var b strings.Builder
-	l.table().markdown(&b, "1.0.0")
+	l.table().markdown(&b, "1.0.0", "1.0.0")
 	if !strings.Contains(b.String(), `| 1 | a \| b |`) {
 		t.Error(b.String())
 	}

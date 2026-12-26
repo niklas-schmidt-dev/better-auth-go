@@ -59,16 +59,25 @@ func newFetcher(client *http.Client, lookup func(context.Context, string) ([]net
 		// The proxy makes the connection, and its own address may be internal.
 		f.proxied = func(req *http.Request) bool { u, err := t.Proxy(req); return u != nil || err != nil }
 	}
-	if t.DialContext == nil || base == http.DefaultTransport {
+	connect, connectTLS := t.DialContext, t.DialTLSContext
+	//lint:ignore SA1019 http.Transport still uses the old fields
+	dial, dialTLS := t.Dial, t.DialTLS
+	if connect == nil && dial != nil {
+		connect = func(_ context.Context, network, address string) (net.Conn, error) { return dial(network, address) }
+	}
+	if connectTLS == nil && dialTLS != nil {
+		connectTLS = func(_ context.Context, network, address string) (net.Conn, error) { return dialTLS(network, address) }
+	}
+	if connect == nil || base == http.DefaultTransport {
 		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, ControlContext: func(ctx context.Context, _, address string, _ syscall.RawConn) error {
 			return checkAddress(ctx, address)
 		}}
 		f.guarded.DialContext = dialer.DialContext
 	} else {
-		f.guarded.DialContext = guardDial(t.DialContext)
+		f.guarded.DialContext = guardDial(connect)
 	}
-	if t.DialTLSContext != nil {
-		f.guarded.DialTLSContext = guardDial(t.DialTLSContext)
+	if connectTLS != nil {
+		f.guarded.DialTLSContext = guardDial(connectTLS)
 	}
 	return f
 }

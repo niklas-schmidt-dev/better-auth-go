@@ -19,7 +19,8 @@ This is an independent project. The Better Auth team does not maintain it.
 Requires Go 1.27.
 
 ```sh
-go get github.com/niklas-schmidt-dev/better-auth-go
+go get github.com/niklas-schmidt-dev/better-auth-go@main   # follows the stable release
+go get github.com/niklas-schmidt-dev/better-auth-go@beta   # follows the beta
 ```
 
 ```go

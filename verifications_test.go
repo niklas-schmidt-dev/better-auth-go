@@ -390,6 +390,32 @@ func TestVerificationsCleanup(t *testing.T) {
 		got, err = srv.Verifications.Get(t.Context(), "hooked")
 		wantVerification(t, got, err, "")
 	})
+	// The caller does not depend on it, and some databases abort a transaction when a
+	// statement in it fails.
+	t.Run("a transaction does not wait for it", func(t *testing.T) {
+		t.Parallel()
+		srv := betterauthtest.New(t, func(c *betterauth.Config) {
+			c.DatabaseHooks.Verification.AfterDelete = func(ctx context.Context, _ *betterauth.Verification) error {
+				if db.InTransaction(ctx) {
+					t.Error("cleaned up inside the transaction")
+				}
+				return errors.New("delete hook failed")
+			}
+		})
+		addVerification(t, srv, "abandoned", "x", -time.Second)
+		if err := srv.DB().InTx(t.Context(), func(ctx context.Context) error {
+			_, err := srv.Verifications.Get(ctx, "abandoned")
+			if n, err := srv.DB().Count[betterauth.Verification](ctx, db.Eq("identifier", "abandoned")); n != 1 || err != nil {
+				t.Errorf("%d rows inside the transaction, %v", n, err)
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+		if left(t, srv, "abandoned") != 0 {
+			t.Error("not cleaned up after the transaction")
+		}
+	})
 	t.Run("disabled", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Verification.DisableCleanup = true })

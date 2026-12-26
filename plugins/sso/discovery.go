@@ -269,9 +269,9 @@ func (c *OIDCConfig) checkEndpoints(trusts func(string) bool, names ...string) e
 func (p *Plugin) complete(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig) (*OIDCConfig, error) {
 	if c.TokenURL == "" || c.KeysURL == "" || c.AuthorizationURL == "" {
 		var err error
-		if c, err = p.discover(ctx, provider.Issuer, c, r.TrustsURL); err != nil {
+		if c, err = p.discover(ctx, provider.Issuer, c, r.TrustsTarget); err != nil {
 			return nil, err
 		}
 	}
-	return c, c.checkEndpoints(r.TrustsURL, tokenEndpoint, userInfoEndpoint, jwksEndpoint)
+	return c, c.checkEndpoints(r.TrustsTarget, tokenEndpoint, userInfoEndpoint, jwksEndpoint)
 }

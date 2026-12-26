@@ -273,7 +273,7 @@ func (p *Plugin) checkKeysURI(ctx context.Context, r *betterauth.Request, uri, c
 		return "jwks_uri must not include a fragment component"
 	case !netx.IsPublicHost(u.Hostname):
 		return "jwks_uri must not point to a private or reserved address"
-	case r != nil && r.TrustsURL(u.String()):
+	case r != nil && r.TrustsTarget(u.String()):
 		return ""
 	}
 	if d == nil {

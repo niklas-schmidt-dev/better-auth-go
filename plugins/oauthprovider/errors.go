@@ -27,6 +27,7 @@ const (
 	codeUnsupportedTokenType = "unsupported_token_type"
 	codeAccessDenied         = "access_denied"
 	codeServerError          = "server_error"
+	codeUnavailable          = "temporarily_unavailable"
 	codeNotFound             = "not_found"
 )
 
