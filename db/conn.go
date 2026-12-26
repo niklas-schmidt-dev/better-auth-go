@@ -153,10 +153,12 @@ type statement struct {
 	op     string
 	table  *Table
 	finish func(error)
+	ended  bool
 }
 
 // start selects the driver or transaction for a statement. Statements of one
-// transaction run one after the other, also when goroutines share it.
+// transaction run one after the other, also when goroutines share it. The caller
+// has to defer abandon, and to call end when the statement is done.
 func (c *Conn) start(ctx context.Context, op string, t *Table) (context.Context, statement, error) {
 	s := statement{d: c.driver, op: op, table: t}
 	if tx := c.txFrom(ctx); tx != nil {
@@ -171,13 +173,31 @@ func (c *Conn) start(ctx context.Context, op string, t *Table) (context.Context,
 		s.tx = tx
 	}
 	if c.trace != nil {
+		traced := false
+		defer func() {
+			if !traced {
+				s.abandon()
+			}
+		}()
 		ctx, s.finish = c.trace(ctx, Operation{Name: op, Table: t.Name})
+		traced = true
 	}
 	return ctx, s, nil
 }
 
+var errAbandoned = errors.New("db: panic during the statement")
+
+// abandon ends a statement that a panic has left, for example one in
+// Column.Decode. The rollback of the transaction waits for that.
+func (s *statement) abandon() {
+	if !s.ended {
+		s.end(errAbandoned)
+	}
+}
+
 // end releases the statement and adds context to an error.
 func (s *statement) end(err error) error {
+	s.ended = true
 	if s.tx != nil {
 		s.tx.stmt.Unlock()
 	}
@@ -249,6 +269,7 @@ func (c *Conn) first(ctx context.Context, m *mapping, q []Query, v reflect.Value
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	found := false
 	rows, err := s.d.Select(ctx, &Select{Table: m.table, Columns: m.columns, Where: spec.where, OrderBy: spec.order, Limit: 1})
 	err = one(rows, err, &found, func(rows Rows) error { return m.scanOne(rows, v) })
@@ -308,6 +329,7 @@ func (c *Conn) firstJoin(ctx context.Context, ma, mb *mapping, on On, q []Query,
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	found := false
 	rows, err := s.d.Select(ctx, &Select{
 		Table: ma.table, Columns: ma.columns, Where: spec.where, OrderBy: spec.order, Limit: 1,
@@ -374,6 +396,7 @@ func (c *Conn) each(ctx context.Context, m *mapping, q []Query, limit int, targe
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	return s.end(func() (err error) {
 		rows, err := s.d.Select(ctx, &Select{Table: m.table, Columns: m.columns, Where: spec.where, OrderBy: spec.order, Limit: limit, Offset: spec.offset})
 		if err != nil {
@@ -461,6 +484,7 @@ func (c *Conn) Count[T Model](ctx context.Context, where ...Query) (int, error) 
 	if err != nil {
 		return 0, err
 	}
+	defer s.abandon()
 	n, err := s.d.Count(ctx, m.table, spec.where)
 	return int(n), s.end(err)
 }
@@ -561,6 +585,7 @@ func (c *Conn) insert(ctx context.Context, m *mapping, v reflect.Value, keep boo
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	rows, err := s.d.Insert(ctx, q)
 	switch {
 	case q.Returning != nil:
@@ -846,6 +871,7 @@ func (c *Conn) update(ctx context.Context, m *mapping, set Patch, where []Query,
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	found := false
 	rows, _, err := s.d.Update(ctx, &Update{Table: m.table, Set: assigns, Where: conds, One: true, Returning: m.columns})
 	err = one(rows, err, &found, func(rows Rows) error { return m.scanOne(rows, v) })
@@ -877,6 +903,7 @@ func (c *Conn) UpdateAll[T Model](ctx context.Context, set Patch, where ...Query
 	if err != nil {
 		return 0, err
 	}
+	defer s.abandon()
 	_, n, err := s.d.Update(ctx, &Update{Table: m.table, Set: assigns, Where: conds})
 	return int(n), s.end(err)
 }
@@ -899,6 +926,7 @@ func (c *Conn) Delete[T Model](ctx context.Context, where ...Query) (int, error)
 	if err != nil {
 		return 0, err
 	}
+	defer s.abandon()
 	_, n, err := s.d.Delete(ctx, &Delete{Table: m.table, Where: conds})
 	return int(n), s.end(err)
 }
@@ -927,6 +955,7 @@ func (c *Conn) Take[T Model](ctx context.Context, where ...Query) (*T, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer s.abandon()
 	v := new(T)
 	found := false
 	rows, _, err := s.d.Delete(ctx, &Delete{Table: m.table, Where: conds, One: true, Returning: m.columns})
