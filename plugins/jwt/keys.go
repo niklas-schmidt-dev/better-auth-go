@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -82,18 +83,30 @@ type keyring struct {
 	config *Keys
 	flight singleflight.Group
 
-	mu       sync.Mutex
-	rows     []Key // of the database, not to be changed
+	mu       sync.RWMutex // every signature reads what it guards
+	rows     []Key        // of the database, not to be changed
 	loadedAt time.Time
-	imported map[string]*importedKey // by the text of the public key
+	imported map[importID]*importedKey
+}
+
+// importID is what the public part of a key depends on.
+type importID struct {
+	id        string
+	algorithm jose.Algorithm
+	publicKey string
 }
 
 // importedKey keeps the result of parsing a row, which is slow for RSA.
 type importedKey struct {
 	public *jose.Key
-	// The private key is decrypted when it is first used.
-	sealed  string
-	private *jose.Key
+	// private is nil until the key signs for the first time.
+	private atomic.Pointer[openedKey]
+}
+
+// openedKey is a decrypted private key.
+type openedKey struct {
+	sealed string // the column it was made from
+	key    *jose.Key
 }
 
 const maxImported = 256
@@ -104,9 +117,9 @@ func (k *keyring) all(ctx context.Context, fresh bool) ([]Key, error) {
 		return k.config.Store.Keys(ctx)
 	}
 	if !fresh {
-		k.mu.Lock()
+		k.mu.RLock()
 		rows, age := k.rows, time.Since(k.loadedAt)
-		k.mu.Unlock()
+		k.mu.RUnlock()
 		if len(rows) > 0 && age < cacheFor {
 			return rows, nil
 		}
@@ -434,10 +447,10 @@ func (k *keyring) public(row *Key) (*jose.Key, error) {
 }
 
 func (k *keyring) entry(row *Key) (*importedKey, error) {
-	id := row.ID + "\n" + string(row.Algorithm) + "\n" + row.PublicKey
-	k.mu.Lock()
+	id := importID{row.ID, row.Algorithm, row.PublicKey}
+	k.mu.RLock()
 	entry := k.imported[id]
-	k.mu.Unlock()
+	k.mu.RUnlock()
 	if entry != nil {
 		return entry, nil
 	}
@@ -452,8 +465,11 @@ func (k *keyring) entry(row *Key) (*importedKey, error) {
 	entry = &importedKey{public: key.WithID(row.ID)}
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if first := k.imported[id]; first != nil { // it may have its private key already
+		return first, nil
+	}
 	if k.imported == nil || len(k.imported) >= maxImported {
-		k.imported = map[string]*importedKey{}
+		k.imported = map[importID]*importedKey{}
 	}
 	k.imported[id] = entry
 	return entry, nil
@@ -465,11 +481,8 @@ func (k *keyring) private(ctx context.Context, row *Key) (*jose.Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	k.mu.Lock()
-	key, sealed := entry.private, entry.sealed
-	k.mu.Unlock()
-	if key != nil && sealed == row.PrivateKey {
-		return key, nil
+	if opened := entry.private.Load(); opened != nil && opened.sealed == row.PrivateKey {
+		return opened.key, nil
 	}
 
 	text := row.PrivateKey
@@ -486,16 +499,15 @@ func (k *keyring) private(ctx context.Context, row *Key) (*jose.Key, error) {
 	if err := jsonx.Unmarshal([]byte(text), &j); err != nil {
 		return nil, fmt.Errorf("jwt: the private key %s is not a JWK", row.ID)
 	}
-	if key, err = j.Key(entry.public.Algorithm()); err != nil {
+	key, err := j.Key(entry.public.Algorithm())
+	if err != nil {
 		return nil, fmt.Errorf("jwt: import the private key %s: %w", row.ID, err)
 	}
 	if !key.CanSign() {
 		return nil, fmt.Errorf("jwt: the private key %s has no private part", row.ID)
 	}
 	key = key.WithID(row.ID)
-	k.mu.Lock()
-	entry.private, entry.sealed = key, row.PrivateKey
-	k.mu.Unlock()
+	entry.private.Store(&openedKey{row.PrivateKey, key})
 	return key, nil
 }
 

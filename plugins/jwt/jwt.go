@@ -130,6 +130,8 @@ type Plugin struct {
 	config Config
 	keys   *keyring
 	remote *jose.RemoteKeySet
+	// fixedOrigin is that of the server, or "" if it depends on the request.
+	fixedOrigin string
 }
 
 // New returns the plugin. Mistakes in the configuration are reported by
@@ -166,6 +168,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		return err
 	}
 	p.keys = &keyring{auth: p.Auth(), config: &p.config.Keys}
+	if u, err := netx.ParseURL(p.Auth().BaseURL()); err == nil {
+		p.fixedOrigin = u.Origin()
+	}
 	if url := p.config.Keys.RemoteURL; url != "" {
 		p.remote = jose.NewRemoteKeySet(url, jose.RemoteOptions{Client: p.Auth().HTTPClient()})
 	}
@@ -246,12 +251,11 @@ func (p *Plugin) audience(ctx context.Context) []string {
 }
 
 func (p *Plugin) origin(ctx context.Context) string {
-	base := p.Auth().BaseURL()
-	if r, ok := betterauth.RequestFrom(ctx); ok && base == "" {
-		base = r.BaseURL()
+	if p.fixedOrigin != "" {
+		return p.fixedOrigin
 	}
-	if u, err := netx.ParseURL(base); err == nil {
-		return u.Origin()
+	if r, ok := betterauth.RequestFrom(ctx); ok {
+		return r.Origin()
 	}
 	return ""
 }
