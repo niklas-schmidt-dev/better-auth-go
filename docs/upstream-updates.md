@@ -209,5 +209,19 @@ the difference to the last beta is
 
 ## Releases of this module
 
-A release names the upstream version it is compatible with in its notes. Between
-two upstream versions, fixes are released from the branch they belong to.
+Releases are made from `main`. The notes name the upstream version the release is
+compatible with. Until 1.0, a release that changes the Go API raises the minor
+version, and its notes say what to adjust; everything else, including a new
+upstream patch, raises the patch version.
+
+Tag only a commit whose CI run on `main` has passed. The Go module proxy keeps a
+version forever, so a tag is never moved; a mistake gets a new version and a
+`retract` line in `go.mod`.
+
+```sh
+git tag --annotate v0.1.1 --message "v0.1.1, compatible with Better Auth 1.7.33" <commit>
+git push origin v0.1.1
+gh release create v0.1.1 --verify-tag --notes-file notes.md
+```
+
+`beta` has no releases and is installed by its branch name.
