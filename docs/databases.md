@@ -76,7 +76,7 @@ If the server renames no tables and uses plugins with their default options, the
 ready-made program is enough:
 
 ```
-go install github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@latest   # or @beta
+go install github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@beta
 export DATABASE_URL=postgres://user:password@localhost:5432/app
 better-auth migrate --plugins admin,organization
 better-auth generate --dialect mysql --plugins passkey --ids uuid

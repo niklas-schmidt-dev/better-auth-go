@@ -106,7 +106,7 @@ The server does not change your database on its own. Create the tables with
 `auth.PlanMigration` in your deployment, or from the command line:
 
 ```sh
-go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@latest migrate \
+go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@beta migrate \
   --database "$DATABASE_URL" --plugins organization,two-factor
 ```
 
