@@ -105,6 +105,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 
+	if *dir != "" {
+		if err := os.MkdirAll(*dir, 0o755); err != nil {
+			return err
+		}
+	}
 	index := []indexEntry{}
 	for _, name := range channels {
 		release, _ := versions.Channel(name)
@@ -128,9 +133,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if *dir == "" {
 			fmt.Fprintf(out, "# %s\n\n%s", entry.Title, r.markdown())
 			continue
-		}
-		if err := os.MkdirAll(*dir, 0o755); err != nil {
-			return err
 		}
 		if err := os.WriteFile(filepath.Join(*dir, entry.File), []byte(truncate(r.markdown())), 0o644); err != nil {
 			return err

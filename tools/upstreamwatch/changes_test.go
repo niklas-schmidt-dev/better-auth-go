@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -217,6 +218,30 @@ func TestDistTags(t *testing.T) {
 	cancel()
 	if _, err := distTags(ctx, server.URL); err == nil {
 		t.Error("cancellation is ignored")
+	}
+}
+
+// Most days nothing is new. The workflow reads the index then, too.
+func TestNothingNew(t *testing.T) {
+	t.Parallel()
+	root, err := upstream.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := upstream.LoadVersions(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"latest":%q,"beta":%q}`, versions.Stable.Version, versions.Beta.Version)
+	}))
+	defer server.Close()
+	dir := filepath.Join(t.TempDir(), "report")
+	if err := run(t.Context(), []string{"-registry", server.URL, "-out", dir}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if index, err := os.ReadFile(filepath.Join(dir, "index.json")); err != nil || strings.TrimSpace(string(index)) != "[]" {
+		t.Errorf("index %q, %v", index, err)
 	}
 }
 
