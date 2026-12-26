@@ -71,6 +71,9 @@ func githubProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 	if err != nil {
 		return nil, err
 	}
+	if raw == nil {
+		return nil, noProfile(errNoUser)
+	}
 
 	if raw.str("email") == "" && len(emails) > 0 {
 		primary := max(0, slices.IndexFunc(emails, func(a address) bool { return a.Primary }))

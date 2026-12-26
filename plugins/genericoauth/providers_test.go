@@ -2,8 +2,10 @@ package genericoauth_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -184,6 +186,52 @@ func TestReadyMadeProviders(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestNoObject answers the request for the profile, or fills the ID token, with JSON
+// that is no object.
+func TestNoObject(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		config     genericoauth.ProviderConfig
+		host, path string // "" for the ID token
+	}{
+		"gumroad":        {genericoauth.Gumroad(genericoauth.ProviderConfig{}), "api.gumroad.com", "/v2/user"},
+		"hubspot":        {genericoauth.HubSpot(genericoauth.ProviderConfig{}), "api.hubapi.com", "/oauth/v1/access-tokens/token"},
+		"patreon":        {genericoauth.Patreon(genericoauth.ProviderConfig{}), "www.patreon.com", "/api/oauth2/v2/identity"},
+		"slack":          {genericoauth.Slack(genericoauth.ProviderConfig{}), "slack.com", "/api/openid.connect.userInfo"},
+		"line":           {genericoauth.LINE(genericoauth.ProviderConfig{}), "api.line.me", "/oauth2/v2.1/userinfo"},
+		"line, ID token": {genericoauth.LINE(genericoauth.ProviderConfig{}), "api.line.me", ""},
+		"yandex":         {genericoauth.Yandex(genericoauth.ProviderConfig{}), "login.yandex.ru", "/info"},
+		"custom": {genericoauth.ProviderConfig{ID: "custom", AuthorizationURL: "https://id.test/authorize", TokenURL: "https://id.test/token", UserInfoURL: "https://id.test/me"},
+			"id.test", "/me"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := test.config
+			c.ClientID, c.ClientSecret = "client", "secret"
+			idp := newIDP()
+			idp.Endpoints = oauth.Endpoints{AuthorizationURL: c.AuthorizationURL, TokenURL: c.TokenURL}
+			var reply string
+			idp.EditTokens = func(res map[string]any) {
+				delete(res, "id_token")
+				res["access_token"] = "token"
+				if test.path == "" {
+					delete(res, "access_token")
+					res["id_token"] = "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(reply)) + ".c2ln"
+				}
+			}
+			if test.path != "" {
+				idp.Handle(test.path, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, reply) }))
+			}
+			srv := start(t, idp, one(c), func(cfg *betterauth.Config) { network(cfg).Handle(test.host, idp) })
+			for _, reply = range []string{`null`, `[]`, `"text"`, `1`, `true`} {
+				if to := signIn(t, srv.Client(), c.ID, nil); to != "/failed?error=unable_to_get_user_info" {
+					t.Errorf("%s: sent to %s", reply, to)
+				}
+			}
+		})
+	}
 }
 
 func describe(u betterauth.User) string {

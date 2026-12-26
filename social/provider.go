@@ -347,6 +347,8 @@ func checkSubject(subject string) error {
 	return nil
 }
 
+var errNoUser = errors.New("the response contains no user")
+
 func noProfile(err error) error { return fmt.Errorf("%w: %w", oauth.ErrNoProfile, err) }
 
 // fetch sends a request for profile data and decodes the response into out.
@@ -389,9 +391,12 @@ func (p *provider) mapResponse(req *http.Request, mapping func(claims) *oauth.Pr
 	if err := p.fetch(req, &raw); err != nil {
 		return nil, err
 	}
+	if raw == nil { // JSON null
+		return nil, noProfile(errNoUser)
+	}
 	profile := mapping(raw)
 	if profile == nil {
-		return nil, noProfile(errors.New("the response contains no user"))
+		return nil, noProfile(errNoUser)
 	}
 	if profile.Raw == nil {
 		profile.Raw = raw
