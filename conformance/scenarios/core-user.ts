@@ -212,8 +212,8 @@ scenario("rate-limit-database", "counters in the database", async (t) => {
 	await t.advance("7s");
 	t.status(await browser.request("/sign-in/email", wrong), 401);
 	await browser.request("/ok");
-	const statuses = await Promise.all(Array.from({ length: 9 }, () => t.browser().request("/ok", { headers: { "x-forwarded-for": "198.51.100.99" } }).then((r) => r.status)));
-	t.observe("concurrent requests", statuses.sort());
+	const replies = await t.parallel(Array.from({ length: 9 }, () => () => t.browser().request("/ok", { headers: { "x-forwarded-for": "198.51.100.99" } })));
+	t.observe("concurrent requests", replies.map((r) => r.status).sort());
 });
 
 scenario("secondary-storage", "sessions live in redis", async (t) => {
