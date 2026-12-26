@@ -2,8 +2,13 @@ package multisession_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -130,6 +135,155 @@ func TestSignInAgain(t *testing.T) {
 	c.Post(t, "/update-user", object{"name": "Countess"}).Want(t, 200)
 	if after := c.CookieNames(); !slices.Equal(before, after) {
 		t.Errorf("cookies %v, before %v", after, before)
+	}
+}
+
+// A session that has expired is replaced as well. The cookie of a temporary one
+// outlives it.
+func TestSignInAfterExpiry(t *testing.T) {
+	t.Parallel()
+	for name, configure := range map[string]func(*betterauth.Config){
+		"database": func(*betterauth.Config) {},
+		"cached": func(c *betterauth.Config) {
+			c.SecondaryStorage, c.Session.StoreInDatabase = db.NewMemoryKV(), true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				srv := newServer(t, multisession.Config{}, configure)
+				c := srv.Client()
+				signUp(t, c, ada)
+				first := token(t, c.Post(t, "/sign-in/email", object{"email": ada.Email, "password": ada.Password, "rememberMe": false}))
+				time.Sleep(25 * time.Hour)
+				second := token(t, c.SignIn(t, ada.Email, ada.Password))
+				if c.Cookie(cookieOf(first)) != "" || c.Cookie(cookieOf(second)) == "" {
+					t.Errorf("cookies %v", c.CookieNames())
+				}
+				if _, err := srv.Sessions.Get(t.Context(), first); !errors.Is(err, db.ErrNotFound) {
+					t.Errorf("the expired session is left: %v", err)
+				}
+			})
+		})
+	}
+}
+
+// The new session may have a cookie under another name already, here with the
+// prefix the server had before.
+func TestOwnSessionUnderAnotherName(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{})
+	c := srv.Client()
+	first := signUp(t, c, ada)
+	c.SetCookie("old.session_token_multi-x", c.Cookie(cookieOf(first)))
+	c.SetCookie(cookieOf(first), "")
+	r := c.Post(t, "/update-user", object{"name": "Countess"}).Want(t, 200) // renews the session cookie
+	if k, ok := r.Cookie("old.session_token_multi-x"); !ok || k.MaxAge >= 0 {
+		t.Errorf("the cookie with the other name is not deleted: %+v", k)
+	}
+	if c.Cookie(cookieOf(first)) == "" || active(t, c) != first || !same(list(t, c), []string{first}) {
+		t.Errorf("active %q, cookies %v", active(t, c), c.CookieNames())
+	}
+}
+
+// send makes a request with a Cookie header as it is.
+func send(srv *betterauthtest.Instance, method, path, cookies, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, betterauthtest.BaseURL+"/api/auth"+path, strings.NewReader(body))
+	req.Header.Set("Cookie", cookies)
+	req.Header.Set("Origin", betterauthtest.BaseURL)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	return w
+}
+
+// TestCookiesOfOneName covers a header with several cookies of one name. The first
+// one counts, as for every signed cookie.
+func TestCookiesOfOneName(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{})
+	c := srv.Client()
+	first := signUp(t, c, ada)
+	value := c.Cookie(cookieOf(first))
+	for cookies, want := range map[string]bool{
+		"x_multi-1=" + value + "; x_multi-1=y.z":            true,
+		"x_multi-1=y.z; x_multi-1=" + value:                 false,
+		"x_multi-1=y.z; x_multi-2=" + value + "; a; =; b=c": true,
+		`x_multi-1="` + value + `"`:                         true,
+	} {
+		w := send(srv, "GET", "/multi-session/list-device-sessions", cookies, "")
+		if w.Code != 200 || strings.Contains(w.Body.String(), first) != want {
+			t.Errorf("%s: status %d, %s", cookies, w.Code, w.Body)
+		}
+	}
+}
+
+// TestManyCookies makes sure that a request takes time in proportion to its size.
+// For sixteen times the cookies, a search of the header for each of them would take
+// more than a hundred times as long.
+func TestManyCookies(t *testing.T) {
+	const small, factor, limit = 500, 16, 50
+	srv := newServer(t, multisession.Config{})
+	c := srv.Client()
+	first := signUp(t, c, ada)
+	session, value := "better-auth.session_token="+c.Cookie("better-auth.session_token"), c.Cookie(cookieOf(first))
+	for _, tt := range []struct{ name, method, path, value, body string }{
+		{"without a signature", "GET", "/multi-session/list-device-sessions", "abcdefghijklmnopqrst.AAAA", ""},
+		{"with one", "GET", "/multi-session/list-device-sessions", value, ""},
+		{"new session", "POST", "/update-user", value, `{"name":"Ada"}`},
+		{"sign-out", "POST", "/sign-out", value, "{}"},
+	} {
+		took := func(n int) time.Duration {
+			var b strings.Builder
+			b.WriteString(session)
+			for i := range n {
+				fmt.Fprintf(&b, "; a%d_multi-x=%s", i, tt.value)
+			}
+			fastest := time.Duration(math.MaxInt64)
+			for range 5 {
+				start := time.Now()
+				if w := send(srv, tt.method, tt.path, b.String(), tt.body); w.Code != 200 {
+					t.Fatalf("%s: status %d", tt.name, w.Code)
+				}
+				fastest = min(fastest, time.Since(start))
+			}
+			return fastest
+		}
+		if a, b := took(small), took(small*factor); b > a*limit {
+			t.Errorf("%s: %v for %d cookies and %v for %d", tt.name, a, small, b, small*factor)
+		} else {
+			t.Logf("%s: %v and %v", tt.name, a, b)
+		}
+	}
+}
+
+// TestLookups counts the queries for sessions when a user signs in again.
+func TestLookups(t *testing.T) {
+	t.Parallel()
+	var queries atomic.Int32
+	srv := newServer(t, multisession.Config{MaxSessions: -1}, func(c *betterauth.Config) {
+		c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
+			if op.Attribute(betterauth.AttrDBCollection) == "session" && strings.HasPrefix(fmt.Sprint(op.Attribute(betterauth.AttrDBOperation)), "find") {
+				queries.Add(1)
+			}
+			return ctx, nil
+		}
+	})
+	again := func(browser *betterauthtest.Client) (string, int32) {
+		before := queries.Load()
+		return token(t, browser.SignIn(t, ada.Email, ada.Password)), queries.Load() - before
+	}
+	signUp(t, srv.Client(), ada)
+	_, without := again(srv.Client())
+	c := srv.Client()
+	first, others := token(t, c.SignIn(t, ada.Email, ada.Password)), []string{signUp(t, c, bob), signUp(t, c, carol)}
+	c.SetCookie("x_multi-copy", c.Cookie(cookieOf(first)))
+	second, with := again(c)
+	if with != without+1 {
+		t.Errorf("%d queries, and %d without other sessions", with, without)
+	}
+	if !same(list(t, c), append(others, second)) || c.Cookie("x_multi-copy") != "" {
+		t.Errorf("cookies %v", c.CookieNames())
 	}
 }
 
