@@ -24,6 +24,7 @@
 package deviceauthorization
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -166,8 +167,8 @@ func serverError(e *betterauth.Error) error {
 	return protocolError(http.StatusInternalServerError, "server_error", e.Message)
 }
 
-// Plugin is the device-authorization plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// Code issues a pair of codes to a device.
 	Code *betterauth.Endpoint[CodeInput, *CodeResult]
 	// Token returns a session for an approved code.
@@ -177,22 +178,32 @@ type Plugin struct {
 	// Approve and Deny decide about a request the user has looked up.
 	Approve *betterauth.Endpoint[DecisionInput, betterauth.SuccessResult]
 	Deny    *betterauth.Endpoint[DecisionInput, betterauth.SuccessResult]
+}
+
+// Plugin is the device-authorization plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 }
 
 // New returns the plugin.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.applyDefaults()
+	p := &Plugin{config: c}
+	p.addEndpoints()
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "device-authorization" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	c := &p.config
-	if err := c.complete(); err != nil {
+	if err := c.check(); err != nil {
 		return err
 	}
 	table := db.TableOf[DeviceCode]()
@@ -207,49 +218,37 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	table.Indexes = append(table.Indexes, db.Index{Columns: []string{"deviceCode"}, Unique: true}, db.Index{Columns: []string{"userCode"}, Unique: true})
 	reg.Tables(table)
 	reg.TableOptions(table.Key, c.Table)
-	p.addEndpoints(reg)
+	reg.Endpoints(&p.API)
 	reg.Errors(ErrInvalidDeviceCode, ErrExpiredDeviceCode, ErrExpiredUserCode, ErrAuthorizationPending, ErrAccessDenied, ErrInvalidUserCode,
 		ErrAlreadyProcessed, ErrNotClaimed, ErrPollingTooFrequently, ErrUserNotFound, ErrSessionNotCreated, ErrInvalidStatus, ErrNotAuthenticated)
 	// User codes are short, so guessing has to be slow.
-	reg.RateLimit(func(path string) bool { return path == "/device" }, c.ExpiresIn, 5)
+	reg.RateLimit(betterauth.Paths("/device"), betterauth.RateLimitRule{Window: c.ExpiresIn, Max: 5})
 	return nil
 }
 
-func (c *Config) complete() error {
-	set := func(d *time.Duration, v time.Duration) {
-		if *d == 0 {
-			*d = v
-		}
+func (c *Config) applyDefaults() {
+	c.ExpiresIn = cmp.Or(c.ExpiresIn, 30*time.Minute)
+	c.Interval = cmp.Or(c.Interval, 5*time.Second)
+	c.DeviceCodeLength = cmp.Or(c.DeviceCodeLength, 40)
+	c.UserCodeLength = cmp.Or(c.UserCodeLength, 8)
+	c.VerificationURI = cmp.Or(c.VerificationURI, "/device")
+	if n := c.DeviceCodeLength; c.GenerateDeviceCode == nil {
+		c.GenerateDeviceCode = func(context.Context) (string, error) { return secret.RandomStringFrom(n, secret.Alphanumeric), nil }
 	}
-	set(&c.ExpiresIn, 30*time.Minute)
-	set(&c.Interval, 5*time.Second)
+	if n := c.UserCodeLength; c.GenerateUserCode == nil {
+		c.GenerateUserCode = func(context.Context) (string, error) { return secret.RandomStringFrom(n, userCodeLetters), nil }
+	}
+}
+
+func (c *Config) check() error {
 	if c.ExpiresIn < 0 || c.Interval < 0 {
 		return errors.New("ExpiresIn and Interval must not be negative")
 	}
-	for _, length := range []struct {
-		name         string
-		value        *int
-		defaultValue int
-	}{{"DeviceCodeLength", &c.DeviceCodeLength, 40}, {"UserCodeLength", &c.UserCodeLength, 8}} {
-		if *length.value == 0 {
-			*length.value = length.defaultValue
-		}
-		if *length.value < 0 || *length.value > MaxCodeLength {
-			return fmt.Errorf("%s must be between 1 and %d", length.name, MaxCodeLength)
-		}
+	if c.DeviceCodeLength < 0 || c.DeviceCodeLength > MaxCodeLength {
+		return fmt.Errorf("DeviceCodeLength must be between 1 and %d", MaxCodeLength)
 	}
-	if c.GenerateDeviceCode == nil {
-		c.GenerateDeviceCode = func(context.Context) (string, error) {
-			return secret.RandomStringFrom(c.DeviceCodeLength, secret.Alphanumeric), nil
-		}
-	}
-	if c.GenerateUserCode == nil {
-		c.GenerateUserCode = func(context.Context) (string, error) {
-			return secret.RandomStringFrom(c.UserCodeLength, userCodeLetters), nil
-		}
-	}
-	if c.VerificationURI == "" {
-		c.VerificationURI = "/device"
+	if c.UserCodeLength < 0 || c.UserCodeLength > MaxCodeLength {
+		return fmt.Errorf("UserCodeLength must be between 1 and %d", MaxCodeLength)
 	}
 	if c.Grant != nil && c.Grant.AuthorizeRequest == nil {
 		return errors.New("Grant.AuthorizeRequest is required")
@@ -257,7 +256,7 @@ func (c *Config) complete() error {
 	return nil
 }
 
-func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
+func (p *Plugin) addEndpoints() {
 	code := betterauth.Spec{
 		Name: "deviceCode", Methods: []string{http.MethodPost}, Path: "/device/code", NoStore: true,
 		MediaTypes: []string{"application/json", "application/x-www-form-urlencoded"}, OnInvalid: InvalidRequest,
@@ -271,15 +270,15 @@ func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
 		code.Optional = []string{"client_id"}
 		maps.Copy(code.Doc.Errors, p.config.Grant.Errors)
 	}
-	p.Code = betterauth.NewEndpoint(code, p.IssueCode)
-	p.Token = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Code = betterauth.NewEndpoint(code, p.IssueCode)
+	p.API.Token = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deviceToken", Methods: []string{http.MethodPost}, Path: "/device/token", NoStore: true,
 		Doc: betterauth.Doc{
 			Description: "Exchange device code for access token\n\nFollow [rfc8628#section-3.4](https://datatracker.ietf.org/doc/html/rfc8628#section-3.4)",
 			Errors:      map[int]string{http.StatusBadRequest: "Error response"},
 		},
 	}, p.token)
-	p.Verify = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Verify = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deviceVerify", Methods: []string{http.MethodGet}, Path: "/device",
 		Doc: betterauth.Doc{Description: "Verify user code and get device authorization status"},
 	}, p.verify)
@@ -291,9 +290,8 @@ func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
 			return betterauth.SuccessResult{Success: err == nil}, err
 		})
 	}
-	p.Approve = decision("deviceApprove", "/device/approve", "Approve device authorization", Approved)
-	p.Deny = decision("deviceDeny", "/device/deny", "Deny device authorization", Denied)
-	reg.Endpoints(p.Code, p.Token, p.Verify, p.Approve, p.Deny)
+	p.API.Approve = decision("deviceApprove", "/device/approve", "Approve device authorization", Approved)
+	p.API.Deny = decision("deviceDeny", "/device/deny", "Deny device authorization", Denied)
 }
 
 // InvalidRequest answers input that does not fit in the format of OAuth. A plugin
@@ -374,7 +372,7 @@ func (p *Plugin) IssueCode(ctx context.Context, r *betterauth.Request, in *CodeI
 			return nil, err
 		}
 		stored := row
-		if err := p.auth.DB().Insert(ctx, &stored); errors.Is(err, db.ErrUnique) {
+		if err := p.Auth().DB().Insert(ctx, &stored); errors.Is(err, db.ErrUnique) {
 			continue
 		} else if err != nil {
 			return nil, err

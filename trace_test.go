@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,9 +30,10 @@ func (l *traceRecorder) trace(ctx context.Context, op betterauth.Operation) (con
 	defer l.mu.Unlock()
 	i := len(l.lines)
 	var attrs []string
-	for _, k := range slices.Sorted(maps.Keys(op.Attributes)) {
-		attrs = append(attrs, fmt.Sprintf("%s=%v", k, op.Attributes[k]))
+	for _, a := range op.Attributes {
+		attrs = append(attrs, a.String())
 	}
+	slices.Sort(attrs)
 	l.lines = append(l.lines, strings.Repeat("> ", depth)+op.Name+" ["+strings.Join(attrs, " ")+"]")
 	return context.WithValue(ctx, traceDepth{}, depth+1), func(o betterauth.Outcome) {
 		l.mu.Lock()
@@ -65,7 +65,7 @@ func TestTrace(t *testing.T) {
 			case "moved":
 				return "", betterauth.Redirect("/x")
 			case "gone":
-				return "", betterauth.ErrUserNotFound.With(404)
+				return "", betterauth.ErrUserNotFound.WithStatus(404)
 			case "broken":
 				return "", bug
 			}
@@ -78,12 +78,9 @@ func TestTrace(t *testing.T) {
 		c.Trace = l.trace
 		c.Hooks.Before = func(context.Context, *betterauth.Request) error { return nil }
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(item, virtual)
-		reg.OnRequest(func(context.Context, *http.Request) (*http.Request, *betterauth.Response, error) {
-			return nil, nil, nil
-		})
-		reg.OnResponse(func(context.Context, *http.Request, *betterauth.Response) error { return nil })
-		reg.Middleware("/items/**", func(context.Context, *betterauth.Request) error { return nil })
+		reg.Endpoint(item, virtual)
+		reg.Wrap(func(next http.Handler) http.Handler { return http.HandlerFunc(next.ServeHTTP) })
+		reg.Middleware(betterauth.Paths("/items/**"), func(context.Context, *betterauth.Request) error { return nil })
 		reg.After(betterauth.Always, func(context.Context, *betterauth.Request) error { return nil })
 		reg.After(betterauth.Paths("/other"), func(context.Context, *betterauth.Request) error { return nil })
 	}))
@@ -97,18 +94,18 @@ func TestTrace(t *testing.T) {
 		srv.Client().Get(t, "/items/"+id)
 		want := []string{
 			"onRequest test [" + before + "onRequest]",
-			"middleware /items/** test [" + before + "middleware http.route=/items/**]",
-			"GET /items/:id [" + op + " " + route + "]" + whole,
-			"> hook before /items/:id user [better_auth.context=user better_auth.hook.type=before " + op + " " + route + "]",
-			"> handler /items/:id [" + op + " " + route + "]" + handler,
+			"> middleware /items/:id test [" + before + "middleware http.route=/items/:id]",
+			"> GET /items/:id [" + op + " " + route + "]" + whole,
+			"> > hook before /items/:id user [better_auth.context=user better_auth.hook.type=before " + op + " " + route + "]",
+			"> > handler /items/:id [" + op + " " + route + "]" + handler,
 		}
 		if id == "1" {
-			want = append(want, "> > db count user [db.collection.name=user db.operation.name=count]")
+			want = append(want, "> > > db count user [db.collection.name=user db.operation.name=count]")
 		}
 		if id != "broken" {
-			want = append(want, "> hook after /items/:id plugin:test ["+before+"after "+op+" "+route+"]")
+			want = append(want, "> > hook after /items/:id plugin:test ["+before+"after "+op+" "+route+"]")
 		}
-		want = append(want, fmt.Sprintf("onResponse test [%sonResponse http.response.status_code=%d]", before, status))
+		want = append(want, fmt.Sprintf("> onResponse test [%sonResponse http.response.status_code=%d]", before, status))
 		if got := l.take(); !slices.Equal(got, want) {
 			t.Errorf("%s: got\n%s\nwant\n%s", id, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
@@ -130,7 +127,7 @@ func TestTrace(t *testing.T) {
 func TestTraceAttributes(t *testing.T) {
 	t.Parallel()
 	// The keys of OpenTelemetry's semantic conventions.
-	for got, want := range map[string]string{
+	for got, want := range map[betterauth.TraceKey]betterauth.TraceKey{
 		betterauth.AttrRoute: "http.route", betterauth.AttrResponseStatus: "http.response.status_code",
 		betterauth.AttrDBCollection: "db.collection.name", betterauth.AttrDBOperation: "db.operation.name",
 	} {
@@ -163,11 +160,11 @@ func TestOwned(t *testing.T) {
 	var id string
 	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) {
 		reg.Tables(db.TableOf[note]())
-		reg.Endpoints(pipeEndpoint("/note", func(ctx context.Context, r *betterauth.Request) (any, error) {
-			if user, ok := r.Query["user"].(string); ok {
+		reg.Endpoint(pipeEndpoint("/note", func(ctx context.Context, r *betterauth.Request) (any, error) {
+			if user := r.Query.Get("user"); user != "" {
 				r.SetSession(&betterauth.SessionUser{User: betterauth.User{ID: user}})
 			}
-			n, err := betterauth.Owned(ctx, r, r.Query["id"].(string), func(n *note) string { return n.UserID })
+			n, err := r.Owned(ctx, r.Query.Get("id"), func(n *note) string { return n.UserID })
 			if err != nil {
 				return nil, err
 			}
@@ -193,24 +190,21 @@ func BenchmarkHooks(b *testing.B) {
 		c.Hooks.Before = func(context.Context, *betterauth.Request) error { return nil }
 		for i := range 10 {
 			c.Plugins = append(c.Plugins, &pipePlugin{fmt.Sprint(i), func(reg *betterauth.Registry) {
-				reg.OnRequest(func(context.Context, *http.Request) (*http.Request, *betterauth.Response, error) {
-					return nil, nil, nil
-				})
+				reg.Wrap(func(next http.Handler) http.Handler { return http.HandlerFunc(next.ServeHTTP) })
 				reg.Before(betterauth.Paths("/ok"), func(_ context.Context, r *betterauth.Request) error {
 					r.ResponseHeader().Set("X-Before", "1")
 					return nil
 				})
 				reg.Before(betterauth.Paths("/other"), func(context.Context, *betterauth.Request) error { return nil })
 				reg.After(betterauth.Always, func(_ context.Context, r *betterauth.Request) error { return nil })
-				reg.OnResponse(func(context.Context, *http.Request, *betterauth.Response) error { return nil })
 			}})
 		}
 	})
 }
 
 func benchmarkServer(b *testing.B, configure ...func(*betterauth.Config)) {
-	srv := betterauthtest.Options{Database: "memory", NoTestUser: true}.New(b, append([]func(*betterauth.Config){func(c *betterauth.Config) {
-		c.RateLimit.Mode, c.RateLimit.Max = betterauth.RateLimitOn, 1<<40
+	srv := betterauthtest.Options{Database: "memory", DisableTestUser: true}.New(b, append([]func(*betterauth.Config){func(c *betterauth.Config) {
+		c.RateLimit.Enabled, c.RateLimit.Max = betterauth.On, 1<<40
 	}}, configure...)...)
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {

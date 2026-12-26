@@ -49,7 +49,7 @@ func newRequest(domain string) scim.CreateConnectionInput {
 
 func (f *fixture) connect(t testing.TB, domain string) (*scim.IssuedCredential, scim.ConnectionRef) {
 	t.Helper()
-	issued, err := f.scim.CreateConnection.Call(t.Context(), newRequest(domain))
+	issued, err := f.scim.API.CreateConnection.Call(t.Context(), newRequest(domain))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func (f *fixture) connect(t testing.TB, domain string) (*scim.IssuedCredential, 
 
 func (f *fixture) rotate(t testing.TB, ref scim.ConnectionRef, p scim.Policy) *scim.IssuedCredential {
 	t.Helper()
-	issued, err := f.scim.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "admin", Policy: p})
+	issued, err := f.scim.API.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "admin", Policy: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func (f *fixture) rotate(t testing.TB, ref scim.ConnectionRef, p scim.Policy) *s
 
 func (f *fixture) state(t testing.TB, ref scim.ConnectionRef) *scim.ConnectionState {
 	t.Helper()
-	s, err := f.scim.GetConnection.Call(t.Context(), ref)
+	s, err := f.scim.API.GetConnection.Call(t.Context(), ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func (f *fixture) state(t testing.TB, ref scim.ConnectionRef) *scim.ConnectionSt
 
 func (f *fixture) events(t testing.TB, in scim.ListEventsInput) (types []string) {
 	t.Helper()
-	res, err := f.scim.ListEvents.Call(t.Context(), in)
+	res, err := f.scim.API.ListEvents.Call(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestManagedConnection(t *testing.T) {
 	t.Parallel()
 	f := start(t, catalog())
 	in := newRequest(" acme ")
-	issued, err := f.scim.CreateConnection.Call(t.Context(), in)
+	issued, err := f.scim.API.CreateConnection.Call(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestManagedConnection(t *testing.T) {
 		t.Errorf("state %+v", s)
 	}
 	f.connect(t, "other")
-	list, err := f.scim.ListConnections.Call(t.Context(), scim.ListConnectionsInput{ProvisioningDomainID: "acme"})
+	list, err := f.scim.API.ListConnections.Call(t.Context(), scim.ListConnectionsInput{ProvisioningDomainID: "acme"})
 	if err != nil || len(list.Connections) != 1 || !equal(list.Connections[0], c) {
 		t.Errorf("list %+v, %v", list, err)
 	}
@@ -127,7 +127,7 @@ func TestManagedConnection(t *testing.T) {
 		t.Errorf("state %s", text)
 	}
 	if !slices.ContainsFunc(f.Endpoints(), func(e betterauth.AnyEndpoint) bool {
-		return e.Info().Name == "createSCIMManagedConnection" && e.Info().NoStore
+		return e.Describe().Name == "createSCIMManagedConnection" && e.Describe().NoStore
 	}) {
 		t.Error("the answer with the token may be cached")
 	}
@@ -135,11 +135,11 @@ func TestManagedConnection(t *testing.T) {
 
 func TestManyManagedConnections(t *testing.T) {
 	t.Parallel()
-	f := startWith(t, betterauthtest.Options{Database: "memory", NoTestUser: true}, catalog(), func(c *betterauth.Config) { c.Advanced.DefaultFindLimit = 10 })
+	f := startWith(t, betterauthtest.Options{Database: "memory", DisableTestUser: true}, catalog(), func(c *betterauth.Config) { c.Advanced.DefaultFindLimit = 10 })
 	for range 105 {
 		f.connect(t, "acme")
 	}
-	list, err := f.scim.ListConnections.Call(t.Context(), scim.ListConnectionsInput{ProvisioningDomainID: "acme"})
+	list, err := f.scim.API.ListConnections.Call(t.Context(), scim.ListConnectionsInput{ProvisioningDomainID: "acme"})
 	if err != nil || len(list.Connections) != 105 {
 		t.Errorf("%d connections, %v", len(list.Connections), err)
 	}
@@ -150,7 +150,7 @@ func TestManagedEvents(t *testing.T) {
 	f := start(t, catalog())
 	issued, ref := f.connect(t, "acme")
 	f.rotate(t, ref, policy())
-	if _, err := f.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, CredentialID: issued.Credential.CredentialID, ActorID: "eve"}); err != nil {
+	if _, err := f.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, CredentialID: issued.Credential.CredentialID, ActorID: "eve"}); err != nil {
 		t.Fatal(err)
 	}
 	all := []string{"1 connection.created", "2 credential.issued", "3 credential.rotated", "4 credential.revoked"}
@@ -170,12 +170,12 @@ func TestManagedEvents(t *testing.T) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
 	}
-	res, err := f.scim.ListEvents.Call(t.Context(), scim.ListEventsInput{ConnectionRef: ref, Limit: 1})
+	res, err := f.scim.API.ListEvents.Call(t.Context(), scim.ListEventsInput{ConnectionRef: ref, Limit: 1})
 	if err != nil || res.Limit != 1 || res.Offset != 0 || res.Total != 4 || res.Events[0].ActorID != "eve" || *res.Events[0].CredentialID != issued.Credential.CredentialID {
 		t.Errorf("page %+v, %v", res, err)
 	}
 	for name, in := range map[string]scim.ListEventsInput{"limit": {ConnectionRef: ref, Limit: 101}, "offset": {ConnectionRef: ref, Offset: -1}, "direction": {ConnectionRef: ref, SortDirection: "up"}} {
-		if _, err := f.scim.ListEvents.Call(t.Context(), in); statusOf(err) != 400 {
+		if _, err := f.scim.API.ListEvents.Call(t.Context(), in); statusOf(err) != 400 {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -200,31 +200,31 @@ func TestManagedInTransaction(t *testing.T) {
 	}
 	in := newRequest("acme")
 	inTx("create", func(ctx context.Context) error {
-		_, err := f.scim.CreateConnection.Call(ctx, in)
+		_, err := f.scim.API.CreateConnection.Call(ctx, in)
 		return err
 	})
 	if n := len(rows[scim.ManagedConnectionRow](t, f)) + len(rows[scim.ManagedCredentialRow](t, f)) + len(rows[scim.ManagedEventRow](t, f)); n != 0 {
 		t.Errorf("%d rows", n)
 	}
-	issued, err := f.scim.CreateConnection.Call(t.Context(), in)
+	issued, err := f.scim.API.CreateConnection.Call(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ref := scim.ConnectionRef{ConnectionID: issued.Connection.ConnectionID, ProvisioningDomainID: "acme"}
 	state, events := f.state(t, ref), f.events(t, scim.ListEventsInput{ConnectionRef: ref})
 	inTx("rotate", func(ctx context.Context) error {
-		_, err := f.scim.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()})
+		_, err := f.scim.API.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()})
 		return err
 	})
 	inTx("revoke", func(ctx context.Context) error {
-		s, err := f.scim.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID})
+		s, err := f.scim.API.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID})
 		if err == nil && s.Credentials[0].Status != scim.CredentialRevoked {
 			t.Errorf("inside the transaction: %+v", s.Credentials[0])
 		}
 		return err
 	})
 	inTx("retire", func(ctx context.Context) error {
-		s, err := f.scim.RetireConnection.Call(ctx, scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
+		s, err := f.scim.API.RetireConnection.Call(ctx, scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
 		if err == nil && s.Connection.Status != scim.ManagedDecommissioned {
 			t.Errorf("inside the transaction: %+v", s.Connection)
 		}
@@ -233,7 +233,7 @@ func TestManagedInTransaction(t *testing.T) {
 	if !equal(f.state(t, ref), state) || !slices.Equal(f.events(t, scim.ListEventsInput{ConnectionRef: ref}), events) || len(rows[scim.ConnectionRow](t, f)) != 0 {
 		t.Error("an undone transaction has left traces")
 	}
-	s, err := f.scim.RetireConnection.Call(t.Context(), scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
+	s, err := f.scim.API.RetireConnection.Call(t.Context(), scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
 	if err != nil || s.Connection.Status != scim.ManagedDecommissioned {
 		t.Errorf("got %+v, %v", s, err)
 	}
@@ -251,7 +251,7 @@ func TestManagedIsAtomic(t *testing.T) {
 		return nil
 	}
 	trace.set(fail)
-	if _, err := f.scim.CreateConnection.Call(t.Context(), newRequest("acme")); !errors.Is(err, errStoreDown) {
+	if _, err := f.scim.API.CreateConnection.Call(t.Context(), newRequest("acme")); !errors.Is(err, errStoreDown) {
 		t.Errorf("create: %v", err)
 	}
 	trace.set(nil)
@@ -261,10 +261,10 @@ func TestManagedIsAtomic(t *testing.T) {
 	issued, ref := f.connect(t, "acme")
 	before := rows[scim.ManagedCredentialRow](t, f)
 	trace.set(fail)
-	if _, err := f.scim.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}); !errors.Is(err, errStoreDown) {
+	if _, err := f.scim.API.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}); !errors.Is(err, errStoreDown) {
 		t.Errorf("rotate: %v", err)
 	}
-	if _, err := f.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID}); !errors.Is(err, errStoreDown) {
+	if _, err := f.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID}); !errors.Is(err, errStoreDown) {
 		t.Errorf("revoke: %v", err)
 	}
 	trace.set(nil)
@@ -279,18 +279,18 @@ func TestCreationRequestID(t *testing.T) {
 	for _, id := range []string{"", "too-short", strings.Repeat("x", 256), "   padded-short   "} {
 		in := newRequest("acme")
 		in.CreationRequestID = id
-		if _, err := f.scim.CreateConnection.Call(t.Context(), in); statusOf(err) != 400 {
+		if _, err := f.scim.API.CreateConnection.Call(t.Context(), in); statusOf(err) != 400 {
 			t.Errorf("%q: %v", id, err)
 		}
 	}
 	in := newRequest("acme")
-	first, err := f.scim.CreateConnection.Call(t.Context(), in)
+	first, err := f.scim.API.CreateConnection.Call(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	again := in
 	again.ProvisioningDomainID, again.CreationRequestID = "other", " "+in.CreationRequestID+" "
-	res, err := f.scim.CreateConnection.Call(t.Context(), again)
+	res, err := f.scim.API.CreateConnection.Call(t.Context(), again)
 	if !errors.Is(err, scim.ErrCreationRequestUsed) || statusOf(err) != 409 || res != nil || strings.Contains(err.Error(), first.Token) {
 		t.Errorf("again: %+v, %v", res, err)
 	}
@@ -301,14 +301,14 @@ func TestCreationRequestID(t *testing.T) {
 
 func TestCreationRequestAtOnce(t *testing.T) {
 	t.Parallel()
-	f := startWith(t, betterauthtest.Options{Database: "postgres", NoTestUser: true}, catalog())
+	f := startWith(t, betterauthtest.Options{Database: "postgres", DisableTestUser: true}, catalog())
 	in := newRequest("acme")
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	created := 0
 	for range 6 {
 		wg.Go(func() {
-			_, err := f.scim.CreateConnection.Call(t.Context(), in)
+			_, err := f.scim.API.CreateConnection.Call(t.Context(), in)
 			mu.Lock()
 			defer mu.Unlock()
 			if err == nil {
@@ -327,7 +327,7 @@ func TestCreationRequestAtOnce(t *testing.T) {
 func TestManagedTokens(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		f := startWith(t, betterauthtest.Options{Database: "memory", NoTestUser: true}, catalog())
+		f := startWith(t, betterauthtest.Options{Database: "memory", DisableTestUser: true}, catalog())
 		first, ref := f.connect(t, "acme")
 		second := f.rotate(t, ref, policy(scim.UsersRead))
 		user := f.as(first.Token).create(t, "/Users", person("a@example.com"))
@@ -365,7 +365,7 @@ func TestManagedTokens(t *testing.T) {
 			t.Errorf("after 5 minutes it is %v", got)
 		}
 
-		s, err := f.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "eve", CredentialID: first.Credential.CredentialID})
+		s, err := f.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "eve", CredentialID: first.Credential.CredentialID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -374,7 +374,7 @@ func TestManagedTokens(t *testing.T) {
 		}
 		wantError(t, f.as(first.Token).send(t, "GET", "/Users", nil), 401, "", "Invalid SCIM bearer token")
 		f.as(second.Token).get(t, "/Users")
-		if _, err := f.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "eve", CredentialID: first.Credential.CredentialID}); err != nil {
+		if _, err := f.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "eve", CredentialID: first.Credential.CredentialID}); err != nil {
 			t.Errorf("revoking again: %v", err)
 		}
 		if got := f.events(t, scim.ListEventsInput{ConnectionRef: ref}); len(got) != 4 {
@@ -436,21 +436,21 @@ func TestManagedErrors(t *testing.T) {
 	unknown := scim.ConnectionRef{ConnectionID: "ba_scim_connection_unknown", ProvisioningDomainID: "acme"}
 	ctx := t.Context()
 	for _, ref := range []scim.ConnectionRef{foreign, unknown} {
-		_, get := f.scim.GetConnection.Call(ctx, ref)
-		_, rotate := f.scim.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()})
-		_, revoke := f.scim.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID})
-		_, events := f.scim.ListEvents.Call(ctx, scim.ListEventsInput{ConnectionRef: ref})
-		_, retire := f.scim.RetireConnection.Call(ctx, scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
+		_, get := f.scim.API.GetConnection.Call(ctx, ref)
+		_, rotate := f.scim.API.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()})
+		_, revoke := f.scim.API.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID})
+		_, events := f.scim.API.ListEvents.Call(ctx, scim.ListEventsInput{ConnectionRef: ref})
+		_, retire := f.scim.API.RetireConnection.Call(ctx, scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
 		for i, err := range []error{get, rotate, revoke, events, retire} {
 			if statusOf(err) != 404 || err.Error() != "Managed SCIM connection not found" {
 				t.Errorf("%s in %s, call %d: %v", ref.ConnectionID, ref.ProvisioningDomainID, i, err)
 			}
 		}
 	}
-	if _, err := f.scim.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: "ba_scim_credential_unknown"}); statusOf(err) != 404 {
+	if _, err := f.scim.API.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: "ba_scim_credential_unknown"}); statusOf(err) != 404 {
 		t.Errorf("unknown credential: %v", err)
 	}
-	if _, err := f.scim.GetConnection.Call(ctx, scim.ConnectionRef{ConnectionID: "workforce", ProvisioningDomainID: "acme"}); statusOf(err) != 400 {
+	if _, err := f.scim.API.GetConnection.Call(ctx, scim.ConnectionRef{ConnectionID: "workforce", ProvisioningDomainID: "acme"}); statusOf(err) != 400 {
 		t.Errorf("static id: %v", err)
 	}
 
@@ -463,21 +463,21 @@ func TestManagedErrors(t *testing.T) {
 	} {
 		in := newRequest("acme")
 		in.Policy = p
-		if _, err := f.scim.CreateConnection.Call(ctx, in); statusOf(err) != 400 {
+		if _, err := f.scim.API.CreateConnection.Call(ctx, in); statusOf(err) != 400 {
 			t.Errorf("create, %s: %v", name, err)
 		}
-		if _, err := f.scim.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: p}); statusOf(err) != 400 {
+		if _, err := f.scim.API.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: p}); statusOf(err) != 400 {
 			t.Errorf("rotate, %s: %v", name, err)
 		}
 	}
 
 	f.rotate(t, ref, policy())
 	const full = "Managed SCIM connection has the maximum number of active credentials"
-	if _, err := f.scim.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}); statusOf(err) != 409 || err.Error() != full {
+	if _, err := f.scim.API.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}); statusOf(err) != 409 || err.Error() != full {
 		t.Errorf("a third credential: %v", err)
 	}
 	off := start(t, scim.Config{})
-	if _, err := off.scim.ListConnections.Call(ctx, scim.ListConnectionsInput{ProvisioningDomainID: "acme"}); statusOf(err) != 400 || err.Error() != "SCIM managed connections are not configured" {
+	if _, err := off.scim.API.ListConnections.Call(ctx, scim.ListConnectionsInput{ProvisioningDomainID: "acme"}); statusOf(err) != 400 || err.Error() != "SCIM managed connections are not configured" {
 		t.Errorf("without a catalog: %v", err)
 	}
 	if off.Schema().Table("scimManagedConnection") != nil {
@@ -499,7 +499,7 @@ func TestCredentialSlots(t *testing.T) {
 		f.rotate(t, ref, short)
 		f.rotate(t, ref, policy())
 		in := scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}
-		if _, err := f.scim.RotateCredential.Call(t.Context(), in); statusOf(err) != 409 {
+		if _, err := f.scim.API.RotateCredential.Call(t.Context(), in); statusOf(err) != 409 {
 			t.Errorf("a fourth credential: %v", err)
 		}
 		// An expired credential makes room.
@@ -507,7 +507,7 @@ func TestCredentialSlots(t *testing.T) {
 		f.rotate(t, ref, policy())
 		// A lower limit counts those that are there, wherever they are.
 		lower := server(2)
-		if _, err := lower.scim.RotateCredential.Call(t.Context(), in); statusOf(err) != 409 {
+		if _, err := lower.scim.API.RotateCredential.Call(t.Context(), in); statusOf(err) != 409 {
 			t.Errorf("with a lower limit: %v", err)
 		}
 		active := func() (ids []string) {
@@ -519,12 +519,12 @@ func TestCredentialSlots(t *testing.T) {
 			return ids
 		}
 		for _, id := range active()[:2] {
-			if _, err := lower.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: id}); err != nil {
+			if _, err := lower.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: id}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		lower.rotate(t, ref, policy())
-		if _, err := lower.scim.RotateCredential.Call(t.Context(), in); statusOf(err) != 409 || len(active()) != 2 {
+		if _, err := lower.scim.API.RotateCredential.Call(t.Context(), in); statusOf(err) != 409 || len(active()) != 2 {
 			t.Errorf("%d active credentials, %v", len(active()), err)
 		}
 	})
@@ -536,19 +536,19 @@ func TestSlotsAtOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const limit = 3
-			f := startWith(t, betterauthtest.Options{Database: name, NoTestUser: true}, catalog(func(c *scim.Config) { c.Managed.MaxActiveCredentials = limit }))
+			f := startWith(t, betterauthtest.Options{Database: betterauthtest.Database(name), DisableTestUser: true}, catalog(func(c *scim.Config) { c.Managed.MaxActiveCredentials = limit }))
 			first, ref := f.connect(t, "acme")
 			var wg sync.WaitGroup
 			for range 6 {
 				wg.Go(func() {
-					_, err := f.scim.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()})
+					_, err := f.scim.API.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()})
 					if err != nil && statusOf(err) != 409 {
 						t.Error(err)
 					}
 				})
 			}
 			wg.Go(func() {
-				_, err := f.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: first.Credential.CredentialID})
+				_, err := f.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: first.Credential.CredentialID})
 				if err != nil && statusOf(err) != 409 {
 					t.Error(err)
 				}
@@ -576,7 +576,7 @@ func TestRetireManagedConnection(t *testing.T) {
 	user := row[betterauth.User](t, f)
 	f.session(t, user.ID)
 	retire := func() (*scim.RetiredConnection, error) {
-		return f.scim.RetireConnection.Call(t.Context(), scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "root"})
+		return f.scim.API.RetireConnection.Call(t.Context(), scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "root"})
 	}
 
 	app.fail = func(scim.AccessState) error {
@@ -601,10 +601,10 @@ func TestRetireManagedConnection(t *testing.T) {
 		}
 	}
 	f.as(issued.Token).send(t, "GET", "/Users", nil).Want(t, 401)
-	if _, err := f.scim.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}); statusOf(err) != 409 {
+	if _, err := f.scim.API.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy()}); statusOf(err) != 409 {
 		t.Errorf("rotating: %v", err)
 	}
-	if _, err := f.scim.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID}); statusOf(err) != 409 {
+	if _, err := f.scim.API.RevokeCredential.Call(t.Context(), scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: issued.Credential.CredentialID}); statusOf(err) != 409 {
 		t.Errorf("revoking: %v", err)
 	}
 

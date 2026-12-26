@@ -67,7 +67,7 @@ const importedPrefix = "base32:"
 
 // openKey decrypts Factor.Secret.
 func (p *Plugin) openKey(stored string) ([]byte, error) {
-	plain, err := p.auth.Keys().Decrypt(stored)
+	plain, err := p.Auth().Keys().Decrypt(stored)
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +82,14 @@ func (p *Plugin) openKey(stored string) ([]byte, error) {
 	return key, nil
 }
 
-var errTOTPDisabled = ErrTOTPNotConfigured.With(http.StatusBadRequest).WithMessage("totp isn't configured")
+var errTOTPDisabled = ErrTOTPNotConfigured.WithStatus(http.StatusBadRequest).WithMessage("totp isn't configured")
 
-// GenerateTOTPInput is the input of Plugin.GenerateTOTP.
+// GenerateTOTPInput is the input of API.GenerateTOTP.
 type GenerateTOTPInput struct {
 	Secret string `json:"secret" doc:"The secret to generate the TOTP code"`
 }
 
-// GenerateTOTPResult is the output of Plugin.GenerateTOTP.
+// GenerateTOTPResult is the output of API.GenerateTOTP.
 type GenerateTOTPResult struct {
 	Code string `json:"code"`
 }
@@ -101,7 +101,7 @@ func (p *Plugin) generateTOTP(_ context.Context, _ *betterauth.Request, in *Gene
 	return GenerateTOTPResult{Code: p.totp.code([]byte(in.Secret), p.totp.step(time.Now()))}, nil
 }
 
-// TOTPURIResult is the output of Plugin.GetTOTPURI.
+// TOTPURIResult is the output of API.GetTOTPURI.
 type TOTPURIResult struct {
 	TOTPURI string `json:"totpURI"`
 }
@@ -116,7 +116,7 @@ func (p *Plugin) getTOTPURI(ctx context.Context, r *betterauth.Request, in *Pass
 		return TOTPURIResult{}, err
 	}
 	if f == nil {
-		return TOTPURIResult{}, ErrTOTPNotEnabled.With(http.StatusBadRequest)
+		return TOTPURIResult{}, ErrTOTPNotEnabled.WithStatus(http.StatusBadRequest)
 	}
 	key, err := p.openKey(f.Secret)
 	if err != nil {
@@ -141,9 +141,9 @@ func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *Veri
 		return nil, err
 	}
 	if f == nil || v.signingIn() && f.pending() {
-		return nil, ErrTOTPNotEnabled.With(http.StatusBadRequest)
+		return nil, ErrTOTPNotEnabled.WithStatus(http.StatusBadRequest)
 	}
-	invalid := ErrInvalidCode.With(http.StatusUnauthorized)
+	invalid := ErrInvalidCode.WithStatus(http.StatusUnauthorized)
 	err = v.guess(ctx, f, func() (bool, error) {
 		key, err := p.openKey(f.Secret)
 		return err == nil && p.totp.verify(key, in.Code, time.Now()), err
@@ -160,7 +160,7 @@ func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *Veri
 		// The first code completes the setup. The condition refuses one for a
 		// secret that was replaced in the meantime.
 		complete := func(ctx context.Context) error {
-			_, err := p.auth.DB().Update[Factor](ctx, db.Patch{"verified": true}, db.Eq("id", f.ID), db.Eq("secret", f.Secret))
+			_, err := p.Auth().DB().Update[Factor](ctx, db.Patch{"verified": true}, db.Eq("id", f.ID), db.Eq("secret", f.Secret))
 			if errors.Is(err, db.ErrNotFound) {
 				return invalid
 			}

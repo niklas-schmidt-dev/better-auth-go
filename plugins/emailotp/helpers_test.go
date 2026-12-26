@@ -13,7 +13,7 @@ import (
 
 type object = map[string]any
 
-var testUser = betterauthtest.TestUser
+var testUser = betterauthtest.TestUser()
 
 type server struct {
 	*betterauthtest.Instance
@@ -33,7 +33,7 @@ func newServerOn(t *testing.T, database string, c emailotp.Config, configure ...
 		c.Send = s.mails.Record
 	}
 	s.plugin = emailotp.New(c)
-	s.Instance = betterauthtest.Options{Database: database}.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
+	s.Instance = betterauthtest.Options{Database: betterauthtest.Database(database)}.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
 		c.Plugins = append(c.Plugins, s.plugin)
 	}}, configure...)...)
 	return s

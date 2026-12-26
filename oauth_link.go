@@ -109,9 +109,10 @@ func (a *Auth) accountPatch(id *ExternalIdentity) db.Patch {
 	return set
 }
 
-// NewOAuthLink returns the target for adding an account to the user of s. The
+// NewLink returns the target for adding an account to the user of s. The
 // link fails if the session has ended when the user returns.
-func (r *Request) NewOAuthLink(s *SessionUser) *OAuthLink {
+func (f OAuthFlow) NewLink(s *SessionUser) *OAuthLink {
+	r := f.r
 	return &OAuthLink{
 		UserID: s.User.ID, Email: s.User.Email,
 		SealedSession: r.auth.keys.Derive(secret.PurposeOAuthLinkSessionToken).Encrypt(s.Session.Token),
@@ -136,9 +137,10 @@ func (a *Auth) linkSessionLives(ctx context.Context, link *OAuthLink) (bool, err
 	return s.Session.UserID == link.UserID && s.Session.ExpiresAt.After(time.Now()), nil
 }
 
-// LinkExternal adds an account to a user who asked for it. A refusal is an
+// Link adds an account to a user who asked for it. A refusal is an
 // [*OAuthError].
-func (r *Request) LinkExternal(ctx context.Context, link *OAuthLink, id *ExternalIdentity) error {
+func (f OAuthFlow) Link(ctx context.Context, link *OAuthLink, id *ExternalIdentity) error {
+	r := f.r
 	err := r.linkExternal(ctx, link, id)
 	r.auth.logOAuthFailure(ctx, id, err)
 	return err
@@ -151,15 +153,15 @@ func (r *Request) linkExternal(ctx context.Context, link *OAuthLink, id *Externa
 	} else if !ok {
 		return &OAuthError{Code: OAuthLinkFailed, Err: errors.New("the session that asked for the link has ended")}
 	}
-	src := ProvisioningSource{Action: ActionLinkAccount, Method: "oauth", ProviderID: id.Account.ProviderID, Profile: p.Raw}
+	src := ProvisioningSource{Action: ActionLinkAccount, Method: MethodOAuth, ProviderID: id.Account.ProviderID, Profile: p.Raw}
 	if err := a.Users.Validate(ctx, id.user(link.UserID), src); err != nil {
 		if e, ok := errors.AsType[*Error](err); ok && e.Code != "" {
-			return &OAuthError{Code: e.Code, Description: e.Message}
+			return &OAuthError{Code: OAuthCode(e.Code), Description: e.Message}
 		}
 		return err
 	}
 	linking := &a.config.Account.Linking
-	trusted, err := r.TrustsProvider(ctx, id.Account.ProviderID)
+	trusted, err := r.OAuth().TrustsProvider(ctx, id.Account.ProviderID)
 	if err != nil {
 		return err
 	}
@@ -179,7 +181,7 @@ func (r *Request) linkExternal(ctx context.Context, link *OAuthLink, id *Externa
 	existing, err := a.Accounts.ByKey(ctx, key)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		if err := a.Accounts.Link(ctx, a.sealedAccount(id, link.UserID)); errors.Is(err, ErrCancelWrite) {
+		if err := a.Accounts.Create(withSource(ctx, src), a.sealedAccount(id, link.UserID)); errors.Is(err, ErrCancelWrite) {
 			return &OAuthError{Code: OAuthLinkFailed}
 		} else if err != nil {
 			return err
@@ -212,7 +214,7 @@ func (a *Auth) lockIdentity(ctx context.Context, key AccountKey) (unlock func(),
 	if db.InTransaction(ctx) {
 		return func() {}, nil
 	}
-	return a.identities.lock(ctx, key.ProviderID+":"+key.AccountID)
+	return a.identities.Acquire(ctx, key.ProviderID+":"+key.AccountID)
 }
 
 // notWritten reports whether an update changed nothing, because a hook canceled
@@ -263,9 +265,9 @@ type ExternalSignIn struct {
 	CallbackURL string
 	// DisableSignUp only lets existing users in.
 	DisableSignUp bool
-	// UpdateUser overwrites an existing user with the profile, including the
+	// UpdateUserInfo overwrites an existing user with the profile, including the
 	// address.
-	UpdateUser bool
+	UpdateUserInfo bool
 	// Trusted links to a user with the same address although the provider does
 	// not confirm it. By default that depends on AccountLinking, which
 	// IgnoreTrustedProviders leaves out of account. Set the latter for providers
@@ -284,10 +286,10 @@ type ExternalSignIn struct {
 	ExactBinding bool
 }
 
-func (in *ExternalSignIn) source(action string) ProvisioningSource {
+func (in *ExternalSignIn) source(action ProvisioningAction) ProvisioningSource {
 	src := in.Source
 	if src.Method == "" {
-		src.Method = "oauth"
+		src.Method = MethodOAuth
 	}
 	src.ProviderID = cmp.Or(src.ProviderID, in.Identity.Account.ProviderID)
 	if src.Profile == nil {
@@ -314,7 +316,7 @@ type ExternalSession struct {
 	Created bool
 }
 
-// SignInExternal finds, links or creates the user of an identity and stores a
+// SignIn finds, links or creates the user of an identity and stores a
 // session. Call [Request.StartSession] with the result to hand it to the
 // browser.
 //
@@ -323,7 +325,8 @@ type ExternalSession struct {
 // been created even though the error is OAuthEmailNotVerified; a caller with a
 // transaction around the call should commit it then. Mails and cookies wait for
 // the commit.
-func (r *Request) SignInExternal(ctx context.Context, in ExternalSignIn) (*ExternalSession, error) {
+func (f OAuthFlow) SignIn(ctx context.Context, in ExternalSignIn) (*ExternalSession, error) {
+	r := f.r
 	acc := &in.Identity.Account
 	unlock, err := r.auth.lockIdentity(ctx, AccountKey{acc.ProviderID, acc.AccountID})
 	if err != nil {
@@ -367,7 +370,7 @@ func (r *Request) signInExternal(ctx context.Context, in *ExternalSignIn) (*Exte
 	if err != nil {
 		return nil, err
 	}
-	if in.UpdateUser && !created {
+	if in.UpdateUserInfo && !created {
 		if user, err = r.updateExternalUser(ctx, in, user); err != nil {
 			return nil, err
 		}
@@ -375,7 +378,8 @@ func (r *Request) signInExternal(ctx context.Context, in *ExternalSignIn) (*Exte
 	if err := r.requireExternalEmail(ctx, in, user, created); err != nil {
 		return nil, err
 	}
-	session, err := r.auth.Sessions.Create(ctx, CreateSession{UserID: user.ID})
+	src := in.source(ActionSignIn)
+	session, err := r.auth.Sessions.Create(ctx, SessionParams{UserID: user.ID, Method: src.Method, ProviderID: src.ProviderID})
 	if errors.Is(err, ErrCancelWrite) {
 		return nil, &OAuthError{Code: OAuthSessionNotCreated}
 	}
@@ -394,7 +398,7 @@ func (r *Request) findExternalUser(ctx context.Context, in *ExternalSignIn) (*Us
 	a, id := r.auth, in.Identity
 	failed := func(err error) (*User, *Account, error) {
 		a.log.ErrorContext(ctx, "could not look up the user of an external identity", "error", err)
-		return nil, nil, r.RedirectOAuthError("", &OAuthError{Code: OAuthServerError})
+		return nil, nil, r.OAuth().RedirectError("", &OAuthError{Code: OAuthServerError})
 	}
 	key := AccountKey{id.Account.ProviderID, id.Account.AccountID}
 	acc, user, err := a.Accounts.Owner(ctx, key)
@@ -453,7 +457,7 @@ func (r *Request) createExternalUser(ctx context.Context, in *ExternalSignIn) (*
 
 // storeFailure reports a failed write as an [*OAuthError] with a code. Refusals
 // for the client pass.
-func storeFailure(code string, err error) error {
+func storeFailure(code OAuthCode, err error) error {
 	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
@@ -471,7 +475,7 @@ func (r *Request) linkExternalUser(ctx context.Context, in *ExternalSignIn, user
 		linking, trusted := &a.config.Account.Linking, in.Trusted
 		if !trusted && !in.IgnoreTrustedProviders {
 			var err error
-			if trusted, err = r.TrustsProvider(ctx, id.Account.ProviderID); err != nil {
+			if trusted, err = r.OAuth().TrustsProvider(ctx, id.Account.ProviderID); err != nil {
 				return nil, err
 			}
 		}
@@ -486,7 +490,7 @@ func (r *Request) linkExternalUser(ctx context.Context, in *ExternalSignIn, user
 		return nil, err
 	}
 	acc := a.sealedAccount(id, user.ID)
-	if err := a.Accounts.Link(ctx, acc); err != nil {
+	if err := a.Accounts.Create(withSource(ctx, in.source(ActionLinkAccount)), acc); err != nil {
 		return nil, storeFailure(OAuthLinkFailed, err)
 	}
 	if err := in.checkBinding(acc, user.ID); err != nil {
@@ -509,7 +513,7 @@ func (r *Request) linkExternalUser(ctx context.Context, in *ExternalSignIn, user
 	return user, nil
 }
 
-func (r *Request) validateExternal(ctx context.Context, in *ExternalSignIn, user *User, action string) error {
+func (r *Request) validateExternal(ctx context.Context, in *ExternalSignIn, user *User, action ProvisioningAction) error {
 	u := in.Identity.user(user.ID)
 	u.Email = js.ToLower(u.Email)
 	return r.auth.Users.Validate(ctx, u, in.source(action))
@@ -536,7 +540,7 @@ func (r *Request) refreshExternalAccount(ctx context.Context, in *ExternalSignIn
 	if err := r.validateExternal(ctx, in, user, ActionSignIn); err != nil {
 		return err
 	}
-	if !a.config.Account.KeepOnSignIn {
+	if !a.config.Account.DisableUpdateOnSignIn {
 		updated, err := a.Accounts.Update(ctx, acc.ID, a.accountPatch(in.Identity))
 		if err != nil {
 			if notWritten(err) {
@@ -561,7 +565,7 @@ func (r *Request) refreshExternalAccount(ctx context.Context, in *ExternalSignIn
 // keepAccount puts the account into its cookie if that is configured.
 func (r *Request) keepAccount(ctx context.Context, acc *Account) error {
 	c := *acc
-	return db.AfterCommit(ctx, func(context.Context) error { return r.SetAccountCookie(&c) })
+	return db.AfterCommit(ctx, func(context.Context) error { return r.OAuth().SetAccountCookie(&c) })
 }
 
 func (r *Request) updateExternalUser(ctx context.Context, in *ExternalSignIn, user *User) (*User, error) {
@@ -589,10 +593,10 @@ func (r *Request) requireExternalEmail(ctx context.Context, in *ExternalSignIn, 
 	}
 	required := false
 	if p, ok := r.auth.Provider(in.Identity.Account.ProviderID); ok {
-		required = p.Policy().RequireEmailVerified
+		required = p.Policy().RequireEmailVerification
 	}
 	mails := &r.auth.config.EmailVerification
-	if created && !mails.NoSendOnSignUp && (mails.SendOnSignUp || required) || !created && required && mails.SendOnSignIn {
+	if created && mails.SendOnSignUp.Or(required) || !created && required && mails.SendOnSignIn {
 		r.SendVerificationMail(ctx, user, in.CallbackURL)
 	}
 	if required {
@@ -601,40 +605,31 @@ func (r *Request) requireExternalEmail(ctx context.Context, in *ExternalSignIn, 
 	return nil
 }
 
-// CompleteOAuth finishes the flow of st with the identity in.Identity: it links
+// Complete finishes the flow of st with the identity in.Identity: it links
 // the account to the user who asked for that, or signs the user in and sets the
 // session cookies. It always returns an error, usually the redirect to the
 // application that the endpoint should answer with, whether the flow worked or
-// not. CallbackURL of in is taken from st. A callback endpoint looks like this:
-//
-//	st, err := r.LoadOAuthState(ctx, in.State, betterauth.OAuthStateOptions{})
-//	if err != nil {
-//		return nil, r.RedirectOAuthError("", err)
-//	}
-//	id, err := r.ExchangeOAuthCode(ctx, provider, st, betterauth.OAuthCallback{Code: in.Code})
-//	if err != nil {
-//		return nil, r.RedirectOAuthError(st.ErrorURL, err)
-//	}
-//	return nil, r.CompleteOAuth(ctx, st, betterauth.ExternalSignIn{Identity: id})
-func (r *Request) CompleteOAuth(ctx context.Context, st *OAuthState, in ExternalSignIn) error {
+// not. CallbackURL of in is taken from st.
+func (f OAuthFlow) Complete(ctx context.Context, st *OAuthState, in ExternalSignIn) error {
+	r := f.r
 	if st.Link != nil {
-		err := r.LinkExternal(ctx, st.Link, in.Identity)
+		err := r.OAuth().Link(ctx, st.Link, in.Identity)
 		if err == nil {
 			return Redirect(st.CallbackURL)
 		}
 		if e, ok := errors.AsType[*OAuthError](err); ok {
-			return r.RedirectOAuthError(st.ErrorURL, e)
+			return r.OAuth().RedirectError(st.ErrorURL, e)
 		}
 		return err
 	}
 	if in.Identity.Profile.Email == "" {
 		r.auth.logMissingEmail(ctx, in.Identity.Account.ProviderID)
-		return r.RedirectOAuthError(st.ErrorURL, &OAuthError{Code: OAuthEmailNotFound})
+		return r.OAuth().RedirectError(st.ErrorURL, &OAuthError{Code: OAuthEmailNotFound})
 	}
 	in.CallbackURL = st.CallbackURL
-	s, err := r.SignInExternal(ctx, in)
+	s, err := r.OAuth().SignIn(ctx, in)
 	if err != nil {
-		return r.RedirectOAuthError(st.ErrorURL, err)
+		return r.OAuth().RedirectError(st.ErrorURL, err)
 	}
 	if err := r.StartSession(ctx, &s.SessionUser); err != nil {
 		return err
@@ -659,17 +654,18 @@ type OAuthCallback struct {
 	User string
 }
 
-// ExchangeOAuthCode trades the code of a callback for tokens and loads the user.
+// Exchange trades the code of a callback for tokens and loads the user.
 // The state must be the one the flow was started with. A refusal is an
 // [*OAuthError].
-func (r *Request) ExchangeOAuthCode(ctx context.Context, p oauth.Provider, st *OAuthState, cb OAuthCallback) (*ExternalIdentity, error) {
+func (f OAuthFlow) Exchange(ctx context.Context, p oauth.Provider, st *OAuthState, cb OAuthCallback) (*ExternalIdentity, error) {
+	r := f.r
 	id, _, err := r.exchangeOAuthCode(ctx, p, st, cb)
 	return id, err
 }
 
 func (r *Request) exchangeOAuthCode(ctx context.Context, p oauth.Provider, st *OAuthState, cb OAuthCallback) (*ExternalIdentity, *oauth.Tokens, error) {
 	log, policy := r.auth.log.With("provider", p.ID()), p.Policy()
-	refuse := func(code string, err error) (*ExternalIdentity, *oauth.Tokens, error) {
+	refuse := func(code OAuthCode, err error) (*ExternalIdentity, *oauth.Tokens, error) {
 		log.ErrorContext(ctx, "OAuth callback refused", "reason", code, "error", err)
 		return nil, nil, &OAuthError{Code: code, Err: err}
 	}
@@ -682,7 +678,7 @@ func (r *Request) exchangeOAuthCode(ctx context.Context, p oauth.Provider, st *O
 		return refuse(OAuthNonceMissing, errors.New("the flow has no nonce"))
 	}
 	tokens, err := p.Exchange(ctx, oauth.CodeExchange{
-		Code: cb.Code, CodeVerifier: st.CodeVerifier, DeviceID: cb.DeviceID, RedirectURI: r.OAuthRedirectURI(p),
+		Code: cb.Code, CodeVerifier: st.CodeVerifier, DeviceID: cb.DeviceID, RedirectURI: r.OAuth().RedirectURI(p),
 	})
 	if err != nil || tokens == nil {
 		return refuse(OAuthInvalidCode, err)

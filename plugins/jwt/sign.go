@@ -68,7 +68,7 @@ func (p *Plugin) Sign(ctx context.Context, claims any, o SignOptions) (string, e
 		}
 	}
 	if c["iss"] == "" || c["aud"] == "" {
-		p.auth.Logger().WarnContext(ctx, "signed a JWT without an issuer or audience, since no base URL is known for this call; set BaseURL, or Issuer and Audience of the jwt plugin")
+		p.Auth().Logger().WarnContext(ctx, "signed a JWT without an issuer or audience, since no base URL is known for this call; set BaseURL, or Issuer and Audience of the jwt plugin")
 	}
 	if c["exp"] == nil {
 		issued, ok := c["iat"].(float64)
@@ -127,7 +127,7 @@ func (p *Plugin) SessionToken(ctx context.Context, s *betterauth.SessionUser) (s
 	if p.config.Claims != nil {
 		claims, err = p.config.Claims(ctx, s)
 	} else {
-		claims, err = claimSet(p.auth.PublicUser(&s.User))
+		claims, err = claimSet(p.Auth().PublicUser(&s.User))
 	}
 	if err != nil {
 		return "", err

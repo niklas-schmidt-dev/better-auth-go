@@ -36,7 +36,7 @@ func startOn(t testing.TB, o betterauthtest.Options, c organization.Config, conf
 	p := organization.New(c)
 	srv := o.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) }}, configure...)...)
 	a := &app{Instance: srv, org: p}
-	a.owner = a.person(t, betterauthtest.TestUser.Email)
+	a.owner = a.person(t, betterauthtest.TestUser().Email)
 	return a
 }
 
@@ -45,8 +45,8 @@ func startOn(t testing.TB, o betterauthtest.Options, c organization.Config, conf
 func (a *app) person(t testing.TB, email string) *person {
 	t.Helper()
 	c := a.Client()
-	if email == betterauthtest.TestUser.Email {
-		c.SignIn(t, email, betterauthtest.TestUser.Password)
+	if email == betterauthtest.TestUser().Email {
+		c.SignIn(t, email, betterauthtest.TestUser().Password)
 	} else {
 		c.SignUp(t, betterauthtest.Credentials{Name: email, Email: email, Password: "password123"})
 	}
@@ -80,7 +80,7 @@ func call[In, Out any](t testing.TB, e *betterauth.Endpoint[In, Out], p *person,
 	t.Helper()
 	out, err := e.Call(t.Context(), in, as(p)...)
 	if err != nil {
-		t.Fatalf("%s: %v", e.Info().Name, err)
+		t.Fatalf("%s: %v", e.Describe().Name, err)
 	}
 	return out
 }
@@ -96,7 +96,7 @@ func refused[In, Out any](t testing.TB, e *betterauth.Endpoint[In, Out], p *pers
 		if code != nil {
 			want = code.Code
 		}
-		t.Fatalf("%s: got %+v (%v), want status %d with %s", e.Info().Name, got, err, status, want)
+		t.Fatalf("%s: got %+v (%v), want status %d with %s", e.Describe().Name, got, err, status, want)
 	}
 	return got
 }
@@ -104,25 +104,25 @@ func refused[In, Out any](t testing.TB, e *betterauth.Endpoint[In, Out], p *pers
 // create makes an organization of p, which becomes the active one.
 func (a *app) create(t testing.TB, p *person, slug string) *organization.CreateOrganizationResult {
 	t.Helper()
-	return call(t, a.org.CreateOrganization, p, organization.CreateOrganizationInput{Name: slug, Slug: slug})
+	return call(t, a.org.API.CreateOrganization, p, organization.CreateOrganizationInput{Name: slug, Slug: slug})
 }
 
 // join adds p to an organization, which becomes the active one.
 func (a *app) join(t testing.TB, organizationID string, p *person, roles ...string) *organization.Member {
 	t.Helper()
-	m := call(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: p.ID, OrganizationID: organizationID, Role: roles})
-	call(t, a.org.SetActiveOrganization, p, setActive(organizationID))
+	m := call(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: p.ID, OrganizationID: organizationID, Role: roles})
+	call(t, a.org.API.SetActiveOrganization, p, setActive(organizationID))
 	return m
 }
 
 func (a *app) invite(t testing.TB, by *person, email string, teams []string, roles ...string) *organization.Invitation {
 	t.Helper()
-	return call(t, a.org.CreateInvitation, by, organization.CreateInvitationInput{Email: email, Role: roles, TeamID: teams})
+	return call(t, a.org.API.CreateInvitation, by, organization.CreateInvitationInput{Email: email, Role: roles, TeamID: teams})
 }
 
 func (a *app) team(t testing.TB, by *person, name string) *organization.Team {
 	t.Helper()
-	return call(t, a.org.CreateTeam, by, organization.CreateTeamInput{Name: name})
+	return call(t, a.org.API.CreateTeam, by, organization.CreateTeamInput{Name: name})
 }
 
 // active returns the organization and team of the session as the server stores
@@ -171,7 +171,7 @@ func (a *app) insert[T db.Model](t testing.TB, v *T) *T {
 
 func (a *app) can(t testing.TB, p *person, check organization.PermissionCheck) bool {
 	t.Helper()
-	return call(t, a.org.HasPermission, p, organization.HasPermissionInput{PermissionCheck: check}).Success
+	return call(t, a.org.API.HasPermission, p, organization.HasPermissionInput{PermissionCheck: check}).Success
 }
 
 func equal[E comparable](t testing.TB, what string, got, want []E) {

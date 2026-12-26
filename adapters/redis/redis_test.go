@@ -39,7 +39,7 @@ func newClient(t *testing.T) goredis.UniversalClient {
 func newStore(t *testing.T, client goredis.UniversalClient) (*redis.Store, string) {
 	t.Helper()
 	prefix := uuid.NewV4().String() + "[abc]*?\\:" // full of glob syntax
-	s := redis.New(client, redis.WithPrefix(prefix))
+	s := redis.New(client, redis.Options{Prefix: prefix})
 	t.Cleanup(func() {
 		if err := s.Clear(context.WithoutCancel(t.Context())); err != nil {
 			t.Error(err)
@@ -81,12 +81,31 @@ func TestRing(t *testing.T) {
 	testKeys(t, client)
 }
 
+func TestPrefix(t *testing.T) {
+	t.Parallel()
+	client, ctx := newClient(t), t.Context()
+	key := uuid.NewV4().String()
+	for want, o := range map[string]redis.Options{
+		"better-auth:" + key: {},
+		"shop:" + key:        {Prefix: "shop:"},
+		key:                  {DisablePrefix: true, Prefix: "ignored:"},
+	} {
+		t.Cleanup(func() { client.Del(context.WithoutCancel(ctx), want) })
+		if err := redis.New(client, o).Set(ctx, key, want, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := client.Get(ctx, want).Result(); v != want || err != nil {
+			t.Errorf("%+v: stored %q, %v", o, v, err)
+		}
+	}
+}
+
 // TestStoredFormat pins what @better-auth/redis-storage reads and writes: the
 // plain value as a string under prefix and key, with the TTL as expiry.
 func TestStoredFormat(t *testing.T) {
 	t.Parallel()
 	client, ctx := newClient(t), t.Context()
-	s := redis.New(client)
+	s := redis.New(client, redis.Options{})
 	id := uuid.NewV4().String()
 	raw := func(key string) string { return "better-auth:" + key }
 	t.Cleanup(func() { client.Del(context.WithoutCancel(ctx), raw(id), raw(id+":n"), raw(id+":js")) })
@@ -160,8 +179,8 @@ func testKeys(t *testing.T, client goredis.UniversalClient) {
 		}
 	}
 	// Read as a pattern, the prefix of s matches this one.
-	neighbor := redis.New(client, redis.WithPrefix(strings.NewReplacer("[", "", "]", "").Replace(prefix)))
-	pattern := redis.New(client, redis.WithPrefix(strings.Replace(prefix, "[abc]*?\\:", "axx:", 1)))
+	neighbor := redis.New(client, redis.Options{Prefix: strings.NewReplacer("[", "", "]", "").Replace(prefix)})
+	pattern := redis.New(client, redis.Options{Prefix: strings.Replace(prefix, "[abc]*?\\:", "axx:", 1)})
 	for _, other := range []*redis.Store{neighbor, pattern} {
 		if err := other.Set(t.Context(), "keep", "v", time.Minute); err != nil {
 			t.Fatal(err)
@@ -258,7 +277,7 @@ func TestErrors(t *testing.T) {
 				}
 				return tt.reply
 			}))
-			s := redis.New(client)
+			s := redis.New(client, redis.Options{})
 			ctx := t.Context()
 			_, ok1, get := s.Get(ctx, key)
 			_, ok2, take := s.GetAndDelete(ctx, key)
@@ -309,7 +328,7 @@ func TestClearFails(t *testing.T) {
 		}
 		return nil
 	}))
-	if err := redis.New(broken, redis.WithPrefix(prefix)).Clear(t.Context()); !errors.Is(err, boom) {
+	if err := redis.New(broken, redis.Options{Prefix: prefix}).Clear(t.Context()); !errors.Is(err, boom) {
 		t.Errorf("got %v", err)
 	}
 	if err := s.Clear(t.Context()); err != nil {

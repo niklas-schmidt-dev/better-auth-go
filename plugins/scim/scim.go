@@ -61,25 +61,63 @@ type Config struct {
 	AcceptEntraGroupSchema bool
 }
 
-// Plugin is the SCIM server. The embedded structs hold its endpoints.
-type Plugin struct {
-	UserAPI
-	GroupAPI
-	DiscoveryAPI
-	CatalogAPI
+// API holds the endpoints. Calls from Go to those for Users and Groups need the
+// credential of a connection as well, see [betterauth.WithHeader].
+type API struct {
+	// CreateUser links the User to the user that Identity.Resolve names, or creates
+	// one. If the connection has an inactive User with the same external id, that
+	// one is replaced.
+	CreateUser *betterauth.Endpoint[CreateUserInput, *User]
+	GetUser    *betterauth.Endpoint[GetUserInput, *User]
+	ListUsers  *betterauth.Endpoint[ListInput, *List[*User]]
+	// ReplaceUser clears all attributes that the input does not have.
+	ReplaceUser *betterauth.Endpoint[ReplaceUserInput, *User]
+	PatchUser   *betterauth.Endpoint[PatchUserInput, *User]
+	// DeleteUser removes the User and its access, not the user of the application.
+	DeleteUser *betterauth.Endpoint[DeleteUserInput, betterauth.None]
 
-	// Reconcile runs Projection.Reconcile for all users of a provisioning domain,
-	// for example after the rules for roles have changed. It can only be called
-	// from Go.
+	CreateGroup *betterauth.Endpoint[CreateGroupInput, *Group]
+	GetGroup    *betterauth.Endpoint[GetGroupInput, *Group]
+	ListGroups  *betterauth.Endpoint[ListInput, *List[*Group]]
+	// ReplaceGroup removes all members that the input does not have.
+	ReplaceGroup *betterauth.Endpoint[ReplaceGroupInput, *Group]
+	PatchGroup   *betterauth.Endpoint[PatchGroupInput, *Group]
+	DeleteGroup  *betterauth.Endpoint[DeleteGroupInput, betterauth.None]
+
+	// What describes the server is public.
+
+	ServiceProviderConfig *betterauth.Endpoint[betterauth.None, *ServiceProviderConfig]
+	ListSchemas           *betterauth.Endpoint[betterauth.None, *List[*Schema]]
+	GetSchema             *betterauth.Endpoint[SchemaInput, *Schema]
+	ListResourceTypes     *betterauth.Endpoint[betterauth.None, *List[*ResourceType]]
+	GetResourceType       *betterauth.Endpoint[ResourceTypeInput, *ResourceType]
+
+	// The catalog can only be managed from Go. Its operations trust the caller:
+	// check first that the current user may manage the provisioning domain.
+
+	CreateConnection *betterauth.Endpoint[CreateConnectionInput, *IssuedCredential]
+	ListConnections  *betterauth.Endpoint[ListConnectionsInput, *ConnectionList]
+	GetConnection    *betterauth.Endpoint[ConnectionRef, *ConnectionState]
+	RotateCredential *betterauth.Endpoint[RotateCredentialInput, *IssuedCredential]
+	RevokeCredential *betterauth.Endpoint[RevokeCredentialInput, *ConnectionState]
+	ListEvents       *betterauth.Endpoint[ListEventsInput, *EventList]
+	// RetireConnection ends a connection of the catalog for good. If another
+	// process is at work, or the call fails, call it again.
+	RetireConnection *betterauth.Endpoint[RetireConnectionInput, *RetiredConnection]
+
+	// Reconcile computes the access of all users of a domain again.
 	Reconcile *betterauth.Endpoint[ReconcileInput, *ReconcileResult]
-	// Decommission ends a connection for good: its credentials stop working, and
-	// its Users and Groups no longer count. If another process is at work, or the
-	// call fails, call it again. It can only be called from Go. For connections of
-	// the catalog use RetireConnection.
+	// Decommission ends a connection and what it has granted.
 	Decommission *betterauth.Endpoint[DecommissionInput, *DecommissionResult]
+}
+
+// Plugin is the SCIM server. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config       Config
-	auth         *betterauth.Auth
 	log          *slog.Logger
 	maxBody      int64
 	transactions atomic.Int32 // one of the constants below
@@ -95,7 +133,13 @@ const (
 // New returns the plugin. A value belongs to one server.
 func New(c Config) *Plugin {
 	c.Connections = slices.Clone(c.Connections)
-	return &Plugin{config: c}
+	p := &Plugin{config: c}
+	p.userEndpoints()
+	p.groupEndpoints()
+	p.discoveryEndpoints()
+	p.catalogEndpoints()
+	p.API.Reconcile, p.API.Decommission = newReconcile(p), newDecommission(p)
+	return p
 }
 
 // ID implements betterauth.Plugin.
@@ -106,33 +150,19 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if err := p.config.check(); err != nil {
 		return err
 	}
-	p.auth, p.log, p.maxBody = reg.Auth(), reg.Config().Logger, reg.Config().Advanced.MaxBodyBytes
-	p.UserAPI, p.GroupAPI, p.DiscoveryAPI, p.CatalogAPI = newUserAPI(p), newGroupAPI(p), newDiscoveryAPI(), newCatalogAPI(p)
-	p.Reconcile, p.Decommission = newReconcile(p), newDecommission(p)
-	reg.Endpoints(
-		p.CreateUser, p.GetUser, p.ListUsers, p.ReplaceUser, p.PatchUser, p.DeleteUser,
-		p.CreateGroup, p.GetGroup, p.ListGroups, p.ReplaceGroup, p.PatchGroup, p.DeleteGroup,
-		p.ServiceProviderConfig, p.ListSchemas, p.GetSchema, p.ListResourceTypes, p.GetResourceType,
-		p.CreateConnection, p.ListConnections, p.GetConnection, p.RotateCredential, p.RevokeCredential, p.ListEvents, p.RetireConnection,
-		p.Reconcile, p.Decommission,
-	)
+	p.log, p.maxBody = reg.Config().Logger, reg.Config().Advanced.MaxBodyBytes
+	reg.Endpoints(&p.API)
 	reg.Tables(tables(p.config.Managed.enabled())...)
 	reg.OnInit(p.checkDatabase)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{BeforeDelete: p.forgetUser}})
 
 	forDirectories := func(r *betterauth.Request) bool { return strings.HasPrefix(r.Path+"/", basePath) }
-	reg.OnRequest(p.intercept)
+	reg.Wrap(p.wrap)
 	reg.Before(forDirectories, func(ctx context.Context, _ *betterauth.Request) error { return p.requireTransactions(ctx) })
 	reg.After(forDirectories, func(_ context.Context, r *betterauth.Request) error {
 		r.SetValue(protocolKey{}, true)
 		if err := r.Err(); err != nil {
 			return asAnswer(err)
-		}
-		return nil
-	})
-	reg.OnResponse(func(ctx context.Context, _ *http.Request, res *betterauth.Response) error {
-		if r, ok := betterauth.RequestFrom(ctx); ok && r.Value(protocolKey{}) != nil {
-			res.Header.Set("Content-Type", mediaType)
 		}
 		return nil
 	})
@@ -170,7 +200,7 @@ func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
 // protocolKey marks requests that an endpoint for directories has answered.
 type protocolKey struct{}
 
-func (p *Plugin) db() *db.Conn { return p.auth.DB() }
+func (p *Plugin) db() *db.Conn { return p.Auth().DB() }
 
 const noTransactions = "The scim plugin requires a database adapter with native transaction support."
 
@@ -220,7 +250,7 @@ func (p *Plugin) requireTransactions(ctx context.Context) error {
 
 func (p *Plugin) checkTransactions(ctx context.Context) error {
 	if p.lacksTransactions(ctx) {
-		return ErrNoTransactions.With(http.StatusNotImplemented)
+		return ErrNoTransactions.WithStatus(http.StatusNotImplemented)
 	}
 	return nil
 }

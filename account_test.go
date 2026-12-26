@@ -28,7 +28,7 @@ func accountOf(t *testing.T, srv *betterauthtest.Instance, userID, provider, id 
 	if edit != nil {
 		edit(acc)
 	}
-	if err := srv.Accounts.Link(t.Context(), acc); err != nil {
+	if err := srv.Accounts.Create(t.Context(), acc); err != nil {
 		t.Fatal(err)
 	}
 	return acc
@@ -49,7 +49,7 @@ func TestListAccounts(t *testing.T) {
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.Account.Table.Extra = []*db.Column{{Name: "plan", Kind: db.KindString, Nullable: true}, {Name: "note", Kind: db.KindString, Nullable: true, Hidden: true}}
 	})
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	user := oauthUser(t, browser)
 	empty := accountOf(t, srv, user.ID, "google", "empty", func(a *betterauth.Account) {
 		a.Scope, a.Extra = new(""), db.Values{"plan": "pro", "note": "secret"}
@@ -82,7 +82,7 @@ func TestListAccounts(t *testing.T) {
 func TestUnlinkAccount(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	user := oauthUser(t, browser)
 	password, err := srv.Accounts.Credential(t.Context(), user.ID)
 	if err != nil {
@@ -106,7 +106,7 @@ func TestUnlinkAccount(t *testing.T) {
 	srv.Client().Post(t, "/unlink-account", byID(password)).Want(t, http.StatusUnauthorized)
 
 	all := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.Linking.AllowUnlinkingAll = true })
-	browser = all.SignedIn(t)
+	browser = all.SignIn(t)
 	if password, err = all.Accounts.Credential(t.Context(), oauthUser(t, browser).ID); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestUnlinkAccount(t *testing.T) {
 func TestAccountSelection(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	user := oauthUser(t, browser)
 	mine := accountOf(t, srv, user.ID, "google", "shared-subject", nil)
 	_, other := oauthLocalUser(t, srv, "other@example.com", false)
@@ -194,7 +194,7 @@ func TestAccountSelection(t *testing.T) {
 	t.Run("revoked session in the cache", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = true })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		if err := srv.Sessions.DeleteByUser(t.Context(), oauthUser(t, browser).ID); err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +269,7 @@ func TestRefreshTokens(t *testing.T) {
 		if answer != nil {
 			srv.Google.Handle("/token", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.MarshalWrite(w, answer) }))
 		}
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		return srv, browser, oauthUser(t, browser)
 	}
 
@@ -356,9 +356,9 @@ func TestRefreshTokens(t *testing.T) {
 			t.Errorf("reply %s", r.Body)
 		}
 		none := betterauthtest.New(t, func(c *betterauth.Config) {
-			c.Social = append(c.Social, social.Vercel(social.VercelConfig{Config: social.Config{ClientID: "x", ClientSecret: "x"}}))
+			c.Social = append(c.Social, social.Vercel(social.VercelConfig{ClientID: "x", ClientSecret: "x"}))
 		})
-		browser = none.SignedIn(t)
+		browser = none.SignIn(t)
 		acc = accountOf(t, none, oauthUser(t, browser).ID, "vercel", "1", expired("r"))
 		if r := browser.Post(t, "/refresh-token", byID(acc)).Want(t, http.StatusBadRequest); r.Code() != "TOKEN_REFRESH_NOT_SUPPORTED" || r.Message() != "Provider vercel does not support token refreshing." {
 			t.Errorf("reply %s", r.Body)
@@ -400,7 +400,7 @@ func TestRefreshTokens(t *testing.T) {
 		srv := betterauthtest.New(t, func(c *betterauth.Config) {
 			c.Social = []oauth.Provider{social.GitHub(social.Config{ClientID: "x", ClientSecret: "x", HTTPClient: &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) { return nil, offline })}})}
 		})
-		user := oauthStoredUser(t, srv, betterauthtest.TestUser.Email)
+		user := oauthStoredUser(t, srv, betterauthtest.TestUser().Email)
 		acc := accountOf(t, srv, user.ID, "github", "1", expired("r"))
 		if _, err := srv.API.GetAccessToken.Call(t.Context(), betterauth.SelectAccount(acc.ID, user.ID)); !errors.Is(err, offline) {
 			t.Errorf("error %v", err)
@@ -428,7 +428,7 @@ func TestRefreshRotation(t *testing.T) {
 			}
 			return &oauth.Tokens{AccessToken: "a" + n, RefreshToken: "r" + n, AccessTokenExpiresAt: time.Now().Add(time.Hour)}, nil
 		}
-		return srv, p, oauthStoredUser(t, srv, betterauthtest.TestUser.Email), calls
+		return srv, p, oauthStoredUser(t, srv, betterauthtest.TestUser().Email), calls
 	}
 
 	t.Run("at the same time", func(t *testing.T) {
@@ -556,7 +556,7 @@ func TestAccountCookie(t *testing.T) {
 		on, off := betterauthtest.New(t, inCookie), betterauthtest.New(t)
 		browser := on.Client()
 		oauthWant(t, oauthSignIn(t, on, browser, "google", nil), "/done")
-		other := off.SignedIn(t)
+		other := off.SignIn(t)
 		other.SetCookie(name, browser.Cookie(name))
 		other.Post(t, "/get-access-token", byCookie).WantError(t, http.StatusBadRequest, betterauth.ErrAccountNotFound)
 	})
@@ -582,7 +582,7 @@ func TestAccountCookie(t *testing.T) {
 	})
 	t.Run("signing in again", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.New(t, inCookie, func(c *betterauth.Config) { c.Account.KeepOnSignIn = true })
+		srv := betterauthtest.New(t, inCookie, func(c *betterauth.Config) { c.Account.DisableUpdateOnSignIn = true })
 		browser := srv.Client()
 		oauthWant(t, oauthSignIn(t, srv, browser, "google", nil), "/done")
 		first := oauthAccounts(t, srv, oauthUser(t, browser).ID, "google")[0]

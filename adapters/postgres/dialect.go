@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/niklas-schmidt-dev/better-auth-go/adapters/internal/sqldb"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
@@ -45,6 +47,12 @@ func (dialect) Classify(err error) sqldb.Class {
 		return sqldb.Conflict
 	case "55P03": // lock_not_available
 		return sqldb.Busy
+	case "0A000": // feature_not_supported
+		// A migration has changed the type of a column that a prepared statement
+		// returns. The statement did not run, and pgx prepares it again.
+		if e, ok := errors.AsType[*pgconn.PgError](err); ok && e.Routine == "RevalidateCachedQuery" {
+			return sqldb.Conflict
+		}
 	}
 	return sqldb.Permanent
 }

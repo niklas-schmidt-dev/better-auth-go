@@ -26,7 +26,7 @@ type object = map[string]any
 func serve(t *testing.T, c openapi.Config, configure ...func(*betterauth.Config)) *betterauthtest.Instance {
 	t.Helper()
 	configure = append([]func(*betterauth.Config){func(cfg *betterauth.Config) { cfg.Plugins = append(cfg.Plugins, openapi.New(c)) }}, configure...)
-	return betterauthtest.Options{NoTestUser: true}.New(t, configure...)
+	return betterauthtest.Options{DisableTestUser: true}.New(t, configure...)
 }
 
 func with(plugins ...betterauth.Plugin) func(*betterauth.Config) {
@@ -301,7 +301,7 @@ type shop struct{ endpoints []betterauth.AnyEndpoint }
 
 func (*shop) ID() string { return "shop" }
 func (s *shop) Register(reg *betterauth.Registry) error {
-	reg.Endpoints(s.endpoints...)
+	reg.Endpoint(s.endpoints...)
 	return nil
 }
 
@@ -430,7 +430,7 @@ func TestDocumentFromGo(t *testing.T) {
 	if err != nil || d.Servers[0].URL != "https://api.example.com/auth" || d.Paths["/ok"]["get"] == nil {
 		t.Errorf("%+v, %v", d, err)
 	}
-	if other, err := p.GenerateSchema.Call(t.Context(), betterauth.None{}); err != nil || other.Servers[0].URL != betterauthtest.BaseURL+"/api/auth" {
+	if other, err := p.API.GenerateSchema.Call(t.Context(), betterauth.None{}); err != nil || other.Servers[0].URL != betterauthtest.BaseURL+"/api/auth" {
 		t.Errorf("%+v, %v", other, err)
 	}
 }

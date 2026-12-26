@@ -34,7 +34,9 @@ func looseDatabase(t *testing.T) func(*betterauth.Config) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	return func(c *betterauth.Config) { c.Database = looseOpener{sqlite.New(pool, sqlite.WithoutTransactions())} }
+	return func(c *betterauth.Config) {
+		c.Database = looseOpener{sqlite.New(pool, sqlite.Options{DisableTransactions: true})}
+	}
 }
 
 type looseOpener struct{ db.Opener }
@@ -82,7 +84,7 @@ func TestDeleteKeepsAccountsOfOthers(t *testing.T) {
 	if n := s.count[betterauth.Account](t); n != 2 {
 		t.Errorf("%d accounts are left, want the passwords of both users", n)
 	}
-	s.Client().SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password).Want(t, 200)
+	s.Client().SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password).Want(t, 200)
 }
 
 // TestResponseURLNamesProviderExactly covers a response at the URL of an id that

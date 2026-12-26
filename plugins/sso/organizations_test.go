@@ -34,7 +34,7 @@ func (s *server) member(t *testing.T, organizationID, email string) *organizatio
 // invite stores an invitation.
 func (s *server) invite(t *testing.T, organizationID, email string, expires time.Duration) {
 	t.Helper()
-	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestJoinOrganization(t *testing.T) {
 			t.Parallel()
 			// Believing the provider links the user of one of the cases.
 			s := start(t, sso.Config{Organizations: c.config, TrustEmailVerified: true}, withOrganizations)
-			owner := s.SignedIn(t)
+			owner := s.SignIn(t)
 			id := s.organization(t, owner, "acme")
 			if c.prepare != nil {
 				c.prepare(t, s, id)
@@ -116,7 +116,7 @@ func TestSAMLRoleFunc(t *testing.T) {
 		}
 		return "member", nil
 	}}}, withOrganizations)
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	id := s.organization(t, owner, "acme")
 	owner.Post(t, "/sso/register", s.samlInput(nil, object{"organizationId": id})).Want(t, 200)
 	f := s.begin(t, nil)
@@ -180,7 +180,7 @@ func TestJoinByDomain(t *testing.T) {
 			t.Parallel()
 			c.config.DomainVerification.Enabled = !c.noVerify
 			s := start(t, c.config, withOrganizations)
-			owner := s.SignedIn(t)
+			owner := s.SignIn(t)
 			ids := []string{s.organization(t, owner, "one"), s.organization(t, owner, "two")}
 			for _, claim := range c.claims {
 				in := object{"providerId": claim.id, "domain": claim.domain}
@@ -218,9 +218,9 @@ func TestJoinByDomain(t *testing.T) {
 func TestJoinByDomainManyProviders(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{DomainVerification: sso.DomainVerification{Enabled: true}}, withOrganizations)
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	id := s.organization(t, owner, "acme")
-	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestJoinByDomainManyProviders(t *testing.T) {
 func TestJoinWhenSigningIn(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{DomainVerification: sso.DomainVerification{Enabled: true}}, withOrganizations)
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	id := s.organization(t, owner, "acme")
 	owner.Post(t, "/sso/register", oidc(nil, object{"organizationId": id})).Want(t, 200)
 	s.change(t, "corp", db.Patch{"domainVerified": true})
@@ -284,7 +284,7 @@ func TestJoinWithStaleSession(t *testing.T) {
 				return err
 			}
 		})
-		owner := s.SignedIn(t)
+		owner := s.SignIn(t)
 		id := s.organization(t, owner, "acme")
 		owner.Post(t, "/sso/register", oidc(nil, object{"organizationId": id})).Want(t, 200)
 		s.change(t, "corp", db.Patch{"domainVerified": true})

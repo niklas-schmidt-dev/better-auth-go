@@ -11,11 +11,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-type signInAPI struct {
-	SignInEmail *Endpoint[SignInEmailInput, *SignInEmailResult]
-}
-
-// SignInEmailInput is the input of API.SignInEmail.
+// SignInEmailInput has the credentials for [API.SignInEmail].
 type SignInEmailInput struct {
 	Email    string `json:"email" doc:"Email of the user"`
 	Password string `json:"password" doc:"Password of the user"`
@@ -27,7 +23,8 @@ type SignInEmailInput struct {
 	RememberMe *bool `json:"rememberMe" default:"true" doc:"If this is false, the session will not be remembered. Default is true."`
 }
 
-// SignInEmailResult is the output of API.SignInEmail.
+// SignInEmailResult is a new session, see [API.SignInEmail]. Plugins such as
+// username return it, too.
 type SignInEmailResult struct {
 	// Redirect tells the client to go to URL.
 	Redirect bool        `json:"redirect"`
@@ -36,30 +33,28 @@ type SignInEmailResult struct {
 	User     *PublicUser `json:"user"`
 }
 
-func newSignInAPI(a *Auth) signInAPI {
-	return signInAPI{
-		SignInEmail: NewEndpoint(Spec{
-			Name: "signInEmail", Methods: []string{http.MethodPost}, Path: "/sign-in/email",
-			Use: []Middleware{CheckFormOrigin}, MediaTypes: formOrJSON,
-			Doc: Doc{Description: "Sign in with email and password"},
-		}, a.signInEmail),
-	}
+func (a *Auth) signInEndpoints(api *API) {
+	api.SignInEmail = NewEndpoint(Spec{
+		Name: "signInEmail", Methods: []string{http.MethodPost}, Path: "/sign-in/email",
+		Use: []Middleware{CheckFormOrigin}, MediaTypes: formOrJSON,
+		Doc: Doc{Description: "Sign in with email and password"},
+	}, a.signInEmail)
 }
 
-func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput) (*SignInEmailResult, error) {
+func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput) (SignInEmailResult, error) {
 	if !a.config.EmailPassword.Enabled {
 		a.log.ErrorContext(ctx, "Email and password is not enabled, set Config.EmailPassword.Enabled")
-		return nil, &Error{Status: http.StatusBadRequest, Code: "EMAIL_PASSWORD_DISABLED", Message: "Email and password is not enabled"}
+		return SignInEmailResult{}, &Error{Status: http.StatusBadRequest, Code: "EMAIL_PASSWORD_DISABLED", Message: "Email and password is not enabled"}
 	}
 	if !netx.IsEmail(in.Email) {
-		return nil, ErrInvalidEmail.With(http.StatusBadRequest)
+		return SignInEmailResult{}, ErrInvalidEmail.WithStatus(http.StatusBadRequest)
 	}
 	if err := a.CheckPasswordLength(ctx, in.Password); err != nil {
-		return nil, err
+		return SignInEmailResult{}, err
 	}
 	user, accounts, err := a.Users.ByEmailWithAccounts(ctx, strings.ToLower(in.Email))
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
-		return nil, err
+		return SignInEmailResult{}, err
 	}
 	hash := ""
 	if user != nil {
@@ -74,16 +69,16 @@ func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput
 		// Takes as long as a wrong password, so that response times do not
 		// reveal who has an account.
 		if _, err := a.hasher.Hash(ctx, in.Password); err != nil {
-			return nil, err
+			return SignInEmailResult{}, err
 		}
 		a.log.WarnContext(ctx, "User not found")
-		return nil, ErrInvalidEmailOrPassword.With(http.StatusUnauthorized)
+		return SignInEmailResult{}, ErrInvalidEmailOrPassword.WithStatus(http.StatusUnauthorized)
 	}
 	if ok, err := a.hasher.Verify(ctx, hash, in.Password); err != nil {
-		return nil, err
+		return SignInEmailResult{}, err
 	} else if !ok {
 		a.log.WarnContext(ctx, "Invalid password")
-		return nil, ErrInvalidEmailOrPassword.With(http.StatusUnauthorized)
+		return SignInEmailResult{}, ErrInvalidEmailOrPassword.WithStatus(http.StatusUnauthorized)
 	}
 
 	callbackURL := ""
@@ -91,29 +86,24 @@ func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput
 		callbackURL = *in.CallbackURL
 	}
 	if err := r.RequireVerifiedEmail(ctx, user, callbackURL); err != nil {
-		return nil, err
+		return SignInEmailResult{}, err
 	}
-	remember := in.RememberMe == nil || *in.RememberMe
-	session, err := a.Sessions.Create(ctx, CreateSession{UserID: user.ID, Temporary: !remember})
-	if errors.Is(err, ErrCancelWrite) {
-		a.log.ErrorContext(ctx, "Failed to create session")
-		return nil, ErrFailedToCreateSession.With(http.StatusUnauthorized)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := a.keepSession(ctx, session, hash); errors.Is(err, ErrInvalidPassword) {
-		return nil, ErrInvalidEmailOrPassword.With(http.StatusUnauthorized)
-	} else if err != nil {
-		return nil, err
-	}
-	if err := r.StartSession(ctx, &SessionUser{Session: *session, User: *user}, remember); err != nil {
-		return nil, err
+	r.SetValue(confirmedKey{user.ID}, hash)
+	session, err := r.SignIn(ctx, user, SignInOptions{
+		Method: MethodEmailPassword, Password: true, Temporary: SwitchOf(in.RememberMe != nil && !*in.RememberMe),
+	})
+	switch {
+	case errors.Is(err, ErrFailedToCreateSession):
+		return SignInEmailResult{}, ErrFailedToCreateSession.WithStatus(http.StatusUnauthorized)
+	case errors.Is(err, ErrInvalidPassword):
+		return SignInEmailResult{}, ErrInvalidEmailOrPassword.WithStatus(http.StatusUnauthorized)
+	case err != nil:
+		return SignInEmailResult{}, err
 	}
 	if callbackURL != "" {
 		r.ResponseHeader().Set("Location", callbackURL)
 	}
-	return &SignInEmailResult{Redirect: callbackURL != "", Token: session.Token, URL: in.CallbackURL, User: a.PublicUser(user)}, nil
+	return SignInEmailResult{Redirect: callbackURL != "", Token: session.Token, URL: in.CallbackURL, User: a.PublicUser(user)}, nil
 }
 
 // RequireVerifiedEmail refuses to sign in a user whose address is not verified
@@ -128,29 +118,32 @@ func (r *Request) RequireVerifiedEmail(ctx context.Context, u *User, callbackURL
 	if c.EmailVerification.SendOnSignIn {
 		r.SendVerificationMail(ctx, u, callbackURL)
 	}
-	return ErrEmailNotVerified.With(http.StatusForbidden)
+	return ErrEmailNotVerified.WithStatus(http.StatusForbidden)
 }
 
 // SignIn starts a session for a user who has proved to be u and sets its
-// cookies. With temporary it ends with the browser. The error is
-// [ErrFailedToCreateSession] with status 500 if a hook cancels the session.
+// cookies. The error is [ErrFailedToCreateSession] with status 500 if a hook
+// cancels the session.
 //
 // It is the last step of a way to sign in. What decides whether the user may do
-// so, such as [Users.Validate], comes before. If that was [Auth.ConfirmPassword]
-// and the password has been changed since, the error is [ErrInvalidPassword].
-func (r *Request) SignIn(ctx context.Context, u *User, temporary bool) (*Session, error) {
-	session, err := r.auth.Sessions.Create(ctx, CreateSession{UserID: u.ID, Temporary: temporary})
+// so, such as [Users.Validate], comes before. After [Auth.ConfirmPassword] the
+// sign-in counts as one with a password, and the error is [ErrInvalidPassword] if
+// it has been changed since.
+func (r *Request) SignIn(ctx context.Context, u *User, o SignInOptions) (*Session, error) {
+	hash, confirmed := r.Value(confirmedKey{u.ID}).(string)
+	o.Password = o.Password || confirmed
+	session, err := r.auth.Sessions.Create(ctx, SessionParams{UserID: u.ID, SignInOptions: o})
 	if errors.Is(err, ErrCancelWrite) {
 		r.auth.log.ErrorContext(ctx, "Failed to create session")
-		return nil, ErrFailedToCreateSession.With(http.StatusInternalServerError)
+		return nil, ErrFailedToCreateSession.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if hash, ok := r.Value(confirmedKey{u.ID}).(string); ok {
+	if confirmed {
 		if err := r.auth.keepSession(ctx, session, hash); err != nil {
 			return nil, err
 		}
 	}
-	return session, r.StartSession(ctx, &SessionUser{Session: *session, User: *u}, !temporary)
+	return session, r.StartSession(ctx, &SessionUser{Session: *session, User: *u})
 }

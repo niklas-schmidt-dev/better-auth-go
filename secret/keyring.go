@@ -5,6 +5,7 @@
 package secret
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -62,6 +64,7 @@ type key struct {
 	version int
 	secret  []byte
 	aead    cipher.AEAD
+	macs    *sync.Pool // of *macState
 }
 
 func newKey(version int, secret string) key {
@@ -70,7 +73,7 @@ func newKey(version int, secret string) key {
 	if err != nil {
 		panic(err) // the key always has the right size
 	}
-	return key{version, []byte(secret), aead}
+	return key{version, []byte(secret), aead, newMACs([]byte(secret))}
 }
 
 // New returns the keyring of a single, unversioned secret.
@@ -212,15 +215,31 @@ func IsEncrypted(value string) bool {
 }
 
 // Sign returns the HMAC-SHA256 of message under the current secret.
-func (k *Keyring) Sign(message []byte) []byte {
-	return MAC(k.keys[0].secret, message)
+func (k *Keyring) Sign(message []byte) []byte { return k.SignParts(message) }
+
+// SignParts is Sign for the message that the parts form together. Nothing marks
+// where one ends, so the caller has to separate them if that matters.
+func (k *Keyring) SignParts(parts ...[]byte) []byte {
+	macs := k.keys[0].macs
+	s := macs.Get().(*macState)
+	sum := bytes.Clone(s.compute(parts))
+	macs.Put(s)
+	return sum
 }
 
 // Verify reports in constant time whether signature is the HMAC-SHA256 of
 // message under the current secret. Older versions do not verify: rotating the
 // secret invalidates signatures.
-func (k *Keyring) Verify(message, signature []byte) bool {
-	return hmac.Equal(k.Sign(message), signature)
+func (k *Keyring) Verify(message, signature []byte) bool { return k.VerifyParts(signature, message) }
+
+// VerifyParts is Verify for a signature made with [Keyring.SignParts], whatever
+// the message was split into.
+func (k *Keyring) VerifyParts(signature []byte, parts ...[]byte) bool {
+	macs := k.keys[0].macs
+	s := macs.Get().(*macState)
+	ok := hmac.Equal(s.compute(parts), signature)
+	macs.Put(s)
+	return ok
 }
 
 // Purpose names a use of derived secrets.

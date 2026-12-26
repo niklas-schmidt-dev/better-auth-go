@@ -42,8 +42,8 @@ func compatServer(t *testing.T, ddl string, configure ...func(*betterauth.Config
 			t.Fatal(err)
 		}
 	}
-	configure = append([]func(*betterauth.Config){func(c *betterauth.Config) { c.Database = sqlite.New(pool) }}, configure...)
-	return betterauthtest.Options{NoMigration: true, NoTestUser: true}.New(t, configure...), pool
+	configure = append([]func(*betterauth.Config){func(c *betterauth.Config) { c.Database = sqlite.New(pool, sqlite.Options{}) }}, configure...)
+	return betterauthtest.Options{DisableMigration: true, DisableTestUser: true}.New(t, configure...), pool
 }
 
 var compatPerson = betterauthtest.Credentials{Name: "Employee", Email: "new@example.com", Password: "password1234"}
@@ -56,7 +56,7 @@ func TestSchemaOfOtherReleases(t *testing.T) {
 		browser.SignUp(t, compatPerson).Want(t, http.StatusOK)
 		userID := currentSession(t, browser, "").User["id"].(string)
 		acc := &betterauth.Account{ProviderID: "google", AccountID: "new-subject", UserID: userID}
-		if err := srv.Accounts.Link(t.Context(), acc); err != nil {
+		if err := srv.Accounts.Create(t.Context(), acc); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := srv.Accounts.ByKey(t.Context(), betterauth.AccountKey{ProviderID: "google", AccountID: "new-subject"}); err != nil || got.ID != acc.ID {
@@ -104,12 +104,12 @@ func TestSchemaOfOtherReleases(t *testing.T) {
 	})
 	t.Run("required issuer without the check", func(t *testing.T) {
 		t.Parallel()
-		srv, _ := compatServer(t, compatUser+compatSession+compatIssuer+compatVerification, func(c *betterauth.Config) { c.Advanced.SkipSchemaCheck = true })
+		srv, _ := compatServer(t, compatUser+compatSession+compatIssuer+compatVerification, func(c *betterauth.Config) { c.Advanced.DisableSchemaCheck = true })
 		if r := srv.Client().Get(t, "/get-session").Want(t, http.StatusOK); string(r.Body) != "null" {
 			t.Errorf("body %s", r.Body)
 		}
 		u := sessionUser(t, srv, "unchecked@example.com")
-		err := srv.Accounts.Link(t.Context(), &betterauth.Account{ProviderID: "google", AccountID: "1", UserID: u.ID})
+		err := srv.Accounts.Create(t.Context(), &betterauth.Account{ProviderID: "google", AccountID: "1", UserID: u.ID})
 		if _, ok := errors.AsType[*db.SchemaMismatchError](err); ok || err == nil || !strings.Contains(err.Error(), "NOT NULL") {
 			t.Errorf("error %v", err)
 		}

@@ -12,7 +12,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
 )
 
-var user = betterauthtest.TestUser
+var user = betterauthtest.TestUser()
 
 type object = map[string]any
 
@@ -49,7 +49,7 @@ func newServerWithoutOTP(t *testing.T, c twofactor.Config, configure ...func(*be
 func (s *server) start(t *testing.T, database string, c twofactor.Config, configure ...func(*betterauth.Config)) {
 	t.Helper()
 	s.plugin = twofactor.New(c)
-	s.Instance = betterauthtest.Options{Database: database}.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
+	s.Instance = betterauthtest.Options{Database: betterauthtest.Database(database)}.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
 		c.Plugins = append(c.Plugins, s.plugin)
 	}}, configure...)...)
 }
@@ -65,7 +65,7 @@ func (s *server) code(t *testing.T, uri string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.plugin.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: string(key)})
+	res, err := s.plugin.API.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: string(key)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func (s *server) updateFactor(t *testing.T, set db.Patch) {
 
 func (s *server) sessions(t *testing.T) int {
 	t.Helper()
-	list, err := s.Sessions.ByUser(t.Context(), s.user(t).ID, true)
+	list, err := s.Sessions.ByUser(t.Context(), s.user(t).ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func enableTOTP(t *testing.T, c *betterauthtest.Client) *twofactor.EnableResult 
 // setup of an authenticator app.
 func (s *server) enrolled(t *testing.T) (*betterauthtest.Client, *twofactor.EnableResult) {
 	t.Helper()
-	c := s.SignedIn(t)
+	c := s.SignIn(t)
 	res := enableTOTP(t, c)
 	c.Post(t, "/two-factor/verify-totp", object{"code": s.code(t, res.TOTPURI)}).Want(t, 200)
 	return c, res
@@ -151,7 +151,7 @@ func (s *server) challenged(t *testing.T) *betterauthtest.Client {
 func (s *server) challenge(t *testing.T, c *betterauthtest.Client) *betterauthtest.Reply {
 	t.Helper()
 	r := c.SignIn(t, user.Email, user.Password)
-	if !r.Decode[twofactor.Challenge](t).TwoFactorRedirect {
+	if !r.Decode[twofactor.Required](t).Redirect {
 		t.Fatalf("the sign-in was not challenged: %s", r.Body)
 	}
 	return r

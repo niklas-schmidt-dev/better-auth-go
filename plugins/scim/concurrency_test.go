@@ -229,7 +229,7 @@ func onDatabases(t *testing.T, c scim.Config, test func(t *testing.T, f *fixture
 	for _, name := range []string{"memory", "postgres"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			test(t, startWith(t, betterauthtest.Options{Database: name, NoTestUser: true}, configure(c)))
+			test(t, startWith(t, betterauthtest.Options{Database: betterauthtest.Database(name), DisableTestUser: true}, configure(c)))
 		})
 	}
 }
@@ -371,7 +371,7 @@ func TestFirstLinksAtOnce(t *testing.T) {
 		for i := range connections {
 			connections[i] = scim.Connection{ID: fmt.Sprint("c", i), Credentials: []scim.Credential{{ID: "a", Token: fmt.Sprint("token-", i)}}}
 		}
-		f := startWith(t, betterauthtest.Options{Database: "postgres", NoTestUser: true}, scim.Config{Connections: connections, Identity: scim.Identity{Resolve: resolve}})
+		f := startWith(t, betterauthtest.Options{Database: "postgres", DisableTestUser: true}, scim.Config{Connections: connections, Identity: scim.Identity{Resolve: resolve}})
 		user.Store(f.user(t, "a@example.com").ID)
 		var wg sync.WaitGroup
 		for i := range connections {

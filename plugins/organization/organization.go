@@ -192,14 +192,13 @@ const (
 
 // Plugin implements betterauth.Plugin. Create it with [New].
 type Plugin struct {
-	API
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
 	roles  access.Roles // Config.Roles or the default ones
 	hooks  []Hooks
-	auth   *betterauth.Auth
-	// endpoints that the configuration turns on.
-	endpoints []betterauth.AnyEndpoint
 	// hidden columns by table key, only for tables that have any.
 	hidden map[string][]*db.Column
 }
@@ -222,18 +221,17 @@ func New(c Config) *Plugin {
 	if len(p.roles) == 0 {
 		p.roles = builtInRoles
 	}
-	p.endpoints = slices.Concat(p.organizationEndpoints(), p.invitationEndpoints(), p.memberEndpoints())
-	if teams := p.teamEndpoints(); c.Teams.Enabled {
-		p.endpoints = append(p.endpoints, teams...)
+	p.organizationEndpoints()
+	p.invitationEndpoints()
+	p.memberEndpoints()
+	if c.Teams.Enabled {
+		p.teamEndpoints()
 	}
-	if roles := p.roleEndpoints(); c.DynamicRoles.Enabled {
-		p.endpoints = append(p.endpoints, roles...)
+	if c.DynamicRoles.Enabled {
+		p.roleEndpoints()
 	}
 	return p
 }
-
-// Lookup returns the plugin of a server, or false if it has none.
-func Lookup(a *betterauth.Auth) (*Plugin, bool) { return betterauth.Lookup[*Plugin](a) }
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "organization" }
@@ -246,11 +244,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if len(p.config.Tables.TeamMember.Extra) > 0 {
 		return errors.New("Tables.TeamMember has no additional columns")
 	}
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
-	p.auth = reg.Auth()
-	reg.Endpoints(p.endpoints...)
+	reg.Endpoints(&p.API)
 	p.registerTables(reg)
 	reg.Errors(errorCodes...)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{BeforeDelete: p.forgetUser}})
@@ -325,7 +319,7 @@ func (p *Plugin) findHidden() error {
 		}
 		return nil
 	}
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	columns, err := conn.ExtraColumns[Organization]()
 	errs := []error{find("organization", columns, err)}
 	columns, err = conn.ExtraColumns[Member]()

@@ -74,11 +74,11 @@ func (p *Plugin) store(ctx context.Context, r *betterauth.Request, c *challenge)
 		return err
 	}
 	id := secret.RandomString(32)
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: id, Value: string(value), ExpiresAt: time.Now().Add(challengeLifetime),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+		return betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return err
@@ -91,12 +91,12 @@ func (p *Plugin) store(ctx context.Context, r *betterauth.Request, c *challenge)
 // take uses the challenge of the browser up. Of several requests at the same time
 // only one gets it.
 func (p *Plugin) take(ctx context.Context, r *betterauth.Request, want ceremony) (*challenge, error) {
-	missing := ErrChallengeNotFound.With(http.StatusBadRequest)
+	missing := ErrChallengeNotFound.WithStatus(http.StatusBadRequest)
 	id, ok := r.SignedCookie(r.NewCookie(p.config.ChallengeCookie, 0).Name)
 	if !ok {
 		return nil, missing
 	}
-	v, err := p.auth.Verifications.Take(ctx, id)
+	v, err := p.Auth().Verifications.Take(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, missing
 	}

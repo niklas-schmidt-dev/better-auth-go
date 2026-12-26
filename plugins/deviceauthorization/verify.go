@@ -47,7 +47,7 @@ func (p *Plugin) byUserCode(ctx context.Context, typed string) (*DeviceCode, err
 		if value == "" {
 			continue
 		}
-		code, err := p.auth.DB().First[DeviceCode](ctx, db.Eq("userCode", value))
+		code, err := p.Auth().DB().First[DeviceCode](ctx, db.Eq("userCode", value))
 		if errors.Is(err, db.ErrNotFound) || err == nil && code.UserCode != value { // some databases ignore case
 			continue
 		}
@@ -108,7 +108,7 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 // claim ties a request to the user, unless somebody was faster. It returns the
 // row as it is afterwards.
 func (p *Plugin) claim(ctx context.Context, code *DeviceCode, userID string) (*DeviceCode, error) {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	free := db.Eq("userId", nil)
 	if code.UserID != nil {
 		free = db.Eq("userId", "")
@@ -153,7 +153,7 @@ func (p *Plugin) decide(ctx context.Context, r *betterauth.Request, userCode str
 		}
 		return protocolError(http.StatusForbidden, "access_denied", "You are not authorized to "+verb+" this device authorization")
 	}
-	_, err = p.auth.DB().Update[DeviceCode](ctx, db.Patch{"status": status},
+	_, err = p.Auth().DB().Update[DeviceCode](ctx, db.Patch{"status": status},
 		db.Eq("id", code.ID), db.Eq("status", Pending), db.Eq("userId", s.User.ID))
 	if errors.Is(err, db.ErrNotFound) {
 		return badRequest("invalid_request", ErrAlreadyProcessed)

@@ -128,7 +128,7 @@ func TestHooksAndCachedSessions(t *testing.T) {
 		return nil
 	}}}, func(c *betterauth.Config) {
 		c.SecondaryStorage = kv
-		c.DatabaseHooks.User.BeforeUpdate = func(context.Context, db.Patch) error { before.Add(1); return nil }
+		c.DatabaseHooks.User.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.User]) error { before.Add(1); return nil }
 		c.DatabaseHooks.User.AfterUpdate = func(context.Context, *betterauth.User) error { after.Add(1); return nil }
 		c.OnError.Handle = func(context.Context, error) {}
 	})
@@ -190,7 +190,7 @@ func TestLinkErrors(t *testing.T) {
 		case "broken":
 			return nil, errors.New("secret details")
 		case "refused":
-			return nil, betterauth.Status(422, "Ask your administrator")
+			return nil, betterauth.StatusError(422, "Ask your administrator")
 		}
 		return &scim.Link{UserID: user, Profile: scim.PreserveProfile}, nil
 	}}}, func(c *betterauth.Config) { c.OnError.Handle = func(context.Context, error) {} })
@@ -428,7 +428,7 @@ func TestLinkedUser(t *testing.T) {
 	}
 	none(t, "workforce", "Directory-1")
 	insert(t, f, &scim.SubjectRow{ID: "s", UserID: u.UserID, Revision: 1, CreatedAt: epoch, UpdatedAt: epoch})
-	if _, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"}); err != nil {
+	if _, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"}); err != nil {
 		t.Fatal(err)
 	}
 	none(t, "workforce", "Directory-1")
@@ -438,7 +438,7 @@ func TestLinkedUser(t *testing.T) {
 // others get it as well or a conflict, never a link that is not locked.
 func TestLinkedUserConcurrently(t *testing.T) {
 	t.Parallel()
-	f := startWith(t, betterauthtest.Options{Database: "postgres", NoTestUser: true}, configure(scim.Config{}))
+	f := startWith(t, betterauthtest.Options{Database: "postgres", DisableTestUser: true}, configure(scim.Config{}))
 	f.create(t, "/Users", person("a@example.com", object{"externalId": "x"}))
 	before := row[scim.SubjectRow](t, f).Revision
 	const n = 6

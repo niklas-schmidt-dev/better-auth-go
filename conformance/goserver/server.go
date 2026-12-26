@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -93,7 +94,16 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reviveTimes(in.Body)
-	raw := betterauth.RawCall{Body: in.Body, Query: in.Query, Params: in.Params}
+	raw := betterauth.RawCall{Body: in.Body, Params: in.Params, Query: url.Values{}}
+	for name, v := range in.Query {
+		list, ok := v.([]any)
+		if !ok {
+			list = []any{v}
+		}
+		for _, v := range list {
+			raw.Query.Add(name, fmt.Sprint(v))
+		}
+	}
 	if in.Headers != nil {
 		raw.Header = http.Header{}
 		for name, value := range in.Headers {

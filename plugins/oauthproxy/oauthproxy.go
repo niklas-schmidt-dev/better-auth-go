@@ -59,15 +59,21 @@ type Config struct {
 // maxSkew is how far the clock of the production server may be ahead.
 const maxSkew = 10 * time.Second
 
-// Plugin is the oauth-proxy plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// Complete finishes a sign-in with the profile the production server has
 	// sent along. CompleteOlder is its former path.
 	Complete      *betterauth.Endpoint[CompleteInput, betterauth.None]
 	CompleteOlder *betterauth.Endpoint[CompleteOlderInput, betterauth.None]
+}
+
+// Plugin is the oauth-proxy plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config     Config
-	auth       *betterauth.Auth
 	production string // of the configuration, or ""
 	platform   string // URL of this server according to the platform, or ""
 
@@ -75,7 +81,34 @@ type Plugin struct {
 }
 
 // New returns the plugin.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.MaxAge = cmp.Or(c.MaxAge, time.Minute)
+	p := &Plugin{config: c}
+	trusted := betterauth.CheckRedirects(func(r *betterauth.Request) []string {
+		switch in := r.Input().(type) {
+		case *CompleteInput:
+			return []string{in.CallbackURL}
+		case *CompleteOlderInput:
+			return []string{in.CallbackURL}
+		}
+		return nil
+	})
+	p.API.Complete = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "oAuthProxyCompletion", Methods: []string{http.MethodGet}, Path: "/callback/{id}/oauth-proxy",
+		Use: []betterauth.Middleware{trusted},
+		Doc: betterauth.Doc{OperationID: "oauthProxyCompletion", Hidden: true},
+	}, func(ctx context.Context, r *betterauth.Request, in *CompleteInput) (betterauth.None, error) {
+		return betterauth.None{}, p.complete(ctx, r, in.Profile, in.Provider)
+	})
+	p.API.CompleteOlder = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "oAuthProxy", Methods: []string{http.MethodGet}, Path: "/oauth-proxy-callback",
+		Use: []betterauth.Middleware{trusted},
+		Doc: betterauth.Doc{OperationID: "oauthProxyCallback", Description: "OAuth Proxy Callback"},
+	}, func(ctx context.Context, r *betterauth.Request, in *CompleteOlderInput) (betterauth.None, error) {
+		return betterauth.None{}, p.complete(ctx, r, in.Profile, "")
+	})
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "oauth-proxy" }
@@ -94,9 +127,7 @@ type CompleteOlderInput struct {
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	c := &p.config
-	c.MaxAge = cmp.Or(c.MaxAge, time.Minute)
 	if c.MaxAge < 0 {
 		return errors.New("MaxAge must not be negative")
 	}
@@ -108,7 +139,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	p.production = cmp.Or(c.ProductionURL, os.Getenv("BETTER_AUTH_URL"))
 	p.platform = platformURL(os.Getenv)
 
-	keys := p.auth.Keys()
+	keys := p.Auth().Keys()
 	switch {
 	case len(c.Secrets) > 0:
 		own, err := secret.NewVersioned(c.Secrets, c.Secret)
@@ -125,30 +156,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	}
 	p.state, p.pack, p.profile = keys.Derive(secret.PurposeOAuthProxyState), keys.Derive(secret.PurposeOAuthProxyPackage), keys.Derive(secret.PurposeOAuthProxyProfile)
 
-	trusted := betterauth.CheckRedirects(func(r *betterauth.Request) []string {
-		switch in := r.Input().(type) {
-		case *CompleteInput:
-			return []string{in.CallbackURL}
-		case *CompleteOlderInput:
-			return []string{in.CallbackURL}
-		}
-		return nil
-	})
-	p.Complete = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "oAuthProxyCompletion", Methods: []string{http.MethodGet}, Path: "/callback/{id}/oauth-proxy",
-		Use: []betterauth.Middleware{trusted},
-		Doc: betterauth.Doc{OperationID: "oauthProxyCompletion", Hidden: true},
-	}, func(ctx context.Context, r *betterauth.Request, in *CompleteInput) (betterauth.None, error) {
-		return betterauth.None{}, p.complete(ctx, r, in.Profile, in.Provider)
-	})
-	p.CompleteOlder = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "oAuthProxy", Methods: []string{http.MethodGet}, Path: "/oauth-proxy-callback",
-		Use: []betterauth.Middleware{trusted},
-		Doc: betterauth.Doc{OperationID: "oauthProxyCallback", Description: "OAuth Proxy Callback"},
-	}, func(ctx context.Context, r *betterauth.Request, in *CompleteOlderInput) (betterauth.None, error) {
-		return betterauth.None{}, p.complete(ctx, r, in.Profile, "")
-	})
-	reg.Endpoints(p.CompleteOlder, p.Complete)
+	reg.Endpoints(&p.API)
 
 	starts := betterauth.Paths("/sign-in/social", "/link-social")
 	callback := betterauth.Paths("/callback/{id}")
@@ -186,7 +194,7 @@ func (p *Plugin) requestOrigin(r *betterauth.Request) string {
 	if r.HTTP == nil {
 		return ""
 	}
-	base := netx.BaseURL{TrustProxyHeaders: p.auth.Config().Advanced.TrustProxyHeaders}
+	base := netx.BaseURL{TrustProxyHeaders: p.Auth().Config().Advanced.TrustProxyHeaders}
 	own, err := base.Resolve(r.HTTP)
 	if err != nil {
 		return ""
@@ -227,7 +235,7 @@ func (p *Plugin) redirectToProduction(_ context.Context, r *betterauth.Request) 
 	}
 	target, _ := body["callbackURL"].(string)
 	target = cmp.Or(target, r.BaseURL())
-	basePath := strings.TrimSuffix(p.auth.Config().BasePath, "/")
+	basePath := strings.TrimSuffix(p.Auth().Config().BasePath, "/")
 	body["callbackURL"] = p.current(r) + basePath + "/callback/" + provider + "/oauth-proxy?callbackURL=" + netx.EscapeComponent(target)
 	if p.config.ProductionURL != "" {
 		r.SetBaseURL(strings.TrimRight(p.config.ProductionURL, "/") + basePath)
@@ -250,29 +258,27 @@ func (p *Plugin) packState(ctx context.Context, r *betterauth.Request) error {
 	}
 	var target string
 	switch res := r.Result().(type) {
-	case *betterauth.SignInSocialResult:
+	case betterauth.SignInSocialResult:
 		target = res.URL
-	case *betterauth.LinkSocialResult:
+	case betterauth.LinkSocialResult:
 		target = res.URL
 	}
-	st := r.OAuthState()
+	st := r.OAuth().State()
 	if target == "" || st == nil {
 		return nil
 	}
 	target, err := p.withPackage(target, st)
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "failed to prepare the OAuth state for the proxy", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to prepare the OAuth state for the proxy", "error", err)
 		return nil
 	}
 	switch res := r.Result().(type) {
-	case *betterauth.SignInSocialResult:
-		c := *res
-		c.URL = target
-		r.SetResult(&c)
-	case *betterauth.LinkSocialResult:
-		c := *res
-		c.URL = target
-		r.SetResult(&c)
+	case betterauth.SignInSocialResult:
+		res.URL = target
+		r.SetResult(res)
+	case betterauth.LinkSocialResult:
+		res.URL = target
+		r.SetResult(res)
 	}
 	return nil
 }
@@ -300,7 +306,7 @@ func (p *Plugin) withPackage(target string, st *betterauth.OAuthState) (string, 
 
 // openPackage returns nil for a state that did not come from another server.
 func (p *Plugin) openPackage(ctx context.Context, state string) (*statePackage, *betterauth.OAuthState) {
-	log := p.auth.Logger()
+	log := p.Auth().Logger()
 	plain, err := p.pack.Decrypt(state)
 	if err != nil {
 		log.DebugContext(ctx, "the state is not that of a proxied sign-in, or the servers have different secrets")
@@ -328,9 +334,13 @@ func callbackParams(r *betterauth.Request) (params map[string]string, ok bool) {
 	body := r.Body()
 	params = map[string]string{}
 	for _, name := range []string{"state", "code", "error", "user", "iss", "device_id"} {
-		v := r.Query[name]
-		if v == nil {
-			v = body[name]
+		v := body[name]
+		switch given := r.Query[name]; len(given) {
+		case 0:
+		case 1:
+			v = given[0]
+		default:
+			return nil, false
 		}
 		if v == nil {
 			continue
@@ -355,30 +365,30 @@ func (p *Plugin) handOver(ctx context.Context, r *betterauth.Request) error {
 	if pack == nil {
 		return nil
 	}
-	fail := func(code string) error {
-		return r.RedirectOAuthError(st.ErrorURL, &betterauth.OAuthError{Code: code})
+	fail := func(code betterauth.OAuthCode) error {
+		return r.OAuth().RedirectError(st.ErrorURL, &betterauth.OAuthError{Code: code})
 	}
 	switch {
 	case st.State != "" && !secret.Equal(st.State, pack.State):
 		return fail(betterauth.OAuthStateMismatch)
 	case params["error"] != "":
-		return fail(params["error"])
+		return fail(betterauth.OAuthCode(params["error"]))
 	case params["code"] == "":
 		return fail(betterauth.OAuthNoCode)
 	}
-	provider, ok := p.auth.Provider(r.Params["id"])
+	provider, ok := p.Auth().Provider(r.Params["id"])
 	if !ok {
-		p.auth.Logger().WarnContext(ctx, "OAuth provider not found", "provider", r.Params["id"])
+		p.Auth().Logger().WarnContext(ctx, "OAuth provider not found", "provider", r.Params["id"])
 		return fail(betterauth.OAuthProviderNotFound)
 	}
-	id, err := r.ExchangeOAuthCode(ctx, provider, st, betterauth.OAuthCallback{
+	id, err := r.OAuth().Exchange(ctx, provider, st, betterauth.OAuthCallback{
 		Code: params["code"], Issuer: params["iss"], DeviceID: params["device_id"], User: params["user"],
 	})
 	if err != nil {
-		return r.RedirectOAuthError(st.ErrorURL, err)
+		return r.OAuth().RedirectError(st.ErrorURL, err)
 	}
 	if id.Profile.Email == "" {
-		p.auth.Logger().ErrorContext(ctx, "the provider did not return an email", "provider", provider.ID())
+		p.Auth().Logger().ErrorContext(ctx, "the provider did not return an email", "provider", provider.ID())
 		return fail(betterauth.OAuthEmailNotFound)
 	}
 	back, err := netx.ParseURL(st.CallbackURL)
@@ -401,9 +411,9 @@ func (p *Plugin) handOver(ctx context.Context, r *betterauth.Request) error {
 
 // complete runs on the server that started the flow.
 func (p *Plugin) complete(ctx context.Context, r *betterauth.Request, sealed, provider string) error {
-	log := p.auth.Logger()
-	fail := func(errorURL, code string) error {
-		return r.RedirectOAuthError(errorURL, &betterauth.OAuthError{Code: code})
+	log := p.Auth().Logger()
+	fail := func(errorURL string, code betterauth.OAuthCode) error {
+		return r.OAuth().RedirectError(errorURL, &betterauth.OAuthError{Code: code})
 	}
 	if sealed == "" {
 		log.ErrorContext(ctx, "the callback of a proxied sign-in has no profile")
@@ -430,20 +440,20 @@ func (p *Plugin) complete(ctx context.Context, r *betterauth.Request, sealed, pr
 	// The state proves that the flow began here, and it can be used once. The
 	// cookie may be missing, since this can be another domain than the one the
 	// sign-in began on.
-	st, err := r.LoadOAuthState(ctx, h.State, betterauth.OAuthStateOptions{SkipCookieCheck: true})
+	st, err := r.OAuth().Load(ctx, h.State, betterauth.OAuthStateOptions{DisableCookieCheck: true})
 	if err != nil {
 		return fail(h.ErrorURL, betterauth.OAuthStateMismatch)
 	}
 	id := h.identity()
 	if st.Link != nil {
-		if err := r.LinkExternal(ctx, st.Link, id); err != nil {
-			return r.RedirectOAuthError(h.ErrorURL, err)
+		if err := r.OAuth().Link(ctx, st.Link, id); err != nil {
+			return r.OAuth().RedirectError(h.ErrorURL, err)
 		}
 		return betterauth.Redirect(h.CallbackURL)
 	}
-	s, err := r.SignInExternal(ctx, betterauth.ExternalSignIn{Identity: id, CallbackURL: h.CallbackURL, DisableSignUp: h.DisableSignUp})
+	s, err := r.OAuth().SignIn(ctx, betterauth.ExternalSignIn{Identity: id, CallbackURL: h.CallbackURL, DisableSignUp: h.DisableSignUp})
 	if err != nil {
-		return r.RedirectOAuthError(h.ErrorURL, err)
+		return r.OAuth().RedirectError(h.ErrorURL, err)
 	}
 	if err := r.StartSession(ctx, &s.SessionUser); err != nil {
 		return err
@@ -467,7 +477,7 @@ func (p *Plugin) unwrapCallback(ctx context.Context, r *betterauth.Request) erro
 	}
 	if origin(location) != origin(cmp.Or(p.config.ProductionURL, r.BaseURL())) {
 		// handOver answers these unless the state could not be read.
-		p.auth.Logger().DebugContext(ctx, "the callback of a proxied sign-in leads to another server")
+		p.Auth().Logger().DebugContext(ctx, "the callback of a proxied sign-in leads to another server")
 		return nil
 	}
 	if target := u.Query().Get("callbackURL"); target != "" && u.Query().Get("profile") == "" {

@@ -47,7 +47,7 @@ func TestSignOut(t *testing.T) {
 	forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 		var deleted betterauthtest.Recorder[*betterauth.Session]
 		srv, _ := store.server(t, func(c *betterauth.Config) { c.DatabaseHooks.Session.AfterDelete = deleted.Record })
-		browser, other := srv.SignedIn(t), srv.SignedIn(t)
+		browser, other := srv.SignIn(t), srv.SignIn(t)
 		token := currentSession(t, browser, "").token()
 		old := browser.Clone()
 		r := browser.Post(t, "/sign-out", nil).Want(t, http.StatusOK)
@@ -75,7 +75,7 @@ func TestSignOut(t *testing.T) {
 func TestSignOutStoreFailure(t *testing.T) {
 	t.Parallel()
 	srv, kv := sessionStore{kv: true}.server(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	kv.failWhen(func(string, string) error { return errors.New("down") })
 	r := browser.Post(t, "/sign-out", nil).Want(t, http.StatusOK)
 	if c, ok := r.Cookie(tokenCookie); string(r.Body) != `{"success":true}` || !ok || c.MaxAge > 0 || c.Value != "" {
@@ -94,11 +94,11 @@ func TestSignOutAtProvider(t *testing.T) {
 	signOut := func(t *testing.T, providers []oauth.Provider, accounts []string, body map[string]any) (*betterauthtest.Reply, reply) {
 		t.Helper()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Social = providers })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		userID := currentSession(t, browser, "").User["id"].(string)
 		for i, id := range accounts {
 			token, at := "id-token-"+id, time.Now().Add(-time.Duration(i)*time.Hour)
-			if err := srv.Accounts.Link(t.Context(), &betterauth.Account{UserID: userID, ProviderID: id, AccountID: "1", IDToken: &token, UpdatedAt: at}); err != nil {
+			if err := srv.Accounts.Create(t.Context(), &betterauth.Account{UserID: userID, ProviderID: id, AccountID: "1", IDToken: &token, UpdatedAt: at}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -158,7 +158,7 @@ func TestSignOutAtProvider(t *testing.T) {
 	t.Run("untrusted callback", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Social = all })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		browser.Post(t, "/sign-out", map[string]any{"callbackURL": "https://evil.example.com/logout"}).WantError(t, http.StatusForbidden, betterauth.ErrInvalidCallbackURL)
 		if currentSession(t, browser, "") == nil {
 			t.Error("the refused request signed the user out")

@@ -38,12 +38,12 @@ func TestTrustedOperationsHaveNoRoute(t *testing.T) {
 			if !ok {
 				t.Fatal("the operation is not registered")
 			}
-			if s := e.Info(); s.Path != "" && !s.ServerOnly {
+			if s := e.Describe(); s.Path != "" && !s.ServerOnly {
 				t.Errorf("it has the route %s", s.Path)
 			}
 		})
 	}
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	for _, path := range []string{"/organization/add-member", "/two-factor/view-backup-codes"} {
 		t.Run(strings.ReplaceAll(path[1:], "/", " "), func(t *testing.T) {
 			browser.Post(t, path, map[string]any{}).Want(t, http.StatusNotFound)
@@ -55,7 +55,7 @@ func TestTrustedOperationsHaveNoRoute(t *testing.T) {
 // able to set them.
 func TestSessionAuthorityCannotBeForged(t *testing.T) {
 	t.Parallel()
-	browser := serverWithPlugins(t).SignedIn(t)
+	browser := serverWithPlugins(t).SignIn(t)
 	for _, field := range []string{"activeOrganizationId", "activeTeamId", "impersonatedBy"} {
 		browser.Post(t, "/update-session", map[string]any{field: "forged-value"}).WantError(t, http.StatusBadRequest, betterauth.ErrFieldNotAllowed)
 	}

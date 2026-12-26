@@ -91,7 +91,7 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 		return p.denied(ctx, r, clientID, q)
 	}
 
-	s := r.Session() // see RequireSession
+	s := r.Session() // see betterauth.NeedSession
 	loggedIn := false
 	if prompt := Prompt(get("prompt")); prompt.Has(promptLogin) {
 		// The page must not be opened without the login that was asked for.
@@ -148,15 +148,15 @@ func (p *Plugin) denied(ctx context.Context, r *betterauth.Request, clientID str
 // saveConsent replaces an earlier decision about the same client and reference.
 func (p *Plugin) saveConsent(ctx context.Context, c *Consent) error {
 	c.CreatedAt, c.UpdatedAt = seconds(), seconds()
-	return p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	return p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		old, err := p.findConsent(ctx, c.ClientID, *c.UserID, text(c.ReferenceID))
 		if err != nil {
 			return err
 		}
 		if old == nil {
-			return p.auth.DB().Insert(ctx, c)
+			return p.Auth().DB().Insert(ctx, c)
 		}
-		_, err = p.auth.DB().Update[Consent](ctx, db.Patch{
+		_, err = p.Auth().DB().Update[Consent](ctx, db.Patch{
 			"scopes": c.Scopes, "requestedUserInfoClaims": nullable(c.UserInfo), "resources": nullable(c.Resources), "updatedAt": c.UpdatedAt,
 		}, db.Eq("id", old.ID))
 		return err
@@ -205,16 +205,16 @@ const (
 func (p *Plugin) receiveQuery(_ context.Context, r *betterauth.Request) error {
 	given, _ := r.Body()["oauth_query"].(string)
 	q := netx.ParseQuery(given)
-	if !verifyQuery(p.auth.Keys(), q) {
+	if !verifyQuery(p.Auth().Keys(), q) {
 		e := Error(http.StatusBadRequest, "invalid_signature", "")
 		return e
 	}
 	f := parseFlow(q)
 	r.SetValue(flowKey{}, f)
 	if r.Path == "/sign-in/social" || r.Path == "/sign-in/sso" {
-		r.AddOAuthData(stateQuery, f.query.String())
+		r.OAuth().AddData(stateQuery, f.query.String())
 		if !f.issuedAt.IsZero() {
-			r.AddOAuthData(stateIssuedAt, f.issuedAt.UnixMilli())
+			r.OAuth().AddData(stateIssuedAt, f.issuedAt.UnixMilli())
 		}
 	}
 	return nil
@@ -241,7 +241,7 @@ func submitsForm(h http.Header) bool {
 func (p *Plugin) continueAfterSignIn(ctx context.Context, r *betterauth.Request) error {
 	f := flowOf(r)
 	if f == nil {
-		st := r.OAuthState()
+		st := r.OAuth().State()
 		if st == nil {
 			return nil
 		}
@@ -251,7 +251,7 @@ func (p *Plugin) continueAfterSignIn(ctx context.Context, r *betterauth.Request)
 		}
 		f = &flow{query: netx.ParseQuery(query), issuedAt: millis(js.Number(st.ServerData[stateIssuedAt]))}
 	}
-	s, err := p.auth.Sessions.Get(ctx, r.NewSession().Session.Token)
+	s, err := p.Auth().Sessions.Get(ctx, r.NewSession().Session.Token)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
 	}

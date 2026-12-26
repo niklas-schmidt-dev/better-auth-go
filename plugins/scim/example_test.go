@@ -66,7 +66,7 @@ func Example() {
 
 // Connections of customers live in the database. A page of the application, which
 // checks who may do this, creates one and shows the token once.
-func ExampleCatalogAPI() {
+func ExampleAPI_catalog() {
 	ctx := context.Background()
 	directories := scim.New(scim.Config{Managed: scim.ManagedConfig{Secret: "another-secret-with-at-least-32-characters"}})
 	auth, err := betterauth.New(ctx, betterauth.Config{
@@ -82,12 +82,12 @@ func ExampleCatalogAPI() {
 		CreationRequestID: "9f0c6f1e-6a0d-4a35-93d7-6c1d3ff0a1b2", ProvisioningDomainID: "workspace-acme", ActorID: "admin",
 		Policy: scim.Policy{Scopes: scim.AllScopes(), ExpiresAt: time.Now().AddDate(1, 0, 0)},
 	}
-	issued, err := directories.CreateConnection.Call(ctx, in)
+	issued, err := directories.API.CreateConnection.Call(ctx, in)
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println(issued.Connection.Status, strings.HasPrefix(issued.Token, "ba_scim_credential_"))
-	_, err = directories.CreateConnection.Call(ctx, in)
+	_, err = directories.API.CreateConnection.Call(ctx, in)
 	fmt.Println(errors.Is(err, scim.ErrCreationRequestUsed))
 	// Output:
 	// active true

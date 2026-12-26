@@ -27,7 +27,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -113,10 +112,10 @@ func Of(u *betterauth.User) string { s, _ := u.Extra[numberColumn].(string); ret
 // Verified reports whether the phone number of u is verified.
 func Verified(u *betterauth.User) bool { v, _ := u.Extra[verifiedColumn].(bool); return v }
 
-// Plugin is the phone number plugin. Its fields are the endpoints.
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// SignIn is the operation signInPhoneNumber. It takes a password.
-	SignIn *betterauth.Endpoint[SignInInput, *SignInResult]
+	SignIn *betterauth.Endpoint[SignInInput, betterauth.SignInResult]
 	// SendCode is the operation sendPhoneNumberOTP.
 	SendCode *betterauth.Endpoint[SendCodeInput, SendCodeResult]
 	// ConsumeCode is the operation consumePhoneNumberOTP. It uses a code up and
@@ -129,9 +128,15 @@ type Plugin struct {
 	RequestPasswordReset *betterauth.Endpoint[RequestPasswordResetInput, betterauth.StatusResult]
 	// ResetPassword is the operation resetPasswordPhoneNumber.
 	ResetPassword *betterauth.Endpoint[ResetPasswordInput, betterauth.StatusResult]
+}
+
+// Plugin is the phone number plugin.
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 	codes  otp.Codes
 }
 
@@ -142,32 +147,32 @@ func New(c Config) *Plugin {
 	c.MaxAttempts = cmp.Or(c.MaxAttempts, 3)
 	p := &Plugin{config: c}
 	post := []string{http.MethodPost}
-	p.SignIn = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signInPhoneNumber", Methods: post, Path: "/sign-in/phone-number",
 		Doc: betterauth.Doc{
 			Description: "Use this endpoint to sign in with phone number",
 			Errors:      map[int]string{http.StatusBadRequest: "Invalid phone number or password"},
 		},
 	}, p.signIn)
-	p.SendCode = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SendCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "sendPhoneNumberOTP", Methods: post, Path: "/phone-number/send-otp",
 		Doc: betterauth.Doc{Description: "Use this endpoint to send OTP to phone number"},
 	}, p.sendCode)
-	p.ConsumeCode = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ConsumeCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "consumePhoneNumberOTP", Methods: post, Doc: betterauth.Doc{Hidden: true},
 	}, p.consumeCode)
-	p.Verify = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Verify = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyPhoneNumber", Methods: post, Path: "/phone-number/verify",
 		Doc: betterauth.Doc{
 			Description: "Use this endpoint to verify phone number",
 			Errors:      map[int]string{http.StatusBadRequest: "Invalid OTP"},
 		},
 	}, p.verify)
-	p.RequestPasswordReset = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RequestPasswordReset = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "requestPasswordResetPhoneNumber", Methods: post, Path: "/phone-number/request-password-reset",
 		Doc: betterauth.Doc{Description: "Request OTP for password reset via phone number"},
 	}, p.requestPasswordReset)
-	p.ResetPassword = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ResetPassword = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "resetPasswordPhoneNumber", Methods: post, Path: "/phone-number/reset-password",
 		Doc: betterauth.Doc{Description: "Reset password using phone number OTP"},
 	}, p.resetPassword)
@@ -185,18 +190,17 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.SignUp != nil && p.config.SignUp.Email == nil {
 		return errors.New("SignUp.Email is required")
 	}
-	p.auth = reg.Auth()
-	p.codes = otp.Codes{Auth: p.auth, ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
+	p.codes = otp.Codes{Auth: p.Auth(), ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
 	reg.Tables(&db.Table{Key: "user", Columns: []*db.Column{
 		{Name: numberColumn, Kind: db.KindString, Nullable: true, Unique: true, Sortable: true},
 		{Name: verifiedColumn, Kind: db.KindBool, Nullable: true, ReadOnly: true},
 	}})
-	reg.Endpoints(p.SignIn, p.SendCode, p.ConsumeCode, p.Verify, p.RequestPasswordReset, p.ResetPassword)
+	reg.Endpoints(&p.API)
 	reg.Before(betterauth.Paths("/update-user"), refuseUpdate)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{
 		User: betterauth.Hooks[betterauth.User]{BeforeCreate: beforeCreate, BeforeUpdate: beforeUpdate},
 	})
-	reg.RateLimit(func(path string) bool { return strings.HasPrefix(path, "/phone-number") }, time.Minute, 10)
+	reg.RateLimit(betterauth.PathPrefix("/phone-number"), betterauth.RateLimitRule{Window: time.Minute, Max: 10})
 	reg.Errors(ErrInvalidPhoneNumber, ErrPhoneNumberExists, ErrPhoneNumberUnknown, ErrInvalidNumberOrPassword, ErrUnexpected,
 		ErrCodeNotFound, ErrCodeExpired, ErrInvalidCode, ErrNotVerified, ErrPendingVerification, ErrCannotBeUpdated,
 		ErrCannotBeSet, ErrSendNotImplemented, ErrTooManyAttempts)
@@ -206,7 +210,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 // refuseUpdate lets users remove their number, but not change it.
 func refuseUpdate(_ context.Context, r *betterauth.Request) error {
 	if r.Body()[numberColumn] != nil {
-		return ErrCannotBeUpdated.With(http.StatusBadRequest)
+		return ErrCannotBeUpdated.WithStatus(http.StatusBadRequest)
 	}
 	return nil
 }
@@ -218,7 +222,7 @@ func beforeCreate(ctx context.Context, u *betterauth.User) error {
 		return nil
 	}
 	if r, ok := betterauth.RequestFrom(ctx); ok && js.Bool(r.Body()[numberColumn]) {
-		return ErrCannotBeSet.With(http.StatusBadRequest)
+		return ErrCannotBeSet.WithStatus(http.StatusBadRequest)
 	}
 	u.Extra[numberColumn], u.Extra[verifiedColumn] = nil, false
 	return nil
@@ -227,7 +231,8 @@ func beforeCreate(ctx context.Context, u *betterauth.User) error {
 // beforeUpdate does the same for updates that come with a request, such as the
 // copy of a social profile. An administrator and the application itself may set
 // a number that is not verified.
-func beforeUpdate(ctx context.Context, set db.Patch) error {
+func beforeUpdate(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+	set := u.Set
 	number, given := set[numberColumn]
 	if !given {
 		return nil

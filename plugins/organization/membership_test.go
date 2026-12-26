@@ -67,7 +67,7 @@ func TestRequirePermission(t *testing.T) {
 		}
 	}
 	// Somebody who was removed keeps the organization in the session.
-	call(t, a.org.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
+	call(t, a.org.API.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
 	c := betterauthtest.NewClient(mux, betterauthtest.BaseURL, nil)
 	c.SetHeader("Cookie", carol.Header().Get("Cookie"))
 	c.Get(t, "/home").WantError(t, http.StatusForbidden, organization.ErrNotMember)
@@ -89,11 +89,11 @@ func (p *billing) Register(reg *betterauth.Registry) error {
 	id := func(r *betterauth.Request) string { return r.Input().(*invoicesInput).OrganizationID }
 	p.invoices = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listInvoices", Methods: []string{http.MethodGet}, Path: "/billing/invoices",
-		Use: []betterauth.Middleware{betterauth.RequireSession, organization.RequireRole(id, p.roles...)},
+		Use: []betterauth.Middleware{betterauth.NeedSession, organization.RequireRole(id, p.roles...)},
 	}, func(_ context.Context, r *betterauth.Request, _ *invoicesInput) (*organization.Member, error) {
 		return organization.VerifiedMember(r), nil
 	})
-	reg.Endpoints(p.invoices)
+	reg.Endpoint(p.invoices)
 	return nil
 }
 
@@ -126,7 +126,7 @@ func TestRequireRole(t *testing.T) {
 
 	alone := &billing{}
 	b := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, alone) })
-	b.SignedIn(t).Get(t, "/billing/invoices?organizationId=x").Want(t, http.StatusBadRequest)
+	b.SignIn(t).Get(t, "/billing/invoices?organizationId=x").Want(t, http.StatusBadRequest)
 }
 
 func TestAuthorizeMember(t *testing.T) {

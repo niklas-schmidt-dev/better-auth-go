@@ -18,7 +18,7 @@ const idTokenLeeway = 30 * time.Second
 
 // ErrIDTokenNotSupported is returned for providers that accept no directly
 // posted ID tokens.
-var ErrIDTokenNotSupported = errors.New("oauth: provider does not support ID token sign-in")
+var ErrIDTokenNotSupported = fmt.Errorf("oauth: provider does not support ID token sign-in: %w", errors.ErrUnsupported)
 
 // IDTokenRules say what an ID token of a provider has to look like. Every token
 // needs the claims iss, sub, aud, exp and iat.
@@ -92,18 +92,16 @@ func (r *IDTokenRules) nonceMatches(claim any, nonce string) bool {
 
 func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
-// SupportsIDToken reports whether users can sign in at p with a directly posted
-// ID token.
-func SupportsIDToken(p Provider) bool {
-	_, ok := p.(IDTokenVerifier)
-	return ok && !p.Policy().DisableIDTokenSignIn
-}
-
 // VerifyIDToken checks a directly posted ID token with the provider it claims to
-// come from. A provider that cannot verify ID tokens rejects all of them.
+// come from. The error is [ErrIDTokenNotSupported] for a provider that accepts none.
 func VerifyIDToken(ctx context.Context, p Provider, token, nonce string) error {
-	if !SupportsIDToken(p) {
+	v, ok := p.(IDTokenVerifier)
+	if !ok || p.Policy().DisableIDTokenSignIn {
 		return ErrIDTokenNotSupported
 	}
-	return p.(IDTokenVerifier).VerifyIDToken(ctx, token, nonce)
+	err := v.VerifyIDToken(ctx, token, nonce)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return ErrIDTokenNotSupported
+	}
+	return err
 }

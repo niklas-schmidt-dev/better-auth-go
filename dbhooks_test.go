@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
@@ -57,7 +58,8 @@ func loggingHooks(name string, log *hookLog) betterauth.Hooks[betterauth.User] {
 			u.Name = "changed by an after hook"
 			return nil
 		},
-		BeforeUpdate: func(_ context.Context, set db.Patch) error {
+		BeforeUpdate: func(_ context.Context, up *betterauth.Update[betterauth.User]) error {
+			set := up.Set
 			log.add(name + ":before-update(" + set["name"].(string) + ")")
 			set["name"] = set["name"].(string) + "+" + name
 			return nil
@@ -80,7 +82,7 @@ func loggingHooks(name string, log *hookLog) betterauth.Hooks[betterauth.User] {
 func TestDatabaseHooks(t *testing.T) {
 	t.Parallel()
 	log := &hookLog{}
-	srv := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 		c.DatabaseHooks.User = loggingHooks("app", log)
 		c.Plugins = append(c.Plugins, hookPlugin{"p1", log}, hookPlugin{"p2", log})
 	})
@@ -166,7 +168,7 @@ func TestDatabaseHooksCancel(t *testing.T) {
 				}
 				return nil
 			},
-			BeforeUpdate: func(_ context.Context, set db.Patch) error { return refuse },
+			BeforeUpdate: func(context.Context, *betterauth.Update[betterauth.User]) error { return refuse },
 			BeforeDelete: func(context.Context, *betterauth.User) error { return refuse },
 		}
 	})
@@ -207,7 +209,7 @@ func TestDatabaseHooksRequest(t *testing.T) {
 		}
 		return "none"
 	}
-	srv := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 		c.DatabaseHooks.User = betterauth.Hooks[betterauth.User]{
 			BeforeCreate: func(ctx context.Context, _ *betterauth.User) error { log.add("before " + path(ctx)); return nil },
 			AfterCreate:  func(ctx context.Context, _ *betterauth.User) error { log.add("after " + path(ctx)); return nil },
@@ -234,7 +236,7 @@ func TestDatabaseHooksAccounts(t *testing.T) {
 	hash := "old"
 	for _, acc := range []betterauth.Account{{ProviderID: betterauth.CredentialProvider, AccountID: u.ID, Password: &hash}, {ProviderID: "google", AccountID: "1"}} {
 		acc.UserID = u.ID
-		if err := srv.Accounts.Link(ctx, &acc); err != nil {
+		if err := srv.Accounts.Create(ctx, &acc); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -262,8 +264,8 @@ func TestDatabaseHooksTrace(t *testing.T) {
 		c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
 			mu.Lock()
 			defer mu.Unlock()
-			if kind, ok := op.Attributes[betterauth.AttrHookType].(string); ok && strings.HasPrefix(op.Name, "db ") {
-				spans = append(spans, strings.Join([]string{op.Name, kind, op.Attributes[betterauth.AttrDBCollection].(string), op.Attributes[betterauth.AttrContext].(string)}, "|"))
+			if kind, ok := op.Attribute(betterauth.AttrHookType).(string); ok && strings.HasPrefix(op.Name, "db ") {
+				spans = append(spans, strings.Join([]string{op.Name, kind, op.Attribute(betterauth.AttrDBCollection).(string), op.Attribute(betterauth.AttrContext).(string)}, "|"))
 			}
 			return ctx, func(betterauth.Outcome) {}
 		}
@@ -285,7 +287,7 @@ func TestDatabaseHooksForceID(t *testing.T) {
 	for _, database := range []string{"sqlite", "postgres"} {
 		t.Run(database, func(t *testing.T) {
 			t.Parallel()
-			srv := betterauthtest.Options{Database: database, NoTestUser: true}.New(t, func(c *betterauth.Config) {
+			srv := betterauthtest.Options{Database: betterauthtest.Database(database), DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 				c.Advanced.IDs = db.UUIDs
 				c.DatabaseHooks.User.BeforeCreate = func(_ context.Context, u *betterauth.User) error { u.ID = id; return nil }
 			})
@@ -296,6 +298,91 @@ func TestDatabaseHooksForceID(t *testing.T) {
 			}
 			if s := currentSession(t, browser, ""); s == nil || s.User["id"] != id {
 				t.Errorf("session %+v", s)
+			}
+		})
+	}
+}
+
+// A hook can look at the row it is about to change, wherever it is stored.
+func TestUpdateLoad(t *testing.T) {
+	t.Parallel()
+	for name, configure := range map[string]func(*betterauth.Config){
+		"database":          func(*betterauth.Config) {},
+		"secondary storage": func(c *betterauth.Config) { c.SecondaryStorage = db.NewMemoryKV() },
+		"both": func(c *betterauth.Config) {
+			c.SecondaryStorage, c.Session.StoreInDatabase, c.Verification.StoreInDatabase = db.NewMemoryKV(), true, true
+		},
+		"preserved": func(c *betterauth.Config) {
+			c.SecondaryStorage, c.Session.StoreInDatabase, c.Session.PreserveInDatabase = db.NewMemoryKV(), true, true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var seen betterauthtest.Recorder[string]
+			srv := betterauthtest.New(t, configure, func(c *betterauth.Config) {
+				c.DatabaseHooks = betterauth.DatabaseHooks{
+					User: betterauth.Hooks[betterauth.User]{BeforeUpdate: func(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+						row, err := u.Load(ctx)
+						if err != nil {
+							return err
+						}
+						if again, err := u.Load(ctx); again != row || err != nil {
+							t.Error("the row is loaded again", err)
+						}
+						return seen.Record(ctx, row.Name)
+					}},
+					Account: betterauth.Hooks[betterauth.Account]{BeforeUpdate: func(ctx context.Context, u *betterauth.Update[betterauth.Account]) error {
+						row, err := u.Load(ctx)
+						if err != nil {
+							return err
+						}
+						return seen.Record(ctx, row.ProviderID)
+					}},
+					Session: betterauth.Hooks[betterauth.Session]{BeforeUpdate: func(ctx context.Context, u *betterauth.Update[betterauth.Session]) error {
+						row, err := u.Load(ctx)
+						if err != nil {
+							return err
+						}
+						return seen.Record(ctx, *row.UserAgent)
+					}},
+					Verification: betterauth.Hooks[betterauth.Verification]{BeforeUpdate: func(ctx context.Context, u *betterauth.Update[betterauth.Verification]) error {
+						row, err := u.Load(ctx)
+						if err != nil {
+							return err
+						}
+						return seen.Record(ctx, row.Value)
+					}},
+				}
+			})
+			ctx := t.Context()
+			u, err := srv.Users.ByEmail(ctx, betterauthtest.TestUser().Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID, Customize: func(s *betterauth.Session) { s.UserAgent = new("old") }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := &betterauth.Verification{Identifier: "x", Value: "1", ExpiresAt: time.Now().Add(time.Hour)}
+			if err := srv.Verifications.Create(ctx, v); err != nil {
+				t.Fatal(err)
+			}
+			for _, update := range []func() error{
+				func() error { _, err := srv.Users.Update(ctx, u.ID, db.Patch{"name": "new"}); return err },
+				func() error { return srv.Accounts.SetPassword(ctx, u.ID, "hash") },
+				func() error { _, err := srv.Sessions.Update(ctx, s.Token, db.Patch{"userAgent": "new"}); return err },
+				func() error { _, err := srv.Verifications.Update(ctx, "x", db.Patch{"value": "2"}); return err },
+				func() error { _, err := srv.Verifications.UpdateOne(ctx, v, db.Patch{"value": "3"}); return err },
+			} {
+				if err := update(); err != nil {
+					t.Error(err)
+				}
+			}
+			if got := seen.All(); !slices.Equal(got, []string{betterauthtest.TestUser().Name, "credential", "old", "1", "2"}) {
+				t.Errorf("rows %q", got)
+			}
+			if _, err := srv.Users.Update(ctx, "nobody", db.Patch{"name": "new"}); !errors.Is(err, db.ErrNotFound) {
+				t.Error(err)
 			}
 		})
 	}

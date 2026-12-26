@@ -21,7 +21,7 @@ import (
 
 type object = map[string]any
 
-var user = betterauthtest.TestUser
+var user = betterauthtest.TestUser()
 
 func newServer(t *testing.T, c captcha.Config, configure ...func(*betterauth.Config)) *betterauthtest.Instance {
 	t.Helper()
@@ -220,7 +220,7 @@ func TestPaths(t *testing.T) {
 	slashes := func(c *betterauth.Config) { mounted(c); c.Advanced.IgnoreTrailingSlash = true }
 	fallback := func(c *betterauth.Config) {
 		c.BaseURL = ""
-		c.DynamicBaseURL = &betterauth.DynamicBaseURL{AllowedHosts: []string{"app.example.com"}, Fallback: "http://localhost:3000/custom/auth"}
+		c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"app.example.com"}, Fallback: "http://localhost:3000/custom/auth"}
 	}
 	const root = "http://localhost:3000"
 	for _, tt := range []struct {
@@ -254,7 +254,7 @@ func TestPaths(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			srv := betterauthtest.Options{NoTestUser: tt.configure != nil}.New(t, func(c *betterauth.Config) {
+			srv := betterauthtest.Options{DisableTestUser: tt.configure != nil}.New(t, func(c *betterauth.Config) {
 				c.Plugins = append(c.Plugins, captcha.New(captcha.Config{Provider: captcha.Turnstile{Secret: "x"}, Paths: tt.paths}))
 			}, tt.configure)
 			address, host := root, "localhost:3000"
@@ -299,7 +299,7 @@ func TestEmailOTP(t *testing.T) {
 func TestRateLimitComesFirst(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, captcha.Config{Provider: captcha.Turnstile{Secret: "x"}}, func(c *betterauth.Config) {
-		c.RateLimit = betterauth.RateLimit{Mode: betterauth.RateLimitOn, Rules: map[string]betterauth.RateLimitRule{"/sign-in/email": {Window: 10 * time.Second, Max: 1}}}
+		c.RateLimit = betterauth.RateLimitConfig{Enabled: betterauth.On, Rules: map[string]betterauth.RateLimitRule{"/sign-in/email": {Window: 10 * time.Second, Max: 1}}}
 	}, trustForwardedFor)
 	answer(srv, "challenges.cloudflare.com", 200, `{"success":false}`)
 	signIn(t, srv, "token").Want(t, 403)

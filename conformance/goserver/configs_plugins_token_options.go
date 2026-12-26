@@ -24,20 +24,20 @@ func init() {
 		c := withPlugins(env, jwt.New(jwt.Config{SignSessionCache: true, Keys: jwt.Keys{
 			KeyPair: jwt.KeyPair{Algorithm: jose.ES256}, Additional: []jwt.KeyPair{{Algorithm: jose.EdDSA}},
 		}}))
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWT, MaxAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWT, ExpiresIn: time.Minute}
 		return c
 	})
 	register("generic-oauth-helpers", func(env *Environment) betterauth.Config {
 		client := genericoauth.ProviderConfig{ClientID: "client", ClientSecret: "secret"}
 		japan := client
 		japan.ID = "line-jp"
-		return withPlugins(env, genericoauth.New(
+		return withPlugins(env, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{
 			genericoauth.Gumroad(client), genericoauth.HubSpot(client), genericoauth.LINE(japan), genericoauth.Patreon(client),
 			genericoauth.Slack(client), genericoauth.Yandex(client),
 			genericoauth.MicrosoftEntraID("12345678-1234-1234-1234-123456789012", client),
 			genericoauth.Okta("https://idp.example.com/", client), genericoauth.Auth0("idp.example.com", client),
 			genericoauth.Keycloak("https://other-idp.example.com", client),
-		))
+		}}))
 	})
 	register("generic-oauth-options", genericOAuthOptions)
 	register("oauth-proxy-shared-secret", func(env *Environment) betterauth.Config {
@@ -51,7 +51,7 @@ func init() {
 	register("one-tap-domain", func(env *Environment) betterauth.Config {
 		c := withPlugins(env, onetap.New(onetap.Config{ClientID: "tap-id"}))
 		google := credentials(env, "google")
-		google.UpdateUserInfoOnSignIn = true
+		google.UpdateUserInfo = true
 		c.Social = []oauth.Provider{social.Google(social.GoogleConfig{Config: google, HostedDomain: "company.example.com"})}
 		return c
 	})
@@ -73,8 +73,8 @@ func init() {
 
 func genericOAuthOptions(env *Environment) betterauth.Config {
 	const idp, discovery = "https://idp.example.com", "https://idp.example.com/.well-known/openid-configuration"
-	return withPlugins(env, genericoauth.New(
-		genericoauth.ProviderConfig{
+	return withPlugins(env, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{
+		{
 			ID: "portal", Name: "Portal", ClientID: "client", ClientSecret: "secret", DiscoveryURL: discovery,
 			AllowIDPInitiated: true, RequireEmailVerified: true, AccessTokenExpiresIn: time.Minute,
 			RefreshParams: func(ctx context.Context) (oauth.Params, error) {
@@ -87,7 +87,7 @@ func genericOAuthOptions(env *Environment) betterauth.Config {
 			TokenHeader: http.Header{"X-Staging": {"token"}}, TokenParams: oauth.NewParams("extra", "1", "code", "ignored"),
 			AuthorizationParams: oauth.NewParams("audience", "api", "nonce", "ignored", "state", "ignored"),
 		},
-		genericoauth.ProviderConfig{
+		{
 			ID: "plain", ClientID: "client", ClientSecret: "secret", Auth: oauth.AuthBasic, DisablePKCE: true, DisableImplicitSignUp: true,
 			AuthorizationURL: idp + "/authorize?tenant=a%20b", TokenURL: idp + "/token", UserInfoURL: idp + "/userinfo",
 			AccountSubject: func(_ context.Context, _ *oauth.Tokens, p *oauth.Profile) (string, error) {
@@ -95,11 +95,11 @@ func genericOAuthOptions(env *Environment) betterauth.Config {
 				return name, nil
 			},
 		},
-		genericoauth.ProviderConfig{
+		{
 			ID: "strict", ClientID: "client", ClientSecret: "secret", DiscoveryURL: discovery, DisableNonce: true,
 			PostLogoutRedirectURI: "/signed-out", EndSessionURL: idp + "/logout?x=1",
 		},
-		genericoauth.ProviderConfig{ID: "late", ClientID: "client", ClientSecret: "secret", DiscoveryURL: "https://late-idp.example.com/.well-known/openid-configuration"},
-		genericoauth.ProviderConfig{ID: "empty", ClientID: "client"},
-	))
+		{ID: "late", ClientID: "client", ClientSecret: "secret", DiscoveryURL: "https://late-idp.example.com/.well-known/openid-configuration"},
+		{ID: "empty", ClientID: "client"},
+	}}))
 }

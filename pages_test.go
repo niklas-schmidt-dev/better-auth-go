@@ -32,22 +32,16 @@ func TestErrorPage(t *testing.T) {
 		}
 	}
 
+	plain := pipeNoUser.New(t, func(c *betterauth.Config) { c.OnError.Page = &betterauth.ErrorPageConfig{} })
+	if a, b := plain.Client().Open(t, "/error").Want(t, 200).Body, development.Client().Open(t, "/error").Body; string(a) != string(b) {
+		t.Error("the page in production differs from the one in development")
+	}
 	styled := pipeNoUser.New(t, func(c *betterauth.Config) {
-		c.OnError.Page = &betterauth.ErrorPage{
-			Colors: betterauth.ErrorPageColors{Primary: "rebeccapurple"}, Sizes: betterauth.ErrorPageSizes{Text6xl: "9rem"}, DefaultFont: "Comic Sans",
-			DisableBackgroundGrid: true, DisableCornerDecorations: true, DisableTitleBorder: true,
-		}
+		c.OnError.Page = &betterauth.ErrorPageConfig{Style: ":root { --primary: rebeccapurple }"}
 	})
 	page := string(styled.Client().Open(t, "/error").Want(t, 200).Body)
-	for _, want := range []string{"--primary: rebeccapurple;", "--text-6xl: 9rem;", "font-family: Comic Sans;", "border: 2px solid transparent;"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page lacks %q", want)
-		}
-	}
-	for _, unwanted := range []string{"Corner decorations", "linear-gradient"} {
-		if strings.Contains(page, unwanted) {
-			t.Errorf("the page has %q", unwanted)
-		}
+	if style, _, _ := strings.Cut(page, "</style>"); !strings.HasSuffix(strings.TrimSpace(style), "--primary: rebeccapurple }") {
+		t.Error("the style is not the last one of the page")
 	}
 }
 
@@ -55,7 +49,7 @@ func TestErrorRedirect(t *testing.T) {
 	t.Parallel()
 	production := pipeNoUser.New(t)
 	own := pipeNoUser.New(t, func(c *betterauth.Config) { c.OnError.URL = "https://app.example.com/oops?from=auth#top" })
-	path := pipeNoUser.New(t, func(c *betterauth.Config) { c.OnError.URL, c.OnError.Page = "/oops", &betterauth.ErrorPage{} })
+	path := pipeNoUser.New(t, func(c *betterauth.Config) { c.OnError.URL, c.OnError.Page = "/oops", &betterauth.ErrorPageConfig{} })
 	for _, tc := range []struct{ query, production, own, path string }{
 		{"", "/?error=UNKNOWN", "https://app.example.com/oops?from=auth&error=UNKNOWN#top", "/oops?error=UNKNOWN"},
 		{

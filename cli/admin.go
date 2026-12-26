@@ -57,7 +57,7 @@ var createAdminCommand = command{
 }
 
 func (r *run) createAdmin(ctx context.Context, auth *betterauth.Auth, f *adminFlags, data map[string]any) error {
-	plugin, ok := betterauth.Lookup[*admin.Plugin](auth)
+	plugin, ok := auth.Plugin[*admin.Plugin]()
 	if !ok {
 		return errors.New("the server has no admin plugin. Add admin.New(admin.Config{}) to Config.Plugins")
 	}
@@ -77,7 +77,7 @@ func (r *run) createAdmin(ctx context.Context, auth *betterauth.Auth, f *adminFl
 			return declined(r, err, "No user was created.")
 		}
 	}
-	res, err := plugin.CreateUser.Call(ctx, admin.CreateUserInput{Email: f.email, Password: f.password, Name: f.name, Role: []string{f.role}, Data: data})
+	res, err := plugin.API.CreateUser.Call(ctx, admin.CreateUserInput{Email: f.email, Password: f.password, Name: f.name, Role: []string{f.role}, Data: data})
 	if err != nil {
 		return err
 	}

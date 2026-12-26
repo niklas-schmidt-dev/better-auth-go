@@ -105,7 +105,7 @@ func (p *Plugin) initialGrant(ctx context.Context, r *betterauth.Request, in *Re
 		if isAnswer(err) {
 			return nil, err
 		}
-		p.auth.Logger().ErrorContext(ctx, "VerifyToken failed", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "VerifyToken failed", "error", err)
 		return nil, Error(http.StatusInternalServerError, codeServerError, "Initial access token validation failed")
 	}
 	if grant == nil {
@@ -217,7 +217,7 @@ func (p *Plugin) persist(ctx context.Context, r *betterauth.Request, n *newClien
 		}
 		out.resources = append(out.resources, id)
 	}
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error { return p.storeClient(ctx, n, row, out) })
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error { return p.storeClient(ctx, n, row, out) })
 	return out, err
 }
 
@@ -285,7 +285,7 @@ func (s *clientSpec) client() *Client {
 }
 
 func (p *Plugin) storeClient(ctx context.Context, n *newClient, row *Client, out *storedClient) error {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	out.client, out.created = row, n.existing == nil
 	if n.existing == nil {
 		if err := conn.Insert(ctx, row); err != nil {
@@ -379,7 +379,7 @@ func (p *Plugin) RegisterDiscovered(ctx context.Context, r *betterauth.Request, 
 			return nil, false, err
 		}
 		// Another request has stored it at the same time.
-		current, findErr := p.auth.DB().First[Client](ctx, db.Eq("clientId", doc.ClientID))
+		current, findErr := p.Auth().DB().First[Client](ctx, db.Eq("clientId", doc.ClientID))
 		switch {
 		case findErr != nil || text(current.DiscoveryID) != d.Discovery.ID:
 			return nil, false, err

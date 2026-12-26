@@ -34,13 +34,13 @@ func (limitRow) TableKey() string { return "rateLimit" }
 // limitPlugin adds the paths the tests ask for.
 var limitPlugin = pipeWith(func(reg *betterauth.Registry) {
 	for _, path := range []string{"/sign-in/x", "/sign-up/x", "/sign-out-x", "/change-password-x", "/request-password-reset-x", "/list-a", "/list-b", "/plugin/a", "/plugin/b"} {
-		reg.Endpoints(routeTo(path, "GET", path))
+		reg.Endpoint(routeTo(path, "GET", path))
 	}
-	reg.RateLimit(func(path string) bool { return strings.HasPrefix(path, "/plugin/") }, time.Minute, 2)
-	reg.RateLimit(func(path string) bool { return path == "/plugin/a" }, time.Minute, 1)
+	reg.RateLimit(betterauth.Paths("/plugin/*"), betterauth.RateLimitRule{Window: time.Minute, Max: 2})
+	reg.RateLimit(betterauth.Paths("/plugin/a"), betterauth.RateLimitRule{Window: time.Minute, Max: 1})
 })
 
-func limitOn(c *betterauth.Config) { c.RateLimit.Mode, c.RateLimit.Max = betterauth.RateLimitOn, 5 }
+func limitOn(c *betterauth.Config) { c.RateLimit.Enabled, c.RateLimit.Max = betterauth.On, 5 }
 
 func limitFrom(ip string) betterauthtest.RequestOption {
 	return betterauthtest.WithHeader("X-Forwarded-For", ip)
@@ -61,13 +61,14 @@ func TestRateLimitRules(t *testing.T) {
 	t.Parallel()
 	srv := pipeNoUser.New(t, limitPlugin, limitOn, func(c *betterauth.Config) {
 		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{
-			"/ok": {Disabled: true}, "/list-*": {Window: time.Minute, Max: 1}, "/list-b": {Max: 2}, "/plugin/b": {Max: 4},
-			"/sign-up/*": {Func: func(ctx context.Context, r *http.Request, current betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
-				if state, ok := betterauth.RequestFrom(ctx); !ok || state.HTTP != r || current.Max != 3 || current.Window != 10*time.Second {
+			"/ok": {Max: -1}, "/list-*": {Window: time.Minute, Max: 1}, "/list-b": {Max: 2}, "/plugin/b": {Max: 4},
+			"/sign-up/*": {Func: func(ctx context.Context, current betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
+				r, ok := betterauth.RequestFrom(ctx)
+				if !ok || r.HTTP == nil || current.Max != 3 || current.Window != 10*time.Second {
 					return current, errors.New("wrong arguments")
 				}
 				if r.Header.Get("X-Vip") != "" {
-					return betterauth.RateLimitRule{Disabled: true}, nil
+					return betterauth.RateLimitRule{Max: -1}, nil
 				}
 				return betterauth.RateLimitRule{Max: current.Max + 1}, nil
 			}},
@@ -107,26 +108,26 @@ func TestRateLimitRules(t *testing.T) {
 	}
 }
 
-func TestRateLimitMode(t *testing.T) {
+func TestRateLimitEnabled(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
-		mode        betterauth.RateLimitMode
+		enabled     betterauth.Switch
 		development bool
 		want        int
 	}{
-		{"production", betterauth.RateLimitAuto, false, 5}, {"development", betterauth.RateLimitAuto, true, 40},
-		{"off", betterauth.RateLimitOff, false, 40}, {"on", betterauth.RateLimitOn, true, 5},
+		{"production", betterauth.Auto, false, 5}, {"development", betterauth.Auto, true, 40},
+		{"off", betterauth.Off, false, 40}, {"on", betterauth.On, true, 5},
 	} {
 		srv := pipeNoUser.New(t, func(c *betterauth.Config) {
-			c.RateLimit = betterauth.RateLimit{Mode: tc.mode, Max: 5}
+			c.RateLimit = betterauth.RateLimitConfig{Enabled: tc.enabled, Max: 5}
 			c.Advanced.Development = tc.development
 		})
 		if got := limitAllowed(t, srv, "/ok"); got != tc.want {
 			t.Errorf("%s: %d requests allowed, want %d", tc.name, got, tc.want)
 		}
 	}
-	srv := pipeNoUser.New(t, func(c *betterauth.Config) { c.RateLimit = betterauth.RateLimit{} })
+	srv := pipeNoUser.New(t, func(c *betterauth.Config) { c.RateLimit = betterauth.RateLimitConfig{} })
 	if c := srv.Config().RateLimit; c.Window != 10*time.Second || c.Max != 100 {
 		t.Errorf("defaults %+v", c)
 	}
@@ -137,7 +138,7 @@ func TestRateLimitMode(t *testing.T) {
 func limitStorages(t *testing.T) map[string]func(*testing.T, func(*betterauth.Config)) *betterauthtest.Instance {
 	database := func(name string) func(*testing.T, func(*betterauth.Config)) *betterauthtest.Instance {
 		return func(t *testing.T, configure func(*betterauth.Config)) *betterauthtest.Instance {
-			return betterauthtest.Options{Database: name, NoTestUser: true}.New(t, configure, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase })
+			return betterauthtest.Options{Database: betterauthtest.Database(name), DisableTestUser: true}.New(t, configure, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase })
 		}
 	}
 	out := map[string]func(*testing.T, func(*betterauth.Config)) *betterauthtest.Instance{
@@ -160,7 +161,7 @@ func TestRateLimitConcurrency(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := open(t, func(c *betterauth.Config) {
-				c.RateLimit.Mode, c.RateLimit.Window, c.RateLimit.Max = betterauth.RateLimitOn, time.Hour, 7
+				c.RateLimit.Enabled, c.RateLimit.Window, c.RateLimit.Max = betterauth.On, time.Hour, 7
 			})
 			var allowed, limited atomic.Int64
 			var wg sync.WaitGroup
@@ -194,7 +195,7 @@ func TestRateLimitWindow(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				srv := open(t, func(c *betterauth.Config) {
-					c.RateLimit.Mode, c.RateLimit.Max = betterauth.RateLimitOn, 2
+					c.RateLimit.Enabled, c.RateLimit.Max = betterauth.On, 2
 				})
 				get := func(want int, retryAfter string) {
 					t.Helper()
@@ -282,7 +283,7 @@ type limitRecorder struct {
 	deny bool
 }
 
-func (l *limitRecorder) Allow(ctx context.Context, key string, rule betterauth.RateLimitRule) (bool, time.Duration, error) {
+func (l *limitRecorder) Allow(ctx context.Context, key string, _ int, _ time.Duration) (bool, time.Duration, error) {
 	_ = l.Record(ctx, key)
 	return !l.deny, 0, l.err
 }
@@ -298,7 +299,7 @@ func TestCustomLimiter(t *testing.T) {
 	srv = pipeNoUser.New(t, limitOn, func(c *betterauth.Config) { c.RateLimit.Limiter = broken })
 	srv.Client().Get(t, "/ok").Want(t, 500)
 	srv = pipeNoUser.New(t, limitOn, func(c *betterauth.Config) {
-		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Func: func(context.Context, *http.Request, betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
+		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Func: func(context.Context, betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
 			return betterauth.RateLimitRule{}, errors.New("no rule")
 		}}}
 	})
@@ -311,7 +312,7 @@ func TestUnknownClientWarning(t *testing.T) {
 	var log pipeLog
 	srv := pipeNoUser.New(t, limitOn, func(c *betterauth.Config) {
 		c.Logger = log.logger()
-		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Disabled: true}}
+		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Max: -1}}
 	})
 	nowhere := func(r *http.Request) { r.RemoteAddr = "" }
 	srv.Client().Get(t, "/ok", nowhere).Want(t, 200)
@@ -334,7 +335,7 @@ func TestRateLimitPruning(t *testing.T) {
 			c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/list-a": {Window: 2 * time.Minute, Max: 10}}
 		},
 		"window of a function": func(c *betterauth.Config) {
-			c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Func: func(context.Context, *http.Request, betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
+			c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Func: func(context.Context, betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
 				return betterauth.RateLimitRule{Window: 2 * time.Minute, Max: 10}, nil
 			}}}
 		},
@@ -344,7 +345,7 @@ func TestRateLimitPruning(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			srv := betterauthtest.Options{NoTestUser: true}.New(t, limitOn, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase }, configure)
+			srv := betterauthtest.Options{DisableTestUser: true}.New(t, limitOn, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase }, configure)
 			now := time.Now()
 			for key, age := range map[string]time.Duration{"192.0.2.1|/ok": 130 * time.Second, "1.1.1.1|/active": 90 * time.Second, "1.1.1.1|/stale": 130 * time.Second} {
 				if err := srv.DB().Insert(t.Context(), &limitRow{Key: key, Count: 5, LastRequest: now.Add(-age).UnixMilli()}); err != nil {
@@ -390,7 +391,7 @@ func TestMemoryLimiter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := betterauth.NewMemoryLimiter()
 		allow := func(key string, window time.Duration) bool {
-			ok, _, _ := m.Allow(t.Context(), key, betterauth.RateLimitRule{Window: window, Max: 1})
+			ok, _, _ := m.Allow(t.Context(), key, 1, window)
 			return ok
 		}
 		// A counter outlives the short windows around it.
@@ -436,38 +437,38 @@ func TestRateLimitSetup(t *testing.T) {
 			c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"sign-in/*": {Max: 1}}
 		},
 		"must not be negative": func(c *betterauth.Config) {
-			c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Max: -1}}
+			c.RateLimit.Rules = map[string]betterauth.RateLimitRule{"/ok": {Window: -1}}
 		},
 		"RateLimit.Window must": func(c *betterauth.Config) { c.RateLimit.Window = -1 },
-		"RateLimit.Max must":    func(c *betterauth.Config) { c.RateLimit.Max = -1 },
 	} {
 		if err := setupError(t, configure); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", want, err)
 		}
 	}
-	srv := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase })
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase })
 	if !slices.ContainsFunc(srv.Schema(), func(t *db.Table) bool { return t.Key == "rateLimit" }) {
 		t.Error("no table")
 	}
 }
 
-func setupError(t *testing.T, configure func(*betterauth.Config)) error {
+func setupError(t *testing.T, configure ...func(*betterauth.Config)) error {
 	t.Helper()
 	c := betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Logger: new(pipeLog).logger()}
-	configure(&c)
+	for _, f := range configure {
+		f(&c)
+	}
 	_, err := betterauth.New(t.Context(), c)
 	return err
 }
 
 func BenchmarkMemoryLimiter(b *testing.B) {
 	m := betterauth.NewMemoryLimiter()
-	rule := betterauth.RateLimitRule{Window: 10 * time.Second, Max: 100}
 	var n atomic.Int64
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		key := fmt.Sprintf("198.51.100.%d|/get-session", n.Add(1))
 		for pb.Next() {
-			_, _, _ = m.Allow(context.Background(), key, rule)
+			_, _, _ = m.Allow(context.Background(), key, 100, 10*time.Second)
 		}
 	})
 }

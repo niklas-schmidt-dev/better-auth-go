@@ -303,12 +303,18 @@ func (t *tableIndexes) look(ctx context.Context) {
 	if len(t.pending)+len(missing) == 0 {
 		return
 	}
-	err = read(func() error {
+	err = retry(ctx, reading, func() error {
 		return t.coll.FindOne(ctx, bson.D{}, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
 	})
 	if !errors.Is(err, mongo.ErrNoDocuments) {
 		return
 	}
+	if all := slices.Concat(missing, t.pending); len(all) > 1 && t.create(ctx, all...) == nil {
+		t.complete.Store(true)
+		t.pending = nil
+		return
+	}
+	// One after the other, to find out which one fails.
 	if len(missing) > 0 {
 		t.ensure(ctx)
 	}
@@ -342,19 +348,25 @@ func (t *tableIndexes) list(ctx context.Context) ([]liveIndex, error) {
 	return out, cursor.Err()
 }
 
-func (t *tableIndexes) create(ctx context.Context, s indexSpec) error {
-	opts := options.Index().SetName(s.name)
-	if s.unique {
-		opts.SetUnique(true)
-	}
-	if s.filter != nil {
-		opts.SetPartialFilterExpression(s.partial())
+// create builds indexes with one command, which costs the server little more than
+// a single index. If it fails, none of them exists.
+func (t *tableIndexes) create(ctx context.Context, specs ...indexSpec) error {
+	models := make([]mongo.IndexModel, len(specs))
+	for i, s := range specs {
+		opts := options.Index().SetName(s.name)
+		if s.unique {
+			opts.SetUnique(true)
+		}
+		if s.filter != nil {
+			opts.SetPartialFilterExpression(s.partial())
+		}
+		models[i] = mongo.IndexModel{Keys: s.keys(), Options: opts}
 	}
 	// Without a deadline the timeout of the client applies, which is meant for
 	// queries.
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
-	_, err := t.coll.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: s.keys(), Options: opts})
+	_, err := t.coll.Indexes().CreateMany(ctx, models)
 	return err
 }
 
@@ -366,19 +378,25 @@ const (
 	codeQueryPlanKilled       = 175
 )
 
-// transientCodes are network errors, shutdowns and changes of the primary: the
+// interruptedCodes are network errors, shutdowns and changes of the primary: the
 // codes on which drivers retry a read.
-var transientCodes = []int{6, 7, 89, 91, 189, 262, 9001, 10107, 11600, 11602, 13435, 13436}
+var interruptedCodes = []int{6, 7, 89, 91, 189, 262, 9001, 10107, 11600, 11602, 13435, 13436}
 
+// isInterrupted reports whether the server or the connection to it went down.
+func isInterrupted(err error) bool {
+	if mongo.IsTimeout(err) {
+		return false // more attempts would only add to the wait
+	}
+	return mongo.IsNetworkError(err) || slices.ContainsFunc(interruptedCodes, func(code int) bool { return hasCode(err, code) })
+}
+
+// isTransient reports whether something may work later.
 func isTransient(err error) bool {
-	if mongo.IsNetworkError(err) || mongo.IsTimeout(err) {
+	if isUnsent(err) || isInterrupted(err) || mongo.IsTimeout(err) || mongo.IsNetworkError(err) {
 		return true
 	}
-	if _, ok := errors.AsType[mongo.ServerError](err); !ok {
-		// The client found no server to ask.
-		return strings.Contains(err.Error(), "server selection error")
-	}
-	return slices.ContainsFunc(transientCodes, func(code int) bool { return hasCode(err, code) })
+	_, answered := errors.AsType[mongo.ServerError](err)
+	return !answered && strings.Contains(err.Error(), "server selection error")
 }
 
 func hasCode(err error, code int) bool {
@@ -511,7 +529,7 @@ func (t *tableIndexes) createTable(ctx context.Context) error {
 func (d *driver) PlanMigration(ctx context.Context) (*db.Migration, error) {
 	type step struct {
 		table *tableIndexes
-		spec  indexSpec
+		specs []indexSpec
 	}
 	var steps []step
 	m := &db.Migration{}
@@ -520,6 +538,7 @@ func (d *driver) PlanMigration(ctx context.Context) (*db.Migration, error) {
 		if err != nil {
 			return nil, translate(ctx, err)
 		}
+		var specs []indexSpec
 		for _, s := range slices.Concat(t.columns, t.table) {
 			statement := s.statement(t.coll.Name())
 			if serves(live, s) || slices.Contains(m.Statements, statement) {
@@ -540,16 +559,23 @@ func (d *driver) PlanMigration(ctx context.Context) (*db.Migration, error) {
 					s.name, t.coll.Name(), strings.Join(s.fields, ", ")))
 			}
 			m.Statements = append(m.Statements, statement)
-			steps = append(steps, step{t, s})
+			specs = append(specs, s)
 		}
+		steps = append(steps, step{t, specs})
 	}
 	m.Apply = func(ctx context.Context) error {
 		if len(m.Unsafe) > 0 {
 			return fmt.Errorf("%w: %s", db.ErrUnsafeMigration, strings.Join(m.Unsafe, " "))
 		}
 		for _, s := range steps {
-			if err := s.table.create(ctx, s.spec); err != nil {
-				return fmt.Errorf("mongodb: create index %q on %s: %s", s.spec.name, s.table.coll.Name(), s.table.reason(ctx, s.spec, err))
+			if len(s.specs) > 1 && s.table.create(ctx, s.specs...) == nil {
+				continue
+			}
+			// One after the other, to find out which one fails.
+			for _, spec := range s.specs {
+				if err := s.table.create(ctx, spec); err != nil {
+					return fmt.Errorf("mongodb: create index %q on %s: %s", spec.name, s.table.coll.Name(), s.table.reason(ctx, spec, err))
+				}
 			}
 		}
 		d.indexes.refresh(ctx)
@@ -571,7 +597,7 @@ func (t *tableIndexes) hasDuplicates(ctx context.Context, s indexSpec) (found bo
 	if where == nil {
 		where = bson.D{}
 	}
-	err = read(func() error {
+	err = retry(ctx, reading, func() error {
 		cursor, err := t.coll.Aggregate(ctx, mongo.Pipeline{
 			{{Key: "$match", Value: where}},
 			{{Key: "$group", Value: bson.D{{Key: "_id", Value: values}, {Key: "n", Value: bson.D{{Key: "$sum", Value: 1}}}}}},

@@ -1,7 +1,7 @@
 // Package mssql stores Better Auth data in Microsoft SQL Server.
 //
 //	database, err := sql.Open("sqlserver", "sqlserver://user:password@localhost:1433?database=app")
-//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database, mssql.Options{})})
 //
 // Migrations declare text columns as varchar, like the TypeScript version. They
 // only hold characters of the code page of the database collation, so use a
@@ -23,45 +23,39 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// Option configures the adapter.
-type Option func(*options)
-
-type options struct {
-	sqldb.Options
-	isolation sql.IsolationLevel
+// Options configures a [Database]. The zero value is ready to use.
+type Options struct {
+	// Isolation is the isolation level of transactions. The default is that of
+	// the server.
+	Isolation sql.IsolationLevel
+	// DisableTransactions runs the steps of an operation one after another. A
+	// failure then leaves the completed steps in place.
+	DisableTransactions bool
 }
 
-// WithoutTransactions runs the steps of an operation one after another instead
-// of in a transaction. A failure then leaves the completed steps in place.
-func WithoutTransactions() Option { return func(o *options) { o.NoTransactions = true } }
+func (o Options) shared() sqldb.Options { return sqldb.Options{NoTransactions: o.DisableTransactions} }
 
-// WithIsolationLevel sets the isolation level of transactions. The default is
-// that of the server.
-func WithIsolationLevel(level sql.IsolationLevel) Option {
-	return func(o *options) { o.isolation = level }
+// Database is the adapter. It implements [db.SchemaWriter].
+type Database struct {
+	pool    *sql.DB
+	options Options
 }
+
+var _ db.SchemaWriter = (*Database)(nil)
 
 // New returns an adapter that uses the pool. The caller closes the pool.
-func New(database *sql.DB, opts ...Option) db.Opener {
-	o := &opener{db: database}
-	for _, opt := range opts {
-		opt(&o.options)
-	}
-	return o
-}
+func New(pool *sql.DB, o Options) *Database { return &Database{pool, o} }
 
-type opener struct {
-	db *sql.DB
-	options
-}
-
-func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
-	return sqldb.New(dialect{}, &sqldb.SQLPool{DB: o.db, Isolation: o.isolation, NoInsertID: true}, opts, o.Options), nil
+// Open implements [db.Opener].
+func (d *Database) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
+	// Preparing statements would not help. The driver sends the text either way,
+	// and the server finds the plan by it.
+	return sqldb.New(dialect{}, &sqldb.SQLPool{DB: d.pool, Isolation: d.options.Isolation, NoInsertID: true}, opts, d.options.shared()), nil
 }
 
 // CreateStatements implements [db.SchemaWriter]. The pool may be nil.
-func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
-	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+func (d *Database) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, d.options.shared())
 }
 
 type dialect struct{}

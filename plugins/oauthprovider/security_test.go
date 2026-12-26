@@ -31,7 +31,7 @@ func TestPromptWhitespace(t *testing.T) {
 		// The sign-in satisfies it, so the user is not asked again and again.
 		b := e.Client()
 		r := b.Post(t, "/sign-in/email", map[string]any{
-			"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password, "oauth_query": u.RawQuery,
+			"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password, "oauth_query": u.RawQuery,
 		}).Want(t, http.StatusOK)
 		if page(target(t, r)) == "/login" {
 			t.Errorf("%q: asked to sign in again", prompt)

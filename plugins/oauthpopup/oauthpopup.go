@@ -3,7 +3,7 @@
 // of another site.
 //
 //	betterauth.Config{
-//		Plugins: []betterauth.Plugin{oauthpopup.New(), bearer.New(bearer.Config{})},
+//		Plugins: []betterauth.Plugin{oauthpopup.New(oauthpopup.Config{}), bearer.New(bearer.Config{})},
 //		...
 //	}
 //
@@ -60,18 +60,34 @@ var scriptHash = sync.OnceValue(func() string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 })
 
-// Plugin is the oauth-popup plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// Start is where the popup goes first. It sends the browser on to the
 	// provider.
 	Start *betterauth.Endpoint[StartInput, *betterauth.Response]
+}
 
-	auth       *betterauth.Auth
+// Plugin is the oauth-popup plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
+
 	warnBearer sync.Once
 }
 
+// Config configures the plugin, which has no settings yet.
+type Config struct{}
+
 // New returns the plugin.
-func New() *Plugin { return &Plugin{} }
+func New(Config) *Plugin {
+	p := &Plugin{}
+	p.API.Start = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "oauthPopupStart", Methods: []string{http.MethodGet}, Path: "/oauth-popup/start",
+		Doc: betterauth.Doc{Hidden: true},
+	}, p.start)
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "oauth-popup" }
@@ -118,12 +134,7 @@ type marker struct {
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
-	p.Start = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "oauthPopupStart", Methods: []string{http.MethodGet}, Path: "/oauth-popup/start",
-		Doc: betterauth.Doc{Hidden: true},
-	}, p.start)
-	reg.Endpoints(p.Start)
+	reg.Endpoints(&p.API)
 	reg.Errors(ErrSignInFailed, ErrBlocked, ErrClosed, ErrTimeout)
 	reg.After(func(r *betterauth.Request) bool {
 		return strings.HasPrefix(r.Path, "/callback/") || strings.HasPrefix(r.Path, "/oauth2/callback/")
@@ -132,10 +143,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 }
 
 func (p *Plugin) start(ctx context.Context, r *betterauth.Request, in *StartInput) (*betterauth.Response, error) {
-	log := p.auth.Logger()
+	log := p.Auth().Logger()
 	if !r.TrustsURL(in.Origin) {
 		log.ErrorContext(ctx, "the origin of an OAuth popup is not trusted; add it to TrustedOrigins", "origin", in.Origin)
-		return nil, betterauth.ErrInvalidOrigin.With(http.StatusForbidden)
+		return nil, betterauth.ErrInvalidOrigin.WithStatus(http.StatusForbidden)
 	}
 	// From here on the opener learns about failures. It would have to wait for a
 	// timeout otherwise.
@@ -151,7 +162,7 @@ func (p *Plugin) start(ctx context.Context, r *betterauth.Request, in *StartInpu
 			return fail(target.code, "Untrusted URL: "+target.url)
 		}
 	}
-	provider, ok := p.auth.Provider(in.Provider)
+	provider, ok := p.Auth().Provider(in.Provider)
 	if !ok {
 		return fail("provider_not_found", "Unknown provider: "+in.Provider)
 	}
@@ -168,7 +179,7 @@ func (p *Plugin) start(ctx context.Context, r *betterauth.Request, in *StartInpu
 	if in.Scopes != "" {
 		req.Scopes = strings.Split(in.Scopes, ",")
 	}
-	target, err := r.StartOAuth(ctx, provider, st, req)
+	target, err := r.OAuth().Start(ctx, provider, st, req)
 	if err == nil {
 		err = p.mark(r, marker{in.Origin, in.Nonce})
 	}
@@ -256,11 +267,11 @@ func redirectError(r *betterauth.Request, target string) *messageError {
 }
 
 func (p *Plugin) checkBearer(ctx context.Context) {
-	if slices.ContainsFunc(p.auth.Config().Plugins, func(o betterauth.Plugin) bool { return o.ID() == "bearer" }) {
+	if slices.ContainsFunc(p.Auth().Config().Plugins, func(o betterauth.Plugin) bool { return o.ID() == "bearer" }) {
 		return
 	}
 	p.warnBearer.Do(func() {
-		p.auth.Logger().WarnContext(ctx, "an OAuth popup hands the session token to the application, but the bearer plugin is missing, so an application embedded in another site cannot use it")
+		p.Auth().Logger().WarnContext(ctx, "an OAuth popup hands the session token to the application, but the bearer plugin is missing, so an application embedded in another site cannot use it")
 	})
 }
 

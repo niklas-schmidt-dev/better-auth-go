@@ -11,7 +11,7 @@ import (
 func init() {
 	register("social", with(func(env *Environment, c *betterauth.Config) {
 		discord := credentials(env, "discord")
-		discord.UpdateUserInfoOnSignIn = true
+		discord.UpdateUserInfo = true
 		c.Social = []oauth.Provider{provider("google", credentials(env, "google")), provider("github", credentials(env, "github")), provider("discord", discord)}
 		c.Account.Linking.TrustedProviders = []string{"google"}
 		c.User.DeleteUser.Enabled = true
@@ -19,8 +19,8 @@ func init() {
 	register("social-linking", with(func(env *Environment, c *betterauth.Config) {
 		c.Social = []oauth.Provider{provider("google", credentials(env, "google")), provider("github", credentials(env, "github"))}
 		c.Account.EncryptTokens = true
-		c.Account.KeepOnSignIn = true
-		c.Account.Linking = betterauth.AccountLinking{
+		c.Account.DisableUpdateOnSignIn = true
+		c.Account.Linking = betterauth.AccountLinkingConfig{
 			TrustedProviders: []string{"github"}, AllowDifferentEmails: true, AllowUnlinkingAll: true, UpdateUserInfo: true,
 		}
 	}))

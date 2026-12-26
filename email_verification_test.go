@@ -69,7 +69,7 @@ func TestEmailToken(t *testing.T) {
 
 func TestSendVerificationEmail(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	in := func(email string) map[string]any { return map[string]any{"email": email} }
 
 	// Without a session the answer and its time are the same for everybody.
@@ -110,7 +110,7 @@ func TestSendVerificationEmail(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv, mails := emailServer(t)
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			callbackURL := "http://localhost:3000/app?redirect=/dashboard&tab=settings"
 			start := time.Now()
 			browser.Post(t, "/send-verification-email", map[string]any{"email": strings.ToUpper(user.Email), "callbackURL": callbackURL}).Want(t, http.StatusOK)
@@ -140,7 +140,7 @@ func TestSendVerificationEmail(t *testing.T) {
 
 func TestVerifyEmail(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 
 	t.Run("verifies", func(t *testing.T) {
 		t.Parallel()
@@ -241,7 +241,7 @@ func TestVerifyEmail(t *testing.T) {
 		srv, _ := emailServer(t, func(c *betterauth.Config) {
 			c.EmailVerification.AutoSignIn, c.Session.CookieCache.Enabled = true, true
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		before := emailSession(t, browser)
 		emailVerify(t, browser, emailToken(t, srv, betterauth.EmailToken{Email: user.Email})).Want(t, http.StatusOK)
 		if s := emailSession(t, browser); s == nil || s.Session.Token != before.Session.Token || !s.User.EmailVerified {
@@ -271,7 +271,7 @@ func TestVerifyEmail(t *testing.T) {
 	t.Run("reaches all sessions in secondary storage", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := emailServer(t, func(c *betterauth.Config) { c.SecondaryStorage = db.NewMemoryKV() })
-		one, two := srv.SignedIn(t), srv.SignedIn(t)
+		one, two := srv.SignIn(t), srv.SignIn(t)
 		emailVerify(t, one, emailToken(t, srv, betterauth.EmailToken{Email: user.Email})).Want(t, http.StatusOK)
 		for _, c := range []*betterauthtest.Client{one, two} {
 			if s := emailSession(t, c); s == nil || !s.User.EmailVerified {
@@ -300,8 +300,8 @@ func TestMailCallbacksSeeTheRequest(t *testing.T) {
 	})
 	for path, body := range map[string]map[string]any{
 		"/sign-up/email":           signUpBody("new@test.com"),
-		"/sign-in/email":           signInBody(betterauthtest.TestUser.Email, betterauthtest.TestUser.Password),
-		"/send-verification-email": {"email": betterauthtest.TestUser.Email},
+		"/sign-in/email":           signInBody(betterauthtest.TestUser().Email, betterauthtest.TestUser().Password),
+		"/send-verification-email": {"email": betterauthtest.TestUser().Email},
 	} {
 		srv.Client().Post(t, path, body)
 		if s := got.Last(t); s.path != path || s.email != body["email"] || !strings.Contains(s.raw, s.email) {

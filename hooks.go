@@ -20,21 +20,6 @@ type EndpointHooks struct {
 	After  HookFunc
 }
 
-// Matcher selects the requests a hook runs for.
-type Matcher func(r *Request) bool
-
-// Paths matches requests to any of the given routes.
-func Paths(paths ...string) Matcher {
-	set := make(map[string]struct{}, len(paths))
-	for _, p := range paths {
-		set[p] = struct{}{}
-	}
-	return func(r *Request) bool { _, ok := set[r.Path]; return ok }
-}
-
-// Always matches every request.
-func Always(*Request) bool { return true }
-
 // DatabaseHooks run around writes to the core tables. Before hooks run inside
 // the transaction of the write, after hooks once it has committed. Hooks of
 // plugins run first, in the order of the plugins, then those of the
@@ -58,12 +43,34 @@ type Hooks[T db.Model] struct {
 	// BeforeCreate may change v.
 	BeforeCreate func(ctx context.Context, v *T) error
 	AfterCreate  func(ctx context.Context, v *T) error
-	// BeforeUpdate may change the patch.
-	BeforeUpdate func(ctx context.Context, set db.Patch) error
+	// BeforeUpdate may change u.Set.
+	BeforeUpdate func(ctx context.Context, u *Update[T]) error
 	AfterUpdate  func(ctx context.Context, v *T) error
 	// BeforeDelete that cancels one of several deletions cancels all of them.
 	BeforeDelete func(ctx context.Context, v *T) error
 	AfterDelete  func(ctx context.Context, v *T) error
+}
+
+// Update is a change that a BeforeUpdate hook decides about.
+type Update[T db.Model] struct {
+	// Set holds the new values by the names of the columns.
+	Set db.Patch
+
+	load func(ctx context.Context) (*T, error)
+	row  *T
+}
+
+// Load returns the row before the change, or db.ErrNotFound if there is none. It
+// asks the store the first time a hook calls it. The row must not be changed.
+func (u *Update[T]) Load(ctx context.Context) (*T, error) {
+	if u.row != nil {
+		return u.row, nil
+	}
+	row, err := u.load(ctx)
+	if err == nil {
+		u.row = row
+	}
+	return row, err
 }
 
 // ErrCancelWrite is returned by a before hook to skip a write. Services report
@@ -100,9 +107,8 @@ func (w *writer[T]) run(ctx context.Context, kind, source string, f func(context
 	if w.a.config.Trace == nil {
 		return f(ctx)
 	}
-	ctx, end := w.a.trace(ctx, "db "+kind+" "+w.model, map[string]any{
-		AttrHookType: kind, AttrDBCollection: w.model, AttrContext: source,
-	})
+	ctx, end := w.a.trace(ctx, "db "+kind+" "+w.model,
+		AttrHookType.string(kind), AttrDBCollection.string(w.model), AttrContext.string(source))
 	err := f(ctx)
 	end(err)
 	return err
@@ -111,6 +117,7 @@ func (w *writer[T]) run(ctx context.Context, kind, source string, f func(context
 // after queues the hooks that pick selects. They get a copy, since the caller
 // may go on to change v before the transaction commits.
 func (w *writer[T]) after(ctx context.Context, kind string, v *T, pick func(*Hooks[T]) func(context.Context, *T) error) error {
+	src, known := SourceFrom(ctx)
 	for i := range w.hooks {
 		h := &w.hooks[i]
 		f := pick(&h.Hooks)
@@ -119,6 +126,9 @@ func (w *writer[T]) after(ctx context.Context, kind string, v *T, pick func(*Hoo
 		}
 		c := *v
 		err := db.AfterCommit(ctx, func(ctx context.Context) error {
+			if known {
+				ctx = withSource(ctx, src)
+			}
 			return w.run(ctx, kind, h.source, func(ctx context.Context) error { return f(ctx, &c) })
 		})
 		if err != nil {
@@ -145,20 +155,24 @@ func (w *writer[T]) create(ctx context.Context, v *T, store func(ctx context.Con
 	return w.after(ctx, "create.after", v, func(h *Hooks[T]) func(context.Context, *T) error { return h.AfterCreate })
 }
 
-// beforeUpdate returns the patch to store. The caller's stays as it is.
-func (w *writer[T]) beforeUpdate(ctx context.Context, set db.Patch) (db.Patch, error) {
-	cloned := false
+// beforeUpdate returns the patch to store. The caller's stays as it is. load
+// returns the row that is about to change.
+func (w *writer[T]) beforeUpdate(ctx context.Context, set db.Patch, load func(ctx context.Context) (*T, error)) (db.Patch, error) {
+	var u *Update[T]
 	for i := range w.hooks {
 		h := &w.hooks[i]
 		if h.BeforeUpdate == nil {
 			continue
 		}
-		if !cloned {
-			set, cloned = maps.Clone(set), true
+		if u == nil {
+			u = &Update[T]{Set: maps.Clone(set), load: load}
 		}
-		if err := w.run(ctx, "update.before", h.source, func(ctx context.Context) error { return h.BeforeUpdate(ctx, set) }); err != nil {
+		if err := w.run(ctx, "update.before", h.source, func(ctx context.Context) error { return h.BeforeUpdate(ctx, u) }); err != nil {
 			return nil, err
 		}
+	}
+	if u != nil {
+		return u.Set, nil
 	}
 	return set, nil
 }
@@ -170,8 +184,8 @@ func (w *writer[T]) afterUpdate(ctx context.Context, v *T) error {
 // update runs store between the hooks. If store returns both a value and an
 // error, the update has happened but a copy of it could not be written: the
 // after hooks run, and the caller learns about the error.
-func (w *writer[T]) update(ctx context.Context, set db.Patch, store func(ctx context.Context, set db.Patch) (*T, error)) (*T, error) {
-	set, err := w.beforeUpdate(ctx, set)
+func (w *writer[T]) update(ctx context.Context, set db.Patch, load func(ctx context.Context) (*T, error), store func(ctx context.Context, set db.Patch) (*T, error)) (*T, error) {
+	set, err := w.beforeUpdate(ctx, set, load)
 	if err != nil {
 		return nil, err
 	}

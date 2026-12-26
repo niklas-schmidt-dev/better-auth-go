@@ -85,7 +85,7 @@ func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *To
 	if token.RevokedAt != nil {
 		return p.reused(ctx, r, issue)
 	}
-	if issue.User, err = p.auth.Users.Get(ctx, token.UserID); errors.Is(err, db.ErrNotFound) {
+	if issue.User, err = p.Auth().Users.Get(ctx, token.UserID); errors.Is(err, db.ErrNotFound) {
 		return nil, badRequest(codeInvalidRequest, "user not found")
 	} else if err != nil {
 		return nil, err
@@ -169,7 +169,7 @@ func (p *Plugin) findRefreshToken(ctx context.Context, plain string) (*RefreshTo
 	if err != nil {
 		return nil, err
 	}
-	token, err := p.auth.DB().First[RefreshToken](ctx, db.Eq("token", stored))
+	token, err := p.Auth().DB().First[RefreshToken](ctx, db.Eq("token", stored))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -181,7 +181,7 @@ func (p *Plugin) liveSession(ctx context.Context, id string) (string, error) {
 	if id == "" {
 		return "", nil
 	}
-	s, err := p.auth.DB().First[betterauth.Session](ctx, db.Eq("id", id))
+	s, err := p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", id))
 	if errors.Is(err, db.ErrNotFound) || err == nil && s.ExpiresAt.Before(time.Now()) {
 		return "", nil
 	}
@@ -202,7 +202,7 @@ func (p *Plugin) refreshSession(ctx context.Context, t *RefreshToken) (id string
 // tokens issued with them. It repeats until nothing is left, because a rotation
 // that is under way may add a token after the first round.
 func (p *Plugin) endGrants(ctx context.Context, clientID, userID string) error {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	of := []db.Query{db.Eq("clientId", clientID), db.Eq("userId", userID)}
 	issued := append(slices.Clone(of), db.Ne("refreshId", nil))
 	for range 5 {
@@ -262,7 +262,7 @@ func (p *Plugin) sealReplay(rec *replayRecord) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return p.auth.Keys().Encrypt(string(b)), nil
+	return p.Auth().Keys().Encrypt(string(b)), nil
 }
 
 // replay returns the kept answer if the request is the same, or nil.
@@ -270,13 +270,13 @@ func (p *Plugin) replay(ctx context.Context, t *RefreshToken, req replayRequest)
 	if text(t.Replay) == "" {
 		return nil
 	}
-	plain, err := p.auth.Keys().Decrypt(*t.Replay)
+	plain, err := p.Auth().Keys().Decrypt(*t.Replay)
 	var rec replayRecord
 	if err == nil {
 		err = jsonx.Unmarshal([]byte(plain), &rec)
 	}
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "the kept answer to an OAuth refresh cannot be read", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "the kept answer to an OAuth refresh cannot be read", "error", err)
 		return nil
 	}
 	if rec.Response == nil || rec.Response.AccessToken == "" || !rec.Request.equal(req) {

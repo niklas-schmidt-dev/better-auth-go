@@ -67,7 +67,7 @@ func (p *Plugin) cancel(ctx context.Context, r *betterauth.Request, in *CancelSu
 	if sub == nil {
 		// The webhook has missed the end. Only this copy is wrong, not others of
 		// the same reference.
-		if _, err := p.auth.DB().Delete[Subscription](ctx, db.Eq("id", row.ID)); err != nil {
+		if _, err := p.Auth().DB().Delete[Subscription](ctx, db.Eq("id", row.ID)); err != nil {
 			return nil, err
 		}
 		return nil, badRequest(ErrSubscriptionNotFound)
@@ -169,7 +169,7 @@ type ActiveSubscription struct {
 }
 
 func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *ListActiveSubscriptionsInput) ([]ActiveSubscription, error) {
-	rows, err := p.auth.DB().Find[Subscription](ctx, db.Eq("referenceId", subject(r).ID), usable)
+	rows, err := p.Auth().DB().Find[Subscription](ctx, db.Eq("referenceId", subject(r).ID), usable)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -233,7 +233,7 @@ func (p *Plugin) success(ctx context.Context, r *betterauth.Request, in *Subscri
 // local copy in its metadata, which only this server can set. If Stripe does not
 // answer it is left to the webhook.
 func (p *Plugin) activate(ctx context.Context, sessionID string) error {
-	log := p.auth.Logger().With("checkoutSession", sessionID)
+	log := p.Auth().Logger().With("checkoutSession", sessionID)
 	session, err := p.client.Get[stripeapi.CheckoutSession](ctx, stripeapi.Path("checkout", "sessions", sessionID), nil)
 	if err != nil {
 		log.ErrorContext(ctx, "could not load a payment page", "error", err)
@@ -244,7 +244,7 @@ func (p *Plugin) activate(ctx context.Context, sessionID string) error {
 		log.WarnContext(ctx, "a payment page does not name a subscription")
 		return nil
 	}
-	row, err := optional(p.auth.DB().First[Subscription](ctx, db.Eq("id", id)))
+	row, err := optional(p.Auth().DB().First[Subscription](ctx, db.Eq("id", id)))
 	if err != nil {
 		return err
 	}
@@ -292,7 +292,7 @@ func (p *Plugin) billingPortal(ctx context.Context, r *betterauth.Request, in *C
 		return nil, err
 	}
 	if customer == "" {
-		return nil, ErrCustomerNotFound.With(http.StatusNotFound)
+		return nil, ErrCustomerNotFound.WithStatus(http.StatusNotFound)
 	}
 	params := stripeapi.Params{"customer": customer, "return_url": absolute(r, in.ReturnURL)}
 	if name, ok := locale(r); ok {
@@ -300,7 +300,7 @@ func (p *Plugin) billingPortal(ctx context.Context, r *betterauth.Request, in *C
 	}
 	page, err := p.client.Post[stripeapi.PortalSession](ctx, stripeapi.Path("billing_portal", "sessions"), params)
 	if err != nil {
-		return nil, ErrPortalNotCreated.With(http.StatusInternalServerError).Because(err)
+		return nil, ErrPortalNotCreated.WithStatus(http.StatusInternalServerError).Because(err)
 	}
 	return &RedirectResult{URL: page.URL, Redirect: !in.DisableRedirect}, nil
 }

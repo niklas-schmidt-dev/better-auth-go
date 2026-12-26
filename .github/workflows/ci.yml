@@ -62,6 +62,9 @@ jobs:
             | .[] | select(.Action == "output" and ("\(.Package)/\(.Test // "")" | IN($failed[]))) | .Output' "$RUNNER_TEMP/tests.json" | sed '/^$/d'
           jq -r 'select((.Action == "pass" or .Action == "fail") and .Test == null) | "\(.Action)\t\(.Elapsed)s\t\(.Package)"' "$RUNNER_TEMP/tests.json"
           exit "$status"
+      - name: Allocations of the hot paths
+        # The race detector allocates by itself, so the run above skips them.
+        run: go test -run Allocations ./secret ./cookie ./internal/alloctest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:

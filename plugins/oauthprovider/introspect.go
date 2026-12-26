@@ -85,7 +85,7 @@ func (p *Plugin) introspect(ctx context.Context, r *betterauth.Request, in *Toke
 		return inactive, nil
 	}
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "OAuth introspection failed", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "OAuth introspection failed", "error", err)
 		return nil, bare(http.StatusInternalServerError)
 	}
 	if info == nil {
@@ -149,7 +149,7 @@ func (p *Plugin) introspectToken(ctx context.Context, r *betterauth.Request, in 
 
 // user returns nil for a user that no longer exists.
 func (p *Plugin) user(ctx context.Context, id string) (*betterauth.User, error) {
-	u, err := p.auth.Users.Get(ctx, id)
+	u, err := p.Auth().Users.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -271,7 +271,7 @@ func (p *Plugin) findOpaqueToken(ctx context.Context, token string) (*AccessToke
 	if err != nil {
 		return nil, err
 	}
-	t, err := p.auth.DB().First[AccessToken](ctx, db.Eq("token", stored))
+	t, err := p.Auth().DB().First[AccessToken](ctx, db.Eq("token", stored))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}

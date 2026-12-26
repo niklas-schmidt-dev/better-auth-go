@@ -22,7 +22,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/social"
 )
 
-var noUser = betterauthtest.Options{NoTestUser: true}
+var noUser = betterauthtest.Options{DisableTestUser: true}
 
 // testServers returns the databases whose server is known.
 func testServers() []string {
@@ -41,7 +41,7 @@ func TestNew(t *testing.T) {
 	for _, name := range databases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			srv := betterauthtest.Options{Database: name, NoTestUser: true}.New(t)
+			srv := betterauthtest.Options{Database: betterauthtest.Database(name), DisableTestUser: true}.New(t)
 			if got := srv.BaseURL; got != "http://localhost:3000/api/auth" {
 				t.Errorf("base URL %q", got)
 			}
@@ -53,7 +53,7 @@ func TestNew(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Another server with the same database, but not the same schema.
-			second := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+			second := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 				c.Database = srv.Config().Database
 				c.User.Table.Extra = []*db.Column{{Name: "team", Kind: db.KindString, Nullable: true}}
 			})
@@ -72,7 +72,7 @@ func TestNew(t *testing.T) {
 	t.Run("dynamic base URL", func(t *testing.T) {
 		t.Parallel()
 		srv := noUser.New(t, func(c *betterauth.Config) {
-			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"*.example.com", "auth.example.com"}, Protocol: "https"}
+			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"*.example.com", "auth.example.com"}, Protocol: "https"}
 		})
 		if got := srv.BaseURL; got != "https://auth.example.com/api/auth" {
 			t.Errorf("base URL %q", got)
@@ -94,11 +94,11 @@ func TestTestUser(t *testing.T) {
 	for _, name := range databases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			open := betterauthtest.Options{Database: name}
+			open := betterauthtest.Options{Database: betterauthtest.Database(name)}
 			srv, other := open.New(t), open.New(t)
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			me := c.Get(t, "/get-session").Want(t, 200).Decode[currentSession](t)
-			if me.User.Email != betterauthtest.TestUser.Email || me.User.Name != betterauthtest.TestUser.Name {
+			if me.User.Email != betterauthtest.TestUser().Email || me.User.Name != betterauthtest.TestUser().Name {
 				t.Errorf("%+v", me.User)
 			}
 			c.Clone().Get(t, "/get-session").Want(t, 200)
@@ -118,7 +118,7 @@ func TestTestUser(t *testing.T) {
 		t.Parallel()
 		var h countingHasher
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.EmailPassword.Hasher = &h })
-		srv.SignedIn(t)
+		srv.SignIn(t)
 		if h.hashed.Load() != 1 || h.verified.Load() != 1 {
 			t.Errorf("%d hashes, %d checks", h.hashed.Load(), h.verified.Load())
 		}
@@ -126,13 +126,13 @@ func TestTestUser(t *testing.T) {
 	t.Run("dynamic base URL", func(t *testing.T) {
 		t.Parallel()
 		betterauthtest.New(t, func(c *betterauth.Config) {
-			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"*.example.com"}, Protocol: "https"}
-		}).SignedIn(t)
+			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"*.example.com"}, Protocol: "https"}
+		}).SignIn(t)
 	})
 	t.Run("bubble", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			c := betterauthtest.New(t).SignedIn(t)
+			c := betterauthtest.New(t).SignIn(t)
 			time.Sleep(8 * 24 * time.Hour)
 			if r := c.Get(t, "/get-session").Want(t, 200); string(r.Body) != "null" {
 				t.Errorf("the session outlived the bubble's clock: %s", r.Body)
@@ -146,7 +146,7 @@ func TestCleanup(t *testing.T) {
 	databases := append(testServers(), "sqlite")
 	for _, name := range databases {
 		var srv *betterauthtest.Instance
-		t.Run(name, func(t *testing.T) { srv = betterauthtest.Options{Database: name}.New(t) })
+		t.Run(name, func(t *testing.T) { srv = betterauthtest.Options{Database: betterauthtest.Database(name)}.New(t) })
 		if _, err := srv.DB().Count[betterauth.User](t.Context()); err == nil {
 			t.Errorf("%s: the database is still open", name)
 		}

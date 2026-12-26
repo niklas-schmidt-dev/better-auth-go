@@ -91,18 +91,18 @@ func TestStatements(t *testing.T) {
 		args    []any
 	}{
 		{"join", postgresLike, Options{}, func(c *config) *builder { return c.statement(items).selectRows(join) },
-			`SELECT t."id", t."full_name", j."full_name" FROM "item" AS t INNER JOIN "auth"."owner" AS j ON j."id" = t."ownerId" AND j."full_name" = $1 WHERE t."id" = $2 ORDER BY t."count" DESC, t."id" LIMIT $3`,
-			[]any{"y", "x", int64(1)}},
+			`SELECT t."id", t."full_name", j."full_name" FROM "item" AS t INNER JOIN "auth"."owner" AS j ON j."id" = t."ownerId" AND j."full_name" = $1 WHERE t."id" = $2 ORDER BY t."count" DESC, t."id" LIMIT 1`,
+			[]any{"y", "x"}},
 		{"schema", postgresLike, Options{Schema: "my.schema"}, func(c *config) *builder { return c.statement(items).selectRows(page) },
-			`SELECT "id" FROM "my.schema"."item" LIMIT $1 OFFSET $2`, []any{int64(5), int64(10)}},
+			`SELECT "id" FROM "my.schema"."item" LIMIT 5 OFFSET $1`, []any{int64(10)}},
 		{"offset", mysqlLike, Options{}, func(c *config) *builder {
 			return c.statement(items).selectRows(&db.Select{Table: items, Columns: []*db.Column{colID}, Offset: 2})
 		}, "SELECT `id` FROM `item` LIMIT 18446744073709551615 OFFSET ?", []any{int64(2)}},
 		{"mssql page", mssqlLike, Options{}, func(c *config) *builder { return c.statement(items).selectRows(page) },
-			`SELECT "id" FROM "item" ORDER BY "id" OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY`, []any{int64(10), int64(5)}},
+			`SELECT "id" FROM "item" ORDER BY "id" OFFSET @p1 ROWS FETCH NEXT 5 ROWS ONLY`, []any{int64(10)}},
 		{"mssql limit", mssqlLike, Options{}, func(c *config) *builder {
 			return c.statement(items).selectRows(&db.Select{Table: items, Columns: []*db.Column{colID}, Limit: 5, Where: []db.Cond{eq(colName, "a"), eq(colNote, "é")}})
-		}, `SELECT TOP (@p1) "id" FROM "item" WHERE "full_name" = CAST(@p2 AS varchar(8000)) AND "note" = @p3`, []any{int64(5), "a", "é"}},
+		}, `SELECT TOP (5) "id" FROM "item" WHERE "full_name" = CAST(@p1 AS varchar(8000)) AND "note" = @p2`, []any{"a", "é"}},
 		{"insert", postgresLike, Options{}, func(c *config) *builder { return c.statement(items).insert(insert, returning) },
 			`INSERT INTO "item" ("full_name", "note", "active", "seenAt", "meta", "tags") VALUES ($1, $2, $3, $4, $5, $6) RETURNING "id", "count"`,
 			[]any{"n", nil, true, utc, `{"a":"<&>"}`, "[]"}},

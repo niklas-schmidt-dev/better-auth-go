@@ -143,7 +143,7 @@ func TestGenerateUnsafe(t *testing.T) {
 // TestGenerateEmpty needs no connection, here for a pool that nobody created.
 func TestGenerateEmpty(t *testing.T) {
 	t.Parallel()
-	p := newProject(t, func(c *betterauth.Config) { c.Database = writer{c.Database, postgres.New(nil).(db.SchemaWriter)} })
+	p := newProject(t, func(c *betterauth.Config) { c.Database = writer{c.Database, postgres.New(nil, postgres.Options{})} })
 	p.run(t, "generate", "--empty").want(t, 0, `"emailVerified" boolean not null`, `create table "account"`).lacks(t, "integer")
 	p.config.Database = nil
 	p.run(t, "generate", "--empty").want(t, 1, "a memory database has no statements for a schema")
@@ -285,7 +285,7 @@ func TestCheck(t *testing.T) {
 	}
 	p.exec(t, `ALTER TABLE user DROP COLUMN image`)
 	for _, skip := range []bool{false, true} {
-		p.config.Advanced.SkipSchemaCheck = skip
+		p.config.Advanced.DisableSchemaCheck = skip
 		for _, args := range [][]string{{"check"}, {"check", "schema"}} {
 			p.run(t, args...).want(t, 1, "Database schema mismatch", "user.image").lacks(t, "fits")
 		}

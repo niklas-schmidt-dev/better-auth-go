@@ -186,11 +186,11 @@ func TestIdentityBoundary(t *testing.T) {
 			}
 			id := in["providerId"].(string)
 			owner := s.register(t, in)
-			u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+			u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Accounts.Link(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: id, AccountID: "x"}); err != nil {
+			if err := s.Accounts.Create(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: id, AccountID: "x"}); err != nil {
 				t.Fatal(err)
 			}
 			before := s.provider(t, id)
@@ -251,11 +251,11 @@ func TestGuardMutation(t *testing.T) {
 		return nil
 	}})
 	owner := s.register(t, oidc(nil, nil))
-	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Accounts.Link(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "corp", AccountID: "x"}); err != nil {
+	if err := s.Accounts.Create(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "corp", AccountID: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range []func() *betterauthtest.Reply{
@@ -289,7 +289,7 @@ func TestGuardNeedsTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = pool.Close() })
-		c.Database = sqlite.New(pool, sqlite.WithoutTransactions())
+		c.Database = sqlite.New(pool, sqlite.Options{DisableTransactions: true})
 	})
 	owner := s.register(t, oidc(nil, nil))
 	owner.Post(t, "/sso/update-provider", object{"providerId": "corp", "domain": "x.com"}).WantError(t, 501, sso.ErrMutationNeedsTransaction)
@@ -331,7 +331,7 @@ func TestAdditionalColumns(t *testing.T) {
 		{Name: "source", Kind: db.KindString, Nullable: true, ReadOnly: true, Default: func() any { return "system" }},
 	}}
 	s := start(t, sso.Config{Table: table})
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	if r := owner.Post(t, "/sso/register", oidc(nil, nil)).Want(t, 400); r.Message() != "[body.displayName] Invalid input: expected string, received undefined" {
 		t.Errorf("message %q", r.Message())
 	}
@@ -374,7 +374,7 @@ func TestAdditionalColumns(t *testing.T) {
 func TestAdditionalColumnsReadOnly(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{Table: db.TableOptions{Extra: []*db.Column{{Name: "source", Kind: db.KindString, Nullable: true, ReadOnly: true, Default: func() any { return "system" }}}}})
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	if r := owner.Post(t, "/sso/register", oidc(nil, object{"source": "client"})).Want(t, 400); r.Message() != "source is not allowed to be set" {
 		t.Errorf("message %q", r.Message())
 	}

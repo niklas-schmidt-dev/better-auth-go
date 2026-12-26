@@ -142,7 +142,7 @@ func TestSignIn(t *testing.T) {
 		wantNames(t, browser, "ada_l", "Ada_L")
 	})
 	t.Run("from Go", func(t *testing.T) {
-		res, err := p.SignIn.Call(t.Context(), username.SignInInput{Username: "ada_l", Password: password})
+		res, err := p.API.SignIn.Call(t.Context(), username.SignInInput{Username: "ada_l", Password: password})
 		if err != nil || username.Of(&res.User.User) != "ada_l" || username.Display(&res.User.User) != "Ada_L" {
 			t.Errorf("SignIn = %+v, %v", res, err)
 		}
@@ -180,7 +180,7 @@ func TestSignIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = srv.Accounts.Link(t.Context(), &betterauth.Account{
+		err = srv.Accounts.Create(t.Context(), &betterauth.Account{
 			UserID: id, ProviderID: betterauth.CredentialProvider, AccountID: "decoy", Password: &hash,
 		})
 		if err != nil {
@@ -535,13 +535,13 @@ func TestNoDisplayUsername(t *testing.T) {
 func TestOtherSources(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, username.Config{}, func(c *betterauth.Config) {
-		c.Social = []oauth.Provider{social.Google(social.GoogleConfig{Config: social.Config{
+		c.Social = []oauth.Provider{social.Google(social.GoogleConfig{
 			ClientID: "test", ClientSecret: "test",
 			MapProfile: func(_ context.Context, p *oauth.Profile) error {
 				p.Extra = object{"username": "Social_User"}
 				return nil
 			},
-		}})}
+		})}
 	})
 	ctx := t.Context()
 
@@ -586,7 +586,7 @@ func TestAdmin(t *testing.T) {
 		c.Advanced.IDs = db.SerialIDs
 		c.Plugins = append(c.Plugins, admin.New(admin.Config{AdminUserIDs: []string{"1"}}))
 	})
-	root := srv.SignedIn(t) // the first user
+	root := srv.SignIn(t) // the first user
 	browser, _ := signUp(t, srv, "ada@example.com", object{"username": "ada"})
 	signUp(t, srv, "bob@example.com", object{"username": "bob"})
 	update := func(id any, name string) *betterauthtest.Reply {

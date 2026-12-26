@@ -3,7 +3,9 @@ package sqldb
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
@@ -51,61 +53,172 @@ type SQLPool struct {
 	Isolation, SingleIsolation sql.IsolationLevel
 	// NoInsertID is set for drivers that do not support LastInsertId.
 	NoInsertID bool
+	// Statements prepares the queries, unless it is nil.
+	Statements *Statements
+	// Refused tells that a prepared statement did not run because the database
+	// has no room for it or does not know it any more. It may be nil.
+	Refused func(error) bool
 }
 
 func (p *SQLPool) Query(ctx context.Context, query string, args []any, cols []*db.Column) (db.Rows, error) {
-	return SQLQuery(ctx, p.DB, query, args, cols)
+	if e := p.Statements.get(ctx, query, false); e != nil {
+		rows, err := e.stmt.QueryContext(ctx, args...)
+		if !p.refused(e, err) {
+			return newSQLRows(rows, err, cols)
+		}
+	}
+	rows, err := p.DB.QueryContext(ctx, query, args...)
+	return newSQLRows(rows, err, cols)
 }
 
 func (p *SQLPool) Exec(ctx context.Context, query string, args []any) (Result, error) {
-	return SQLExec(ctx, p.DB, query, args, !p.NoInsertID)
+	if e := p.Statements.get(ctx, query, false); e != nil {
+		res, err := e.stmt.ExecContext(ctx, args...)
+		if !p.refused(e, err) {
+			return p.result(res, err)
+		}
+	}
+	res, err := p.DB.ExecContext(ctx, query, args...)
+	return p.result(res, err)
+}
+
+// refused ends the use of a statement. After true its query has to run as text.
+func (p *SQLPool) refused(e *statement, err error) bool {
+	refused := err != nil && p.Refused != nil && p.Refused(err)
+	p.Statements.put(e, refused)
+	return refused
+}
+
+func (p *SQLPool) result(res sql.Result, err error) (Result, error) {
+	if err != nil {
+		return Result{}, err
+	}
+	var out Result
+	// DDL has no affected rows on some drivers, which is not a failure.
+	out.Affected, _ = res.RowsAffected()
+	if !p.NoInsertID {
+		out.InsertID, _ = res.LastInsertId()
+	}
+	return out, nil
 }
 
 func (p *SQLPool) Buffer() bool { return p.DB.Stats().MaxOpenConnections == 1 }
 
+// Close closes the prepared statements. The pool stays open.
+func (p *SQLPool) Close() error { return p.Statements.Close() }
+
 func (p *SQLPool) Begin(ctx context.Context, single bool) (TxConn, error) {
+	p.Statements.Prepare(ctx)
 	level := p.Isolation
 	if single && level == sql.LevelDefault {
 		level = p.SingleIsolation
 	}
-	tx, err := p.DB.BeginTx(ctx, &sql.TxOptions{Isolation: level})
+	conn, err := p.DB.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &sqlTx{tx, !p.NoInsertID}, nil
-}
-
-type sqlTx struct {
-	tx       *sql.Tx
-	insertID bool
-}
-
-func (t *sqlTx) Query(ctx context.Context, query string, args []any, cols []*db.Column) (db.Rows, error) {
-	return SQLQuery(ctx, t.tx, query, args, cols)
-}
-
-func (t *sqlTx) Exec(ctx context.Context, query string, args []any) (Result, error) {
-	return SQLExec(ctx, t.tx, query, args, t.insertID)
-}
-
-func (t *sqlTx) Commit(context.Context) error { return t.tx.Commit() }
-
-func (t *sqlTx) Rollback(context.Context) error {
-	if err := t.tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
-		return err
+	tx, err := beginDetached(ctx, conn, &sql.TxOptions{Isolation: level})
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
 	}
-	return nil
+	return &SQLTx{Pool: p, Conn: conn, Tx: tx}, nil
 }
 
-// SQLRunner is the common part of *sql.DB, *sql.Conn and *sql.Tx.
-type SQLRunner interface {
+// beginDetached starts a transaction that does not end with ctx, but only when it
+// is committed or rolled back. database/sql would roll it back in the background,
+// where the driver of SQL Server gives the connection to the next caller before
+// it has read the reply, and other drivers have to close it.
+func beginDetached(ctx context.Context, conn *sql.Conn, opts *sql.TxOptions) (*sql.Tx, error) {
+	inner, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, cancel)
+	tx, err := conn.BeginTx(inner, opts)
+	if stop() || err != nil {
+		return tx, err
+	}
+	_ = tx.Rollback()
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn }) // closes it
+	return nil, ctx.Err()
+}
+
+// SQLTx adapts an open transaction of a pool.
+type SQLTx struct {
+	Pool *SQLPool
+	Conn *sql.Conn
+	// Tx is nil if the transaction was started with SQL. Everything runs as text
+	// then.
+	Tx *sql.Tx
+}
+
+type sqlRunner interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// SQLQuery implements Conn.Query on database/sql.
-func SQLQuery(ctx context.Context, r SQLRunner, query string, args []any, cols []*db.Column) (db.Rows, error) {
-	rows, err := r.QueryContext(ctx, query, args...)
+// text returns what runs text. A broken connection would wait forever for the end
+// of its Tx if it was used directly.
+func (t *SQLTx) text() sqlRunner {
+	if t.Tx != nil {
+		return t.Tx
+	}
+	return t.Conn
+}
+
+func (t *SQLTx) prepared(ctx context.Context, query string) *statement {
+	if t.Tx == nil {
+		return nil
+	}
+	return t.Pool.Statements.get(ctx, query, true)
+}
+
+func (t *SQLTx) Query(ctx context.Context, query string, args []any, cols []*db.Column) (db.Rows, error) {
+	if e := t.prepared(ctx, query); e != nil {
+		rows, err := t.Tx.StmtContext(ctx, e.stmt).QueryContext(ctx, args...)
+		if !t.Pool.refused(e, err) {
+			return newSQLRows(rows, err, cols)
+		}
+	}
+	rows, err := t.text().QueryContext(ctx, query, args...)
+	return newSQLRows(rows, err, cols)
+}
+
+func (t *SQLTx) Exec(ctx context.Context, query string, args []any) (Result, error) {
+	if e := t.prepared(ctx, query); e != nil {
+		res, err := t.Tx.StmtContext(ctx, e.stmt).ExecContext(ctx, args...)
+		if !t.Pool.refused(e, err) {
+			return t.Pool.result(res, err)
+		}
+	}
+	res, err := t.text().ExecContext(ctx, query, args...)
+	return t.Pool.result(res, err)
+}
+
+func (t *SQLTx) Commit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, t.Rollback(ctx))
+	}
+	defer t.Conn.Close()
+	return t.Tx.Commit()
+}
+
+func (t *SQLTx) Rollback(ctx context.Context) error {
+	defer t.Conn.Close()
+	err := t.Tx.Rollback()
+	if err == nil || errors.Is(err, sql.ErrTxDone) {
+		return nil
+	}
+	// Without the connection, which some drivers close when a statement is
+	// canceled, the server rolls back by itself.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if t.Conn.PingContext(ctx) != nil {
+		return nil
+	}
+	_ = t.Conn.Raw(func(any) error { return driver.ErrBadConn }) // it may still be open
+	return err
+}
+
+// newSQLRows takes the result of a query and fetches its first row.
+func newSQLRows(rows *sql.Rows, err error, cols []*db.Column) (db.Rows, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -114,21 +227,6 @@ func SQLQuery(ctx context.Context, r SQLRunner, query string, args []any, cols [
 		if err := finish(rows); err != nil {
 			return nil, err
 		}
-	}
-	return out, nil
-}
-
-// SQLExec implements Conn.Exec on database/sql.
-func SQLExec(ctx context.Context, r SQLRunner, query string, args []any, insertID bool) (Result, error) {
-	res, err := r.ExecContext(ctx, query, args...)
-	if err != nil {
-		return Result{}, err
-	}
-	var out Result
-	// DDL has no affected rows on some drivers, which is not a failure.
-	out.Affected, _ = res.RowsAffected()
-	if insertID {
-		out.InsertID, _ = res.LastInsertId()
 	}
 	return out, nil
 }

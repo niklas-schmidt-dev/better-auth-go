@@ -16,46 +16,32 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
 
-type accountAPI struct {
-	ListUserAccounts  *Endpoint[None, []LinkedAccount]
-	LinkSocialAccount *Endpoint[LinkSocialInput, *LinkSocialResult]
-	UnlinkAccount     *Endpoint[UnlinkAccountInput, StatusResult]
-	// GetAccessToken, RefreshToken and AccountInfo act on the session of the
-	// request, or, in a call from Go without headers, on the user in the
-	// selector.
-	GetAccessToken *Endpoint[AccountSelector, *AccessTokenResult]
-	RefreshToken   *Endpoint[AccountSelector, *RefreshTokenResult]
-	AccountInfo    *Endpoint[AccountInfoInput, *AccountInfoResult]
-}
-
-func newAccountAPI(a *Auth) accountAPI {
+func (a *Auth) accountEndpoints(api *API) {
 	refused := map[int]string{http.StatusBadRequest: "Invalid refresh token or provider configuration"}
-	return accountAPI{
-		ListUserAccounts: NewEndpoint(Spec{
-			Name: "listUserAccounts", Methods: []string{http.MethodGet}, Path: "/list-accounts", Use: []Middleware{RequireSession},
-			Doc: Doc{Description: "List all accounts linked to the user"},
-		}, a.listUserAccounts),
-		LinkSocialAccount: NewEndpoint(Spec{
-			Name: "linkSocialAccount", Methods: []string{http.MethodPost}, Path: "/link-social", Use: []Middleware{RequireStoredSession}, NeedsHeader: true,
-			Doc: Doc{Description: "Link a social account to the user"},
-		}, a.linkSocialAccount),
-		UnlinkAccount: NewEndpoint(Spec{
-			Name: "unlinkAccount", Methods: []string{http.MethodPost}, Path: "/unlink-account", Use: []Middleware{RequireFreshSession},
-			Doc: Doc{Description: "Unlink an account"},
-		}, a.unlinkAccount),
-		GetAccessToken: NewEndpoint(Spec{
-			Name: "getAccessToken", Methods: []string{http.MethodPost}, Path: "/get-access-token",
-			Doc: Doc{Description: "Get a valid access token, doing a refresh if needed", Errors: refused},
-		}, a.getAccessToken),
-		RefreshToken: NewEndpoint(Spec{
-			Name: "refreshToken", Methods: []string{http.MethodPost}, Path: "/refresh-token",
-			Doc: Doc{Description: "Refresh the access token using a refresh token", Errors: refused},
-		}, a.refreshToken),
-		AccountInfo: NewEndpoint(Spec{
-			Name: "accountInfo", Methods: []string{http.MethodGet}, Path: "/account-info",
-			Doc: Doc{Description: "Get the account info provided by the provider"},
-		}, a.accountInfo),
-	}
+	api.ListUserAccounts = NewEndpoint(Spec{
+		Name: "listUserAccounts", Methods: []string{http.MethodGet}, Path: "/list-accounts", Use: []Middleware{NeedSession},
+		Doc: Doc{Description: "List all accounts linked to the user"},
+	}, a.listUserAccounts)
+	api.LinkSocialAccount = NewEndpoint(Spec{
+		Name: "linkSocialAccount", Methods: []string{http.MethodPost}, Path: "/link-social", Use: []Middleware{NeedStoredSession}, NeedsHeader: true,
+		Doc: Doc{Description: "Link a social account to the user"},
+	}, a.linkSocialAccount)
+	api.UnlinkAccount = NewEndpoint(Spec{
+		Name: "unlinkAccount", Methods: []string{http.MethodPost}, Path: "/unlink-account", Use: []Middleware{NeedFreshSession},
+		Doc: Doc{Description: "Unlink an account"},
+	}, a.unlinkAccount)
+	api.GetAccessToken = NewEndpoint(Spec{
+		Name: "getAccessToken", Methods: []string{http.MethodPost}, Path: "/get-access-token",
+		Doc: Doc{Description: "Get a valid access token, doing a refresh if needed", Errors: refused},
+	}, a.getAccessToken)
+	api.RefreshToken = NewEndpoint(Spec{
+		Name: "refreshToken", Methods: []string{http.MethodPost}, Path: "/refresh-token",
+		Doc: Doc{Description: "Refresh the access token using a refresh token", Errors: refused},
+	}, a.refreshToken)
+	api.AccountInfo = NewEndpoint(Spec{
+		Name: "accountInfo", Methods: []string{http.MethodGet}, Path: "/account-info",
+		Doc: Doc{Description: "Get the account info provided by the provider"},
+	}, a.accountInfo)
 }
 
 // LinkedAccount is an account of a user without its secrets.
@@ -96,7 +82,8 @@ func storedScopes(scope *string) []string {
 	return scopes
 }
 
-// LinkSocialInput is the input of API.LinkSocialAccount. See
+// LinkSocialInput selects the provider of [API.LinkSocialAccount]. The current
+// session must be in the store, a cached one is not enough. See
 // [SignInSocialInput] for the fields.
 type LinkSocialInput struct {
 	Provider         string `json:"provider" msg.type:"Invalid input"`
@@ -112,36 +99,36 @@ type LinkSocialInput struct {
 	AdditionalData   map[string]any      `json:"additionalData" check:"optional"`
 }
 
-// LinkSocialResult is the output of API.LinkSocialAccount: the URL to send the
-// user to, or Status if the account is linked already.
+// LinkSocialResult has the URL to send the user to, or Status if the account is
+// linked already, see [API.LinkSocialAccount].
 type LinkSocialResult struct {
 	URL      string `json:"url"`
 	Status   bool   `json:"status,omitzero"`
 	Redirect bool   `json:"redirect"`
 }
 
-func (a *Auth) linkSocialAccount(ctx context.Context, r *Request, in *LinkSocialInput) (*LinkSocialResult, error) {
+func (a *Auth) linkSocialAccount(ctx context.Context, r *Request, in *LinkSocialInput) (LinkSocialResult, error) {
 	p, err := a.signInProvider(ctx, in.Provider)
 	if err != nil {
-		return nil, err
+		return LinkSocialResult{}, err
 	}
 	if in.IDToken != nil {
 		if err := a.linkIDToken(ctx, r, p, in.IDToken); err != nil {
-			return nil, err
+			return LinkSocialResult{}, err
 		}
-		return &LinkSocialResult{Status: true}, nil
+		return LinkSocialResult{Status: true}, nil
 	}
-	target, err := r.StartOAuth(ctx, p, &OAuthState{
+	target, err := r.OAuth().Start(ctx, p, &OAuthState{
 		CallbackURL: in.CallbackURL, ErrorURL: in.ErrorCallbackURL, RequestSignUp: in.RequestSignUp,
-		Link: r.NewOAuthLink(r.Session()), ClientData: in.AdditionalData,
+		Link: r.OAuth().NewLink(r.Session()), ClientData: in.AdditionalData,
 	}, oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: in.AdditionalParams.values()})
 	if err != nil {
-		return nil, err
+		return LinkSocialResult{}, err
 	}
 	if !in.DisableRedirect {
 		r.ResponseHeader().Set("Location", target.String())
 	}
-	return &LinkSocialResult{URL: target.String(), Redirect: !in.DisableRedirect}, nil
+	return LinkSocialResult{URL: target.String(), Redirect: !in.DisableRedirect}, nil
 }
 
 // linkIDToken adds the account of a posted ID token to the user of the session.
@@ -163,7 +150,7 @@ func (a *Auth) linkIDToken(ctx context.Context, r *Request, p oauth.Provider, in
 		return err
 	}
 	if existing != nil && existing.UserID != user.ID {
-		return ErrSocialAccountAlreadyLinked.With(http.StatusConflict)
+		return ErrSocialAccountAlreadyLinked.WithStatus(http.StatusConflict)
 	}
 	if existing == nil {
 		if err := a.mayLink(ctx, r, id, user); err != nil {
@@ -177,7 +164,7 @@ func (a *Auth) linkIDToken(ctx context.Context, r *Request, p oauth.Provider, in
 		if _, err := a.Accounts.Update(ctx, existing.ID, a.accountPatch(id)); err != nil && !notWritten(err) {
 			return err
 		}
-	} else if err := a.Accounts.Link(ctx, a.sealedAccount(id, user.ID)); err != nil && !errors.Is(err, ErrCancelWrite) {
+	} else if err := a.Accounts.Create(ctx, a.sealedAccount(id, user.ID)); err != nil && !errors.Is(err, ErrCancelWrite) {
 		return &Error{Status: http.StatusExpectationFailed, Code: "LINKING_FAILED", Message: "Account not linked - unable to create account", Err: err}
 	}
 	a.copyProfile(ctx, user.ID, profile)
@@ -187,7 +174,7 @@ func (a *Auth) linkIDToken(ctx context.Context, r *Request, p oauth.Provider, in
 // mayLink applies the rules for a new account of a signed-in user.
 func (a *Auth) mayLink(ctx context.Context, r *Request, id *ExternalIdentity, user *User) error {
 	linking, p := &a.config.Account.Linking, &id.Profile
-	trusted, err := r.TrustsProvider(ctx, id.Account.ProviderID)
+	trusted, err := r.OAuth().TrustsProvider(ctx, id.Account.ProviderID)
 	if err != nil {
 		return err
 	}
@@ -197,14 +184,15 @@ func (a *Auth) mayLink(ctx context.Context, r *Request, id *ExternalIdentity, us
 	if !linking.AllowDifferentEmails && js.ToLower(p.Email) != js.ToLower(user.Email) {
 		return &Error{Status: http.StatusUnauthorized, Code: "LINKING_DIFFERENT_EMAILS_NOT_ALLOWED", Message: "Account not linked - different emails not allowed"}
 	}
-	src := ProvisioningSource{Action: ActionLinkAccount, Method: "oauth", ProviderID: id.Account.ProviderID, Profile: p.Raw}
+	src := ProvisioningSource{Action: ActionLinkAccount, Method: MethodOAuth, ProviderID: id.Account.ProviderID, Profile: p.Raw}
 	return a.Users.Validate(ctx, id.user(user.ID), src)
 }
 
-// UnlinkAccountInput is the input of API.UnlinkAccount.
+// UnlinkAccountInput names an account of the current user, see
+// [API.UnlinkAccount].
 type UnlinkAccountInput struct {
-	// AccountID is LinkedAccount.ID, not the id at the provider.
-	AccountID string `json:"accountId" doc:"The Better Auth account ID to unlink"`
+	// ID is LinkedAccount.ID, not the id at the provider.
+	ID string `json:"accountId" doc:"The Better Auth account ID to unlink"`
 }
 
 func (a *Auth) unlinkAccount(ctx context.Context, r *Request, in *UnlinkAccountInput) (StatusResult, error) {
@@ -213,34 +201,34 @@ func (a *Auth) unlinkAccount(ctx context.Context, r *Request, in *UnlinkAccountI
 		return StatusResult{}, err
 	}
 	if len(accounts) == 1 && !a.config.Account.Linking.AllowUnlinkingAll {
-		return StatusResult{}, ErrFailedToUnlinkLastAccount.With(http.StatusBadRequest)
+		return StatusResult{}, ErrFailedToUnlinkLastAccount.WithStatus(http.StatusBadRequest)
 	}
-	if !slices.ContainsFunc(accounts, func(acc Account) bool { return acc.ID == in.AccountID }) {
-		return StatusResult{}, ErrAccountNotFound.With(http.StatusBadRequest)
+	if !slices.ContainsFunc(accounts, func(acc Account) bool { return acc.ID == in.ID }) {
+		return StatusResult{}, ErrAccountNotFound.WithStatus(http.StatusBadRequest)
 	}
-	return StatusResult{Status: true}, a.Accounts.Delete(ctx, in.AccountID)
+	return StatusResult{Status: true}, a.Accounts.Delete(ctx, in.ID)
 }
 
 // AccountSelector names an account in exactly one way. [SelectAccount] and
 // [SelectAccountCookie] create one.
 type AccountSelector struct {
 	_      struct{} `check:"union"`
-	ByID   *AccountByID
-	Cookie *AccountInCookie
+	ByID   *accountByID
+	Cookie *accountInCookie
 }
 
-// AccountByID selects an account in the database.
-type AccountByID struct {
+// accountByID selects an account in the database.
+type accountByID struct {
 	_ struct{} `check:"strict"`
-	// AccountID is LinkedAccount.ID, not the id at the provider.
-	AccountID string `json:"accountId" doc:"The Better Auth account ID"`
+	// ID is LinkedAccount.ID, not the id at the provider.
+	ID string `json:"accountId" doc:"The Better Auth account ID"`
 	// UserID is the owner, for calls from Go without a session.
 	UserID string `json:"userId" check:"optional" doc:"The user ID associated with the account"`
 }
 
-// AccountInCookie selects the account of the last sign-in, which the browser
+// accountInCookie selects the account of the last sign-in, which the browser
 // keeps if AccountConfig.StoreInCookie is set.
-type AccountInCookie struct {
+type accountInCookie struct {
 	_                struct{} `check:"strict"`
 	UseAccountCookie bool     `json:"useAccountCookie" check:"oneof=true" doc:"Select the current OAuth account from its signed cookie"`
 	UserID           string   `json:"userId" check:"optional" doc:"The user ID associated with the account"`
@@ -249,12 +237,12 @@ type AccountInCookie struct {
 // SelectAccount selects an account by LinkedAccount.ID. The user id is needed in
 // calls from Go without a session, and ignored otherwise.
 func SelectAccount(accountID, userID string) AccountSelector {
-	return AccountSelector{ByID: &AccountByID{AccountID: accountID, UserID: userID}}
+	return AccountSelector{ByID: &accountByID{ID: accountID, UserID: userID}}
 }
 
 // SelectAccountCookie selects the account in the cookie of the request.
 func SelectAccountCookie() AccountSelector {
-	return AccountSelector{Cookie: &AccountInCookie{UseAccountCookie: true}}
+	return AccountSelector{Cookie: &accountInCookie{UseAccountCookie: true}}
 }
 
 // find returns the account and whether it came from the cookie.
@@ -273,7 +261,7 @@ func (sel *AccountSelector) find(ctx context.Context, r *Request) (acc *Account,
 		return nil, false, err
 	case s != nil:
 		userID = s.User.ID
-	case r.HTTP != nil || r.Header != nil:
+	case !r.Trusted():
 		return nil, false, &Error{Status: http.StatusUnauthorized}
 	case userID == "":
 		return nil, false, &Error{Status: http.StatusBadRequest, Code: "USER_ID_OR_SESSION_REQUIRED", Message: "Either userId or session is required"}
@@ -285,20 +273,21 @@ func (sel *AccountSelector) find(ctx context.Context, r *Request) (acc *Account,
 		if err != nil {
 			return nil, false, err
 		}
-		if i := slices.IndexFunc(accounts, func(acc Account) bool { return acc.ID == sel.ByID.AccountID }); i >= 0 {
+		if i := slices.IndexFunc(accounts, func(acc Account) bool { return acc.ID == sel.ByID.ID }); i >= 0 {
 			return &accounts[i], false, nil
 		}
 	} else if a.config.Account.StoreInCookie {
 		// Without a database the same person has another user id on every
 		// server, and the cookie is all there is to go by.
-		if acc := r.AccountCookie(); acc != nil && (!a.hasDatabase || acc.UserID == userID) {
+		if acc := r.OAuth().AccountCookie(); acc != nil && (!a.hasDatabase || acc.UserID == userID) {
 			return acc, true, nil
 		}
 	}
-	return nil, false, ErrAccountNotFound.With(http.StatusBadRequest)
+	return nil, false, ErrAccountNotFound.WithStatus(http.StatusBadRequest)
 }
 
-// AccessTokenResult is the output of API.GetAccessToken.
+// AccessTokenResult is a valid access token of a provider. [API.GetAccessToken]
+// has refreshed it if it had expired.
 type AccessTokenResult struct {
 	AccessToken          string    `json:"accessToken"`
 	AccessTokenExpiresAt time.Time `json:"accessTokenExpiresAt,omitzero"`
@@ -306,10 +295,10 @@ type AccessTokenResult struct {
 	IDToken              *string   `json:"idToken,omitzero"`
 }
 
-func (a *Auth) getAccessToken(ctx context.Context, r *Request, in *AccountSelector) (*AccessTokenResult, error) {
+func (a *Auth) getAccessToken(ctx context.Context, r *Request, in *AccountSelector) (AccessTokenResult, error) {
 	acc, cookie, err := in.find(ctx, r)
 	if err != nil {
-		return nil, err
+		return AccessTokenResult{}, err
 	}
 	return a.validAccessToken(ctx, r, acc, cookie)
 }
@@ -319,26 +308,29 @@ const tokenLeeway = 5 * time.Second
 
 // validAccessToken returns the access token of an account, after refreshing it
 // if it has expired.
-func (a *Auth) validAccessToken(ctx context.Context, r *Request, acc *Account, cookie bool) (*AccessTokenResult, error) {
+func (a *Auth) validAccessToken(ctx context.Context, r *Request, acc *Account, cookie bool) (AccessTokenResult, error) {
 	p, ok := a.Provider(acc.ProviderID)
 	if !ok {
-		return nil, providerNotSupported(acc.ProviderID)
+		return AccessTokenResult{}, providerNotSupported(acc.ProviderID)
 	}
 	failed := func(err error) error {
 		return &Error{Status: http.StatusBadRequest, Code: "FAILED_TO_GET_ACCESS_TOKEN", Message: "Failed to get a valid access token", Err: err}
 	}
-	out := &AccessTokenResult{Scopes: storedScopes(acc.Scope), IDToken: acc.IDToken}
+	out := AccessTokenResult{Scopes: storedScopes(acc.Scope), IDToken: acc.IDToken}
 	if acc.AccessTokenExpiresAt != nil {
 		out.AccessTokenExpiresAt = *acc.AccessTokenExpiresAt
 	}
-	refresher, can := p.(oauth.Refresher)
-	if can && deref(acc.RefreshToken) != "" && expiresSoon(acc.AccessTokenExpiresAt) {
-		res, err := a.refreshAccount(ctx, refresher, acc, cookie)
-		if err != nil {
-			return nil, failed(err)
+	var res *refreshed
+	if deref(acc.RefreshToken) != "" && expiresSoon(acc.AccessTokenExpiresAt) {
+		var err error
+		// Without support for refreshing, the stored token is all there is.
+		if res, err = a.refreshAccount(ctx, p, acc, cookie); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return AccessTokenResult{}, failed(err)
 		}
-		if err := r.SetAccountCookie(res.account); err != nil {
-			return nil, failed(err)
+	}
+	if res != nil {
+		if err := r.OAuth().SetAccountCookie(res.account); err != nil {
+			return AccessTokenResult{}, failed(err)
 		}
 		if !res.tokens.AccessTokenExpiresAt.IsZero() {
 			out.AccessTokenExpiresAt = res.tokens.AccessTokenExpiresAt
@@ -351,7 +343,7 @@ func (a *Auth) validAccessToken(ctx context.Context, r *Request, acc *Account, c
 	}
 	token, err := a.openToken(deref(acc.AccessToken))
 	if err != nil {
-		return nil, failed(err)
+		return AccessTokenResult{}, failed(err)
 	}
 	out.AccessToken = token
 	return out, nil
@@ -374,7 +366,11 @@ type refreshed struct {
 // that rotate refresh tokens accept each of them once, and some revoke
 // everything when they see one again, so requests at the same time share a
 // refresh. The account comes from the database unless cookie is set.
-func (a *Auth) refreshAccount(ctx context.Context, p oauth.Refresher, acc *Account, cookie bool) (*refreshed, error) {
+func (a *Auth) refreshAccount(ctx context.Context, provider oauth.Provider, acc *Account, cookie bool) (*refreshed, error) {
+	p, ok := provider.(oauth.Refresher)
+	if !ok {
+		return nil, errors.ErrUnsupported
+	}
 	if db.InTransaction(ctx) {
 		return a.refreshOnce(ctx, p, acc, cookie)
 	}
@@ -474,7 +470,8 @@ func (a *Auth) refreshedMeanwhile(ctx context.Context, acc *Account) *refreshed 
 	return &refreshed{tokens, current}
 }
 
-// RefreshTokenResult is the output of API.RefreshToken.
+// RefreshTokenResult holds the tokens a provider has issued for a refresh
+// token, see [API.RefreshToken].
 type RefreshTokenResult struct {
 	AccessToken          string    `json:"accessToken"`
 	RefreshToken         string    `json:"refreshToken"`
@@ -487,34 +484,46 @@ type RefreshTokenResult struct {
 	AccountID             string               `json:"accountId"`
 }
 
-func (a *Auth) refreshToken(ctx context.Context, r *Request, in *AccountSelector) (*RefreshTokenResult, error) {
+func (a *Auth) refreshToken(ctx context.Context, r *Request, in *AccountSelector) (RefreshTokenResult, error) {
 	acc, cookie, err := in.find(ctx, r)
 	if err != nil {
-		return nil, err
+		return RefreshTokenResult{}, err
 	}
 	p, ok := a.Provider(acc.ProviderID)
 	if !ok {
-		return nil, providerNotSupported(acc.ProviderID)
+		return RefreshTokenResult{}, providerNotSupported(acc.ProviderID)
 	}
-	refresher, ok := p.(oauth.Refresher)
-	if !ok {
-		return nil, &Error{Status: http.StatusBadRequest, Code: "TOKEN_REFRESH_NOT_SUPPORTED", Message: "Provider " + acc.ProviderID + " does not support token refreshing."}
-	}
+	unsupported := &Error{Status: http.StatusBadRequest, Code: "TOKEN_REFRESH_NOT_SUPPORTED", Message: "Provider " + acc.ProviderID + " does not support token refreshing."}
 	if deref(acc.RefreshToken) == "" {
-		return nil, &Error{Status: http.StatusBadRequest, Code: "REFRESH_TOKEN_NOT_FOUND", Message: "Refresh token not found"}
+		if !canRefresh(ctx, p) {
+			return RefreshTokenResult{}, unsupported
+		}
+		return RefreshTokenResult{}, &Error{Status: http.StatusBadRequest, Code: "REFRESH_TOKEN_NOT_FOUND", Message: "Refresh token not found"}
 	}
-	res, err := a.refreshAccount(ctx, refresher, acc, cookie)
+	res, err := a.refreshAccount(ctx, p, acc, cookie)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return RefreshTokenResult{}, unsupported
+	}
 	if err == nil && cookie {
-		err = r.SetAccountCookie(res.account)
+		err = r.OAuth().SetAccountCookie(res.account)
 	}
 	if err != nil {
-		return nil, &Error{Status: http.StatusBadRequest, Code: "FAILED_TO_REFRESH_ACCESS_TOKEN", Message: "Failed to refresh access token", Err: err}
+		return RefreshTokenResult{}, &Error{Status: http.StatusBadRequest, Code: "FAILED_TO_REFRESH_ACCESS_TOKEN", Message: "Failed to refresh access token", Err: err}
 	}
-	return &RefreshTokenResult{
+	return RefreshTokenResult{
 		AccessToken: res.tokens.AccessToken, RefreshToken: res.tokens.RefreshToken, AccessTokenExpiresAt: res.tokens.AccessTokenExpiresAt,
 		RefreshTokenExpiresAt: stored(a, res.account.RefreshTokenExpiresAt), Scope: stored(a, cmp.Or(res.account.Scope, acc.Scope)),
 		IDToken: stored(a, res.account.IDToken), ProviderID: acc.ProviderID, AccountID: acc.ID,
 	}, nil
+}
+
+func canRefresh(ctx context.Context, p oauth.Provider) bool {
+	r, ok := p.(oauth.Refresher)
+	if !ok {
+		return false
+	}
+	_, err := r.Refresh(ctx, "")
+	return !errors.Is(err, errors.ErrUnsupported)
 }
 
 // stored returns the value of a column for a response.
@@ -525,12 +534,14 @@ func stored[T any](a *Auth, v *T) opt.Value[T] {
 	return opt.FromPtr(v)
 }
 
-// AccountInfoInput is the input of API.AccountInfo.
+// AccountInfoInput selects the account whose user [API.AccountInfo] loads from
+// the provider.
 type AccountInfoInput struct {
 	AccountSelector `query:",embed"`
 }
 
-// AccountInfoResult is the output of API.AccountInfo.
+// AccountInfoResult is what a provider says about the user of an account, see
+// [API.AccountInfo].
 type AccountInfoResult struct {
 	User    ExternalUser `json:"user"`
 	Account AccountRef   `json:"account"`
@@ -554,36 +565,36 @@ type AccountRef struct {
 	AccountID  string `json:"accountId"`
 }
 
-func (a *Auth) accountInfo(ctx context.Context, r *Request, in *AccountInfoInput) (*AccountInfoResult, error) {
+func (a *Auth) accountInfo(ctx context.Context, r *Request, in *AccountInfoInput) (AccountInfoResult, error) {
 	acc, cookie, err := in.find(ctx, r)
 	if err != nil {
-		return nil, err
+		return AccountInfoResult{}, err
 	}
 	p, ok := a.Provider(acc.ProviderID)
 	if !ok {
-		return nil, &Error{Status: http.StatusBadRequest, Code: "PROVIDER_NOT_CONFIGURED", Message: "Account is not associated with a configured social provider."}
+		return AccountInfoResult{}, &Error{Status: http.StatusBadRequest, Code: "PROVIDER_NOT_CONFIGURED", Message: "Account is not associated with a configured social provider."}
 	}
 	token, err := a.validAccessToken(ctx, r, acc, cookie)
 	if err != nil {
-		return nil, err
+		return AccountInfoResult{}, err
 	}
 	if token.AccessToken == "" {
-		return nil, &Error{Status: http.StatusBadRequest, Code: "ACCESS_TOKEN_NOT_FOUND", Message: "Access token not found"}
+		return AccountInfoResult{}, &Error{Status: http.StatusBadRequest, Code: "ACCESS_TOKEN_NOT_FOUND", Message: "Access token not found"}
 	}
 	profile, err := p.Profile(ctx, &oauth.Tokens{
 		AccessToken: token.AccessToken, AccessTokenExpiresAt: token.AccessTokenExpiresAt, IDToken: deref(token.IDToken), Scopes: token.Scopes,
 	}, oauth.ProfileHint{})
 	if err != nil && !errors.Is(err, oauth.ErrNoProfile) {
-		return nil, err
+		return AccountInfoResult{}, err
 	}
 	if err != nil || profile == nil {
-		return nil, ErrFailedToGetUserInfo.With(http.StatusUnauthorized).Because(err)
+		return AccountInfoResult{}, ErrFailedToGetUserInfo.WithStatus(http.StatusUnauthorized).Because(err)
 	}
 	extra := maps.Clone(profile.Extra)
 	for _, own := range []string{"name", "email", "image", "emailVerified"} {
 		delete(extra, own)
 	}
-	return &AccountInfoResult{
+	return AccountInfoResult{
 		User: ExternalUser{
 			Name: profile.Name, Email: optional(profile.Email), Image: profile.Image, EmailVerified: profile.EmailVerified, Extra: extra,
 		},

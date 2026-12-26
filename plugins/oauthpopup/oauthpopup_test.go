@@ -27,7 +27,7 @@ const (
 func newServer(t *testing.T, more ...func(*betterauth.Config)) *betterauthtest.Instance {
 	t.Helper()
 	return betterauthtest.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
-		c.Plugins = append(c.Plugins, oauthpopup.New(), bearer.New(bearer.Config{}))
+		c.Plugins = append(c.Plugins, oauthpopup.New(oauthpopup.Config{}), bearer.New(bearer.Config{}))
 		c.TrustedOrigins = []string{app}
 		// The callback then sets several cookies.
 		c.Session.CookieCache.Enabled = true
@@ -154,7 +154,7 @@ func TestErrorsReachTheOpener(t *testing.T) {
 	t.Run("provider fails to start", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, func(c *betterauth.Config) {
-			c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.ProviderConfig{ID: "empty", ClientID: "id"}))
+			c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{{ID: "empty", ClientID: "id"}}}))
 		})
 		if m := read(t, srv.Client().Open(t, start(url.Values{"provider": {"empty"}}))); m.Error == nil || m.Error.Code != "popup_sign_in_failed" {
 			t.Errorf("message %+v", m)
@@ -176,7 +176,7 @@ func TestAdditionalData(t *testing.T) {
 	srv := newServer(t, func(c *betterauth.Config) {
 		c.Hooks.After = func(_ context.Context, r *betterauth.Request) error {
 			if strings.HasPrefix(r.Path, "/callback/") {
-				got = r.OAuthState()
+				got = r.OAuth().State()
 			}
 			return nil
 		}
@@ -204,7 +204,7 @@ func TestBearerWarning(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
-		c.Plugins = []betterauth.Plugin{oauthpopup.New()}
+		c.Plugins = []betterauth.Plugin{oauthpopup.New(oauthpopup.Config{})}
 		c.TrustedOrigins = []string{app}
 		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	})
@@ -233,9 +233,9 @@ func TestProviderRecovers(t *testing.T) {
 	}))
 	srv := newServer(t, func(c *betterauth.Config) {
 		c.HTTPClient.Transport.(*betterauthtest.Network).Add(idp)
-		c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.ProviderConfig{
+		c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{{
 			ID: "acme", ClientID: "client", ClientSecret: "secret", DiscoveryURL: issuer + "/.well-known/openid-configuration",
-		}))
+		}}}))
 	})
 	query := url.Values{"provider": {"acme"}}
 	if m := read(t, srv.Client().Open(t, start(query))); m.Error.Code != "provider_not_found" {

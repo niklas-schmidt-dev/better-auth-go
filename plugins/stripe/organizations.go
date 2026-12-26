@@ -30,7 +30,7 @@ func (p *Plugin) syncOrganization(ctx context.Context, e *organization.Organizat
 	if id == "" {
 		return nil
 	}
-	log := p.auth.Logger().With("customer", id)
+	log := p.Auth().Logger().With("customer", id)
 	c, err := p.loadCustomer(ctx, id)
 	switch {
 	case err != nil:
@@ -66,7 +66,7 @@ func (p *Plugin) checkOrganization(ctx context.Context, e *organization.Organiza
 }
 
 func (p *Plugin) countMembers(ctx context.Context, organizationID string) (int64, error) {
-	n, err := p.auth.DB().Count[organization.Member](ctx, db.Eq("organizationId", organizationID))
+	n, err := p.Auth().DB().Count[organization.Member](ctx, db.Eq("organizationId", organizationID))
 	return int64(n), err
 }
 
@@ -77,7 +77,7 @@ func (p *Plugin) syncSeats(ctx context.Context, o *organization.Organization) er
 		return nil
 	}
 	if err := p.updateSeats(ctx, o.ID); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "could not update the seats of a subscription", "organization", o.ID, "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "could not update the seats of a subscription", "organization", o.ID, "error", err)
 	}
 	return nil
 }
@@ -132,7 +132,7 @@ func (p *Plugin) updateSeats(ctx context.Context, organizationID string) error {
 		if sub, err = p.changeSubscription(ctx, sub.ID, stripeapi.Params{"items": []stripeapi.Params{item}, "proration_behavior": plan.proration()}); err != nil {
 			return err
 		}
-		if _, err := p.auth.DB().UpdateAll[Subscription](ctx, db.Patch{"seats": n}, db.Eq("id", row.ID)); err != nil {
+		if _, err := p.Auth().DB().UpdateAll[Subscription](ctx, db.Patch{"seats": n}, db.Eq("id", row.ID)); err != nil {
 			return err
 		}
 		before := n

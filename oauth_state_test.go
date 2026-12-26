@@ -135,7 +135,7 @@ func TestOAuthState(t *testing.T) {
 	})
 	t.Run("cookie check turned off", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.SkipStateCookieCheck = true })
+		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.DisableStateCookieCheck = true })
 		start := oauthBegin(t, srv.Client(), "/sign-in/social", "google", nil)
 		oauthWant(t, srv.Client().Open(t, oauthApprove(t, srv, start)), "/done")
 	})
@@ -159,7 +159,7 @@ func TestOAuthStateExpires(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var stored []time.Time
 				srv := betterauthtest.New(t, configure, func(c *betterauth.Config) {
-					c.Account.SkipStateCookieCheck = true
+					c.Account.DisableStateCookieCheck = true
 					c.DatabaseHooks.Verification.AfterCreate = func(_ context.Context, v *betterauth.Verification) error {
 						stored = append(stored, v.ExpiresAt)
 						return nil
@@ -258,13 +258,13 @@ func TestOAuthStateData(t *testing.T) {
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error {
 			if r.Path == "/sign-in/social" {
-				r.AddOAuthData("tenant", "acme")
-				r.AddOAuthData("step", 2)
+				r.OAuth().AddData("tenant", "acme")
+				r.OAuth().AddData("step", 2)
 			}
 			return nil
 		}
 		c.Hooks.After = func(ctx context.Context, r *betterauth.Request) error {
-			if st := r.OAuthState(); st != nil {
+			if st := r.OAuth().State(); st != nil {
 				return states.Record(ctx, *st)
 			}
 			return nil
@@ -298,25 +298,25 @@ type oauthPortal struct{}
 func (oauthPortal) ID() string { return "portal" }
 
 func (oauthPortal) Register(reg *betterauth.Registry) error {
-	opts := betterauth.OAuthStateOptions{Cookie: "relay_state", SkipCookieCheck: true}
+	opts := betterauth.OAuthStateOptions{Cookie: "relay_state", DisableCookieCheck: true}
 	type finish struct {
 		State string `json:"state"`
 	}
-	reg.Endpoints(
+	reg.Endpoint(
 		betterauth.NewEndpoint(betterauth.Spec{Name: "portalStart", Methods: []string{"POST"}, Path: "/portal/start"},
 			func(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (string, error) {
 				st := &betterauth.OAuthState{CallbackURL: "/portal", ErrorURL: "/portal-error"}
-				err := r.SaveOAuthState(ctx, st, opts)
+				err := r.OAuth().Save(ctx, st, opts)
 				return st.State, err
 			}),
 		betterauth.NewEndpoint(betterauth.Spec{Name: "portalFinish", Methods: []string{"POST"}, Path: "/portal/finish"},
 			func(ctx context.Context, r *betterauth.Request, in *finish) (betterauth.None, error) {
-				st, err := r.LoadOAuthState(ctx, in.State, opts)
+				st, err := r.OAuth().Load(ctx, in.State, opts)
 				if err != nil {
-					return betterauth.None{}, r.RedirectOAuthError("", err)
+					return betterauth.None{}, r.OAuth().RedirectError("", err)
 				}
 				id := betterauth.NewExternalIdentity("portal", &oauth.Profile{Subject: "p1", Email: "Portal@Example.com", EmailVerified: true, Name: "Portal"}, nil)
-				return betterauth.None{}, r.CompleteOAuth(ctx, st, betterauth.ExternalSignIn{Identity: id})
+				return betterauth.None{}, r.OAuth().Complete(ctx, st, betterauth.ExternalSignIn{Identity: id})
 			}),
 	)
 	return nil
@@ -344,7 +344,7 @@ func TestOAuthErrors(t *testing.T) {
 	if !errors.Is(err, &betterauth.OAuthError{Code: betterauth.OAuthNotLinked}) || errors.Is(err, &betterauth.OAuthError{Code: betterauth.OAuthNoCode}) || !errors.Is(err, db.ErrNotFound) {
 		t.Error("errors do not match by code and cause")
 	}
-	for code, want := range map[string]string{
+	for code, want := range map[betterauth.OAuthCode]string{
 		betterauth.OAuthNotLinked: "account not linked", betterauth.OAuthSignUpDisabled: "signup disabled", betterauth.OAuthEmailNotVerified: "email_not_verified",
 	} {
 		if got := (&betterauth.OAuthError{Code: code}).Text(); got != want {
@@ -358,7 +358,7 @@ func TestOAuthErrors(t *testing.T) {
 func TestOAuthStateSealed(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	start := oauthBegin(t, browser, "/link-social", "google", nil)
 	v, err := srv.Verifications.Get(t.Context(), "auth-state:"+start.query(t).Get("state"))
 	if err != nil {
@@ -397,7 +397,7 @@ func TestOAuthLogs(t *testing.T) {
 		c.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	})
 	srv.Google.ClientSecret = "client-secret-value"
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	user := oauthUser(t, browser)
 	var secrets []string
 	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {

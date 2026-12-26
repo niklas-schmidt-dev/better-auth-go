@@ -116,6 +116,8 @@ func TestDriver(t *testing.T, open func(t *testing.T, schema db.Schema, ids db.I
 			{"TxAfterUniqueViolation", testTxAfterUniqueViolation},
 			{"TxConcurrent", testTxConcurrent},
 			{"Canceled", testCanceled},
+			{"CanceledWait", testCanceledWait},
+			{"TxCanceled", testTxCanceled},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
@@ -1398,6 +1400,108 @@ func testCanceled(t *testing.T, s *suite) {
 		t.Errorf("begin: got %v, want context.Canceled", err)
 	}
 	equal(t, "rows", s.labels(t), "a")
+}
+
+// testCanceledWait gives up on a row that a transaction has changed.
+func testCanceledWait(t *testing.T, s *suite) {
+	id := s.insert(t, s.d, itemTable, row{"label": "a"})
+	rename := func(ctx context.Context, d db.Driver, label string) error {
+		_, _, err := update(ctx, d, &db.Update{Table: s.item, Set: assigns(s.item, row{"label": label}), One: true, Returning: cols(s.item, "id"),
+			Where: []db.Cond{s.itemCond("id", db.OpEq, id)}})
+		return err
+	}
+	tx := s.begin(t)
+	if err := rename(t.Context(), tx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	waited := func(what string, err error, start time.Time) {
+		t.Helper()
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, db.ErrTxConflict) {
+			t.Errorf("%s: got %v, want context.DeadlineExceeded or ErrTxConflict", what, err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("%s: gave up after %v", what, took)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// A backend may also let the first writer win when the other one commits.
+	overtaken := rename(ctx, s.d, "c")
+	if overtaken != nil {
+		waited("update", overtaken, start)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	if other, err := s.d.Begin(ctx); err != nil {
+		waited("begin", err, start)
+	} else {
+		err := rename(ctx, other, "d")
+		if err != nil {
+			waited("update in a transaction", err, start)
+		}
+		if err := other.Rollback(ctx); err != nil {
+			t.Errorf("rollback: %v", err)
+		}
+	}
+	switch err := tx.Commit(t.Context()); {
+	case overtaken == nil && !errors.Is(err, db.ErrTxConflict):
+		t.Errorf("both writers succeeded, %v", err)
+	case overtaken != nil && err != nil:
+		t.Errorf("commit: %v", err)
+	}
+	// The server may still have run the update "c" after the caller gave up. The
+	// other one belonged to a transaction that was not committed.
+	if got := s.labels(t); got != "c" && (got != "b" || overtaken == nil) {
+		t.Errorf("label = %q", got)
+	}
+	if err := rename(t.Context(), s.d, "e"); err != nil {
+		t.Errorf("update afterwards: %v", err)
+	}
+}
+
+// testTxCanceled cancels the request in the middle of a transaction. Nothing may
+// be stored, and no lock may stay behind.
+func testTxCanceled(t *testing.T, s *suite) {
+	s.begin(t).Rollback(t.Context())
+	for name, end := range map[string]func(ctx context.Context, tx db.Tx) error{
+		"rollback": func(ctx context.Context, tx db.Tx) error { return tx.Rollback(ctx) },
+		"commit": func(ctx context.Context, tx db.Tx) error {
+			if err := tx.Commit(ctx); !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("got %v, want context.Canceled", err)
+			}
+			return tx.Rollback(ctx)
+		},
+		"failed statement": func(ctx context.Context, tx db.Tx) error {
+			if _, err := s.tryInsert(ctx, tx, itemTable, nil); !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("insert: got %v, want context.Canceled", err)
+			}
+			return tx.Rollback(ctx)
+		},
+	} {
+		email := newID() + "@example.com"
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		tx, err := s.d.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.tryInsert(ctx, tx, ownerTable, row{"email": email}); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if err := end(ctx, tx); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		// The address is free again.
+		ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if _, err := s.tryInsert(ctx, s.d, ownerTable, row{"email": email}); err != nil {
+			t.Errorf("insert after the %s: %v", name, err)
+		}
+	}
+	equal(t, "rows", s.count(t, s.d, ownerTable), int64(3))
 }
 
 // testWholeTable covers statements without any predicate.

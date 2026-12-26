@@ -10,22 +10,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// UserAPI holds the endpoints for Users. Calls from Go need the credential of a
-// connection as well, see [betterauth.WithHeader].
-type UserAPI struct {
-	// CreateUser links the User to the user that Identity.Resolve names, or creates
-	// one. If the connection has an inactive User with the same external id, that
-	// one is replaced.
-	CreateUser *betterauth.Endpoint[CreateUserInput, *User]
-	GetUser    *betterauth.Endpoint[GetUserInput, *User]
-	ListUsers  *betterauth.Endpoint[ListInput, *List[*User]]
-	// ReplaceUser clears all attributes that the input does not have.
-	ReplaceUser *betterauth.Endpoint[ReplaceUserInput, *User]
-	PatchUser   *betterauth.Endpoint[PatchUserInput, *User]
-	// DeleteUser removes the User and its access, not the user of the application.
-	DeleteUser *betterauth.Endpoint[DeleteUserInput, betterauth.None]
-}
-
 // CreateUserInput describes a new User.
 type CreateUserInput struct {
 	UserBody
@@ -57,16 +41,14 @@ type DeleteUserInput struct {
 	UserID string `path:"userId"`
 }
 
-func newUserAPI(p *Plugin) UserAPI {
+func (p *Plugin) userEndpoints() {
 	read, write := p.authenticate(UsersRead), p.authenticate(UsersWrite)
-	return UserAPI{
-		CreateUser:  betterauth.NewEndpoint(spec("createSCIMUser", http.MethodPost, "/Users", "Create SCIM User", write), p.createUser),
-		GetUser:     betterauth.NewEndpoint(spec("getSCIMUser", http.MethodGet, "/Users/{userId}", "Get SCIM User", read), p.getUser),
-		ListUsers:   betterauth.NewEndpoint(spec("listSCIMUsers", http.MethodGet, "/Users", "List SCIM Users", read), p.listUsers),
-		ReplaceUser: betterauth.NewEndpoint(spec("replaceSCIMUser", http.MethodPut, "/Users/{userId}", "Replace SCIM User", write), p.replaceUser),
-		PatchUser:   betterauth.NewEndpoint(spec("patchSCIMUser", http.MethodPatch, "/Users/{userId}", "Patch SCIM User", write), p.patchUser),
-		DeleteUser:  betterauth.NewEndpoint(spec("deleteSCIMUser", http.MethodDelete, "/Users/{userId}", "Delete SCIM User", write), p.deleteUser),
-	}
+	p.API.CreateUser = betterauth.NewEndpoint(spec("createSCIMUser", http.MethodPost, "/Users", "Create SCIM User", write), p.createUser)
+	p.API.GetUser = betterauth.NewEndpoint(spec("getSCIMUser", http.MethodGet, "/Users/{userId}", "Get SCIM User", read), p.getUser)
+	p.API.ListUsers = betterauth.NewEndpoint(spec("listSCIMUsers", http.MethodGet, "/Users", "List SCIM Users", read), p.listUsers)
+	p.API.ReplaceUser = betterauth.NewEndpoint(spec("replaceSCIMUser", http.MethodPut, "/Users/{userId}", "Replace SCIM User", write), p.replaceUser)
+	p.API.PatchUser = betterauth.NewEndpoint(spec("patchSCIMUser", http.MethodPatch, "/Users/{userId}", "Patch SCIM User", write), p.patchUser)
+	p.API.DeleteUser = betterauth.NewEndpoint(spec("deleteSCIMUser", http.MethodDelete, "/Users/{userId}", "Delete SCIM User", write), p.deleteUser)
 }
 
 // caller returns the directory that sent the request.
@@ -107,7 +89,7 @@ func (p *Plugin) checkUserKeys(ctx context.Context, u *UserRow) error {
 }
 
 func (p *Plugin) checkEmail(ctx context.Context, address, userID string) error {
-	other, err := p.auth.Users.ByEmail(ctx, address)
+	other, err := p.Auth().Users.ByEmail(ctx, address)
 	if err == nil && other.ID != userID {
 		return taken("A Better Auth User already uses this email")
 	}
@@ -148,7 +130,7 @@ func orTaken(ctx context.Context, err error, check func(ctx context.Context) err
 // that decides on them. Nobody has proved to own a new address.
 func (p *Plugin) updateProfile(ctx context.Context, u *UserRow, at time.Time) error {
 	gone := conflict("The linked Better Auth User no longer exists")
-	user, err := p.auth.Users.Get(ctx, u.UserID)
+	user, err := p.Auth().Users.Get(ctx, u.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return gone
 	}
@@ -162,7 +144,7 @@ func (p *Plugin) updateProfile(ctx context.Context, u *UserRow, at time.Time) er
 	if user.Email != u.PrimaryEmail {
 		set["emailVerified"] = false
 	}
-	_, err = p.auth.Users.Update(ctx, user.ID, set)
+	_, err = p.Auth().Users.Update(ctx, user.ID, set)
 	if errors.Is(err, db.ErrNotFound) || errors.Is(err, betterauth.ErrCancelWrite) {
 		return gone
 	}
@@ -273,11 +255,11 @@ func (p *Plugin) linkUser(ctx context.Context, u *UserRow, link *Link) error {
 			return err
 		}
 		user := &betterauth.User{Email: u.PrimaryEmail, Name: u.DisplayName}
-		err := p.auth.Users.Create(ctx, user, betterauth.ProvisioningSource{Method: "scim"})
+		err := p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodSCIM})
 		u.UserID = user.ID
 		return err
 	}
-	user, err := p.auth.Users.Get(ctx, link.UserID)
+	user, err := p.Auth().Users.Get(ctx, link.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return conflict("The resolved Better Auth User does not exist")
 	}

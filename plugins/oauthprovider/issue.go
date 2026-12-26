@@ -319,7 +319,7 @@ func (i *issuance) refreshSession() string {
 
 // store writes the tokens in one transaction, together with what they replace.
 func (i *issuance) store(ctx context.Context) error {
-	return i.p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	return i.p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if i.claim != nil {
 			if err := i.claim(ctx); err != nil {
 				return err
@@ -350,7 +350,7 @@ func (i *issuance) storeRefreshToken(ctx context.Context) (id string, err error)
 	if !i.AuthTime.IsZero() {
 		row.AuthTime = &i.AuthTime
 	}
-	err = i.p.auth.DB().Insert(ctx, row)
+	err = i.p.Auth().DB().Insert(ctx, row)
 	return row.ID, err
 }
 
@@ -378,7 +378,7 @@ func (i *issuance) rotate(ctx context.Context) error {
 		}
 		set["rotationReplayResponse"], set["rotationReplayExpiresAt"] = replay, i.now.Add(interval)
 	}
-	_, err := i.p.auth.DB().Update[RefreshToken](ctx, set, db.Eq("id", i.parent.ID), db.Eq("revoked", nil))
+	_, err := i.p.Auth().DB().Update[RefreshToken](ctx, set, db.Eq("id", i.parent.ID), db.Eq("revoked", nil))
 	if errors.Is(err, db.ErrNotFound) {
 		return badRequest(codeInvalidGrant, "invalid refresh token")
 	}
@@ -386,7 +386,7 @@ func (i *issuance) rotate(ctx context.Context) error {
 }
 
 func (i *issuance) storeAccessToken(ctx context.Context, refreshID string) error {
-	conn := i.p.auth.DB()
+	conn := i.p.Auth().DB()
 	row := &AccessToken{
 		Token: i.accessToken, ClientID: i.Client.ClientID, SessionID: ptr(i.SessionID), ReferenceID: ptr(i.ReferenceID),
 		CodeID: ptr(i.codeID), Resources: i.Resources, UserInfo: i.userInfo, RefreshID: ptr(refreshID), CreatedAt: i.now,

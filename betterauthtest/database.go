@@ -67,30 +67,30 @@ func (o withoutSerialIDs) Open(ctx context.Context, opts db.OpenOptions) (db.Dri
 
 // servers are the databases that need a running server: the environment variable
 // with its address, and a function that returns an empty database.
-var servers = map[string]struct {
+var servers = map[Database]struct {
 	env    string
 	create func(ctx context.Context, tb testing.TB, dsn string) (db.Opener, error)
 }{
-	"postgres": {"BETTERAUTH_TEST_POSTGRES", newPostgres},
-	"mysql":    {"BETTERAUTH_TEST_MYSQL", newMySQL},
-	"mssql":    {"BETTERAUTH_TEST_MSSQL", newMSSQL},
-	"mongodb":  {"BETTERAUTH_TEST_MONGODB", newMongoDB},
+	Postgres: {"BETTERAUTH_TEST_POSTGRES", newPostgres},
+	MySQL:    {"BETTERAUTH_TEST_MYSQL", newMySQL},
+	MSSQL:    {"BETTERAUTH_TEST_MSSQL", newMSSQL},
+	MongoDB:  {"BETTERAUTH_TEST_MONGODB", newMongoDB},
 }
 
 // openTestDatabase returns an empty database that is dropped after the test.
-func openTestDatabase(tb testing.TB, name string) db.Opener {
+func openTestDatabase(tb testing.TB, name Database) db.Opener {
 	tb.Helper()
 	switch name {
-	case "", "sqlite":
+	case "", SQLite:
 		return &opener{create: func(context.Context) (db.Opener, error) {
 			pool, err := sql.Open("sqlite", ":memory:")
 			if err != nil {
 				return nil, err
 			}
 			tb.Cleanup(func() { _ = pool.Close() })
-			return sqlite.New(pool), nil
+			return sqlite.New(pool, sqlite.Options{}), nil
 		}}
-	case "memory":
+	case Memory:
 		return memory.New()
 	}
 	server, ok := servers[name]
@@ -126,7 +126,7 @@ func newPostgres(ctx context.Context, tb testing.TB, dsn string) (db.Opener, err
 		pool.Close()
 	})
 	_, err = pool.Exec(ctx, "CREATE SCHEMA "+schema)
-	return postgres.New(pool), err
+	return postgres.New(pool, postgres.Options{}), err
 }
 
 // newMySQL creates a database.
@@ -158,7 +158,7 @@ func newMySQL(ctx context.Context, tb testing.TB, dsn string) (db.Opener, error)
 			tb.Error(err)
 		}
 	})
-	return mysql.New(pool), nil
+	return mysql.New(pool, mysql.Options{}), nil
 }
 
 // newMSSQL takes one of the databases ba_test_1, ba_test_2 and so on and empties
@@ -212,7 +212,7 @@ EXEC sp_executesql @s`
 	pool.SetMaxOpenConns(4)
 	tb.Cleanup(func() { _ = pool.Close() })
 	_, err = pool.ExecContext(ctx, empty)
-	return mssql.New(pool), err
+	return mssql.New(pool, mssql.Options{}), err
 }
 
 func openMSSQL(u *url.URL) *sql.DB {
@@ -241,7 +241,7 @@ func newMongoDB(ctx context.Context, tb testing.TB, uri string) (db.Opener, erro
 			tb.Error(err)
 		}
 	})
-	return mongodb.New(database), nil
+	return mongodb.New(database, mongodb.Options{}), nil
 }
 
 // execOnce runs the statements and closes the pool.

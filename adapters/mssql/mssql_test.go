@@ -49,6 +49,11 @@ func TestMain(m *testing.M) {
 // newDB returns a pool for an empty database that no other test uses.
 func newDB(tb testing.TB, collate string) *sql.DB {
 	tb.Helper()
+	return open(tb, newDatabase(tb, collate))
+}
+
+func newDatabase(tb testing.TB, collate string) *url.URL {
+	tb.Helper()
 	dsn, err := url.Parse(sqldbtest.DSN(tb, "BETTERAUTH_TEST_MSSQL"))
 	if err != nil {
 		tb.Fatal(err)
@@ -60,6 +65,7 @@ func newDB(tb testing.TB, collate string) *sql.DB {
 	q.Set("database", name)
 	dsn.RawQuery = q.Encode()
 	pool := open(tb, dsn)
+	pool.SetMaxIdleConns(0) // it is needed at the end only
 	tb.Cleanup(func() {
 		// A database that cannot be emptied is not used again.
 		if _, err := pool.ExecContext(context.WithoutCancel(tb.Context()), empty); err != nil {
@@ -70,7 +76,7 @@ func newDB(tb testing.TB, collate string) *sql.DB {
 		defer databases.Unlock()
 		databases.free[collate] = append(databases.free[collate], name)
 	})
-	return pool
+	return dsn
 }
 
 func acquire(tb testing.TB, dsn *url.URL, collate string) string {
@@ -110,7 +116,7 @@ func open(tb testing.TB, dsn *url.URL) *sql.DB {
 func TestConformance(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T, schema db.Schema, ids db.IDs) db.Driver {
-		return sqldbtest.Open(t, mssql.New(newDB(t, utf8)), schema, ids)
+		return sqldbtest.Open(t, mssql.New(newDB(t, utf8), mssql.Options{}), schema, ids)
 	}
 	t.Run("Driver", func(t *testing.T) { dbtest.TestDriver(t, open) })
 	t.Run("Conn", func(t *testing.T) { dbtest.TestConn(t, open) })
@@ -118,14 +124,36 @@ func TestConformance(t *testing.T) {
 
 func TestQueries(t *testing.T) {
 	t.Parallel()
-	sqldbtest.TestQueries(t, mssql.New(newDB(t, "")))
+	sqldbtest.TestQueries(t, mssql.New(newDB(t, ""), mssql.Options{}))
+}
+
+func TestPool(t *testing.T) { // not parallel: it counts goroutines
+	dsn := newDatabase(t, utf8)
+	sqldbtest.TestPool(t, func(t *testing.T, conns int) sqldbtest.Pool {
+		pool := open(t, dsn)
+		pool.SetMaxOpenConns(conns)
+		if _, err := pool.ExecContext(t.Context(), empty); err != nil {
+			t.Fatal(err)
+		}
+		return sqldbtest.SQLPool(pool, mssql.New(pool, mssql.Options{}))
+	})
+}
+
+func TestSchemaChange(t *testing.T) {
+	t.Parallel()
+	pool := newDB(t, utf8)
+	sqldbtest.TestSchemaChange(t, sqldbtest.Database{Opener: mssql.New(pool, mssql.Options{}), Exec: sqldbtest.Exec(pool)},
+		[]string{"ALTER TABLE thing ADD extra varchar(20)"},
+		[]string{"ALTER TABLE thing ALTER COLUMN amount bigint"},
+		[]string{"DROP TABLE thing", "CREATE TABLE thing (extra varchar(20), amount int, label varchar(200), id varchar(36) primary key)"},
+	)
 }
 
 func TestMigrations(t *testing.T) {
 	t.Parallel()
 	sqldbtest.TestMigrations(t, "mssql", func(t *testing.T) sqldbtest.Database {
 		pool := newDB(t, "")
-		return sqldbtest.Database{Opener: mssql.New(pool), Exec: sqldbtest.Exec(pool)}
+		return sqldbtest.Database{Opener: mssql.New(pool, mssql.Options{}), Exec: sqldbtest.Exec(pool)}
 	})
 }
 
@@ -140,7 +168,7 @@ func name() *db.Table {
 func TestCodePage(t *testing.T) {
 	t.Parallel()
 	table := name()
-	d := sqldbtest.Open(t, mssql.New(newDB(t, " COLLATE SQL_Latin1_General_CP1_CI_AS")), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, mssql.New(newDB(t, " COLLATE SQL_Latin1_General_CP1_CI_AS"), mssql.Options{}), db.Schema{table}, db.RandomIDs)
 	if _, err := d.Insert(t.Context(), &db.Insert{Table: table, Values: []db.Assign{{Column: table.Columns[0], Value: "1"}, {Column: table.Columns[1], Value: "??@x"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +187,7 @@ func TestIndexSeek(t *testing.T) {
 	t.Parallel()
 	pool := newDB(t, " COLLATE SQL_Latin1_General_CP1_CI_AS")
 	table := name()
-	d := sqldbtest.Open(t, mssql.New(pool), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, mssql.New(pool, mssql.Options{}), db.Schema{table}, db.RandomIDs)
 	if _, err := d.Count(t.Context(), table, []db.Cond{{Column: table.Columns[0], Op: db.OpEq, Value: "marker"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +216,7 @@ func TestDeleteSession(t *testing.T) {
 	user := &db.Table{Key: "user", Name: "user", Columns: []*db.Column{id}}
 	session := &db.Table{Key: "session", Name: "session", Columns: []*db.Column{id, column("userId", "user", db.Cascade)}}
 	token := &db.Table{Key: "token", Name: "token", Columns: []*db.Column{id, column("userId", "user", db.Cascade), column("sessionId", "session", db.SetNull)}}
-	d := sqldbtest.Open(t, mssql.New(newDB(t, "")), db.Schema{user, session, token}, db.RandomIDs)
+	d := sqldbtest.Open(t, mssql.New(newDB(t, ""), mssql.Options{}), db.Schema{user, session, token}, db.RandomIDs)
 	for _, table := range []*db.Table{user, session, token} {
 		values := make([]db.Assign, len(table.Columns))
 		for i, c := range table.Columns {
@@ -227,12 +255,12 @@ func TestOtherSchema(t *testing.T) {
 	}
 	table := name()
 	table.Indexes = []db.Index{{Name: "user_name_uidx", Columns: []string{"name"}, Unique: true}}
-	d := sqldbtest.Open(t, mssql.New(pool), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, mssql.New(pool, mssql.Options{}), db.Schema{table}, db.RandomIDs)
 	if again := sqldbtest.Migrate(t, d); len(again) > 0 {
 		t.Errorf("second plan %q", again)
 	}
 }
 
 func Benchmark(b *testing.B) {
-	sqldbtest.Benchmark(b, mssql.New(newDB(b, "")))
+	sqldbtest.Benchmark(b, mssql.New(newDB(b, ""), mssql.Options{}))
 }

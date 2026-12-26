@@ -13,7 +13,11 @@ import (
 // {"code": ..., "message": ...} with an HTTP status.
 //
 // Errors are compared by code: errors.Is(err, ErrInvalidPassword) holds for
-// every Error with that code, whatever its status or message.
+// every Error with that code, whatever its status or message. The codes of the
+// core are the variables of this package that begin with Err. Handlers add the
+// status:
+//
+//	return nil, betterauth.ErrUserNotFound.WithStatus(http.StatusNotFound)
 type Error struct {
 	// Status is the HTTP status, 500 when it is 0.
 	Status  int
@@ -31,8 +35,8 @@ type Error struct {
 // and register them with [Registry.Errors].
 func NewError(code, message string) *Error { return &Error{Code: code, Message: message} }
 
-// With returns a copy of e with the given status.
-func (e *Error) With(status int) *Error {
+// WithStatus returns a copy of e with the given status.
+func (e *Error) WithStatus(status int) *Error {
 	c := *e
 	c.Status = status
 	return &c
@@ -122,8 +126,8 @@ func (e *Error) response() *Response {
 	return res
 }
 
-// Status returns an error with a status, a message and no code.
-func Status(status int, message string) *Error { return &Error{Status: status, Message: message} }
+// StatusError returns an error with a status, a message and no code.
+func StatusError(status int, message string) *Error { return &Error{Status: status, Message: message} }
 
 // redirect is returned as an error so that a handler can leave from any depth.
 type redirect struct{ location string }
@@ -144,56 +148,97 @@ func RedirectLocation(err error) (string, bool) {
 	return r.location, true
 }
 
-// The error codes of the core. Handlers add the status with [Error.With].
+// Refusals of a sign-in or a sign-up.
 var (
-	ErrAccountNotFound                      = NewError("ACCOUNT_NOT_FOUND", "Account not found")
-	ErrAsyncValidationNotSupported          = NewError("ASYNC_VALIDATION_NOT_SUPPORTED", "Async validation is not supported")
-	ErrBodyMustBeAnObject                   = NewError("BODY_MUST_BE_AN_OBJECT", "Body must be an object")
-	ErrCallbackURLRequired                  = NewError("CALLBACK_URL_REQUIRED", "callbackURL is required")
-	ErrChangeEmailDisabled                  = NewError("CHANGE_EMAIL_DISABLED", "Change email is disabled")
-	ErrCredentialAccountNotFound            = NewError("CREDENTIAL_ACCOUNT_NOT_FOUND", "Credential account not found")
-	ErrCrossSiteNavigationLoginBlocked      = NewError("CROSS_SITE_NAVIGATION_LOGIN_BLOCKED", "Cross-site navigation login blocked. This request appears to be a CSRF attack.")
-	ErrEmailAlreadyVerified                 = NewError("EMAIL_ALREADY_VERIFIED", "Email is already verified")
-	ErrEmailCanNotBeUpdated                 = NewError("EMAIL_CAN_NOT_BE_UPDATED", "Email can not be updated")
-	ErrEmailMismatch                        = NewError("EMAIL_MISMATCH", "Email mismatch")
-	ErrEmailNotVerified                     = NewError("EMAIL_NOT_VERIFIED", "Email not verified")
-	ErrFailedToCreateSession                = NewError("FAILED_TO_CREATE_SESSION", "Failed to create session")
-	ErrFailedToCreateUser                   = NewError("FAILED_TO_CREATE_USER", "Failed to create user")
-	ErrFailedToCreateVerification           = NewError("FAILED_TO_CREATE_VERIFICATION", "Unable to create verification")
-	ErrFailedToDeleteUser                   = NewError("FAILED_TO_DELETE_USER", "Failed to delete user")
-	ErrFailedToGetSession                   = NewError("FAILED_TO_GET_SESSION", "Failed to get session")
-	ErrFailedToGetUserInfo                  = NewError("FAILED_TO_GET_USER_INFO", "Failed to get user info")
-	ErrFailedToUnlinkLastAccount            = NewError("FAILED_TO_UNLINK_LAST_ACCOUNT", "You can't unlink your last account")
-	ErrFailedToUpdateUser                   = NewError("FAILED_TO_UPDATE_USER", "Failed to update user")
-	ErrFieldNotAllowed                      = NewError("FIELD_NOT_ALLOWED", "Field not allowed to be set")
-	ErrIDTokenNotSupported                  = NewError("ID_TOKEN_NOT_SUPPORTED", "id_token not supported")
-	ErrInvalidCallbackURL                   = NewError("INVALID_CALLBACK_URL", "Invalid callbackURL")
-	ErrInvalidEmail                         = NewError("INVALID_EMAIL", "Invalid email")
-	ErrInvalidEmailOrPassword               = NewError("INVALID_EMAIL_OR_PASSWORD", "Invalid email or password")
-	ErrInvalidErrorCallbackURL              = NewError("INVALID_ERROR_CALLBACK_URL", "Invalid errorCallbackURL")
-	ErrInvalidNewUserCallbackURL            = NewError("INVALID_NEW_USER_CALLBACK_URL", "Invalid newUserCallbackURL")
-	ErrInvalidOrigin                        = NewError("INVALID_ORIGIN", "Invalid origin")
-	ErrInvalidPassword                      = NewError("INVALID_PASSWORD", "Invalid password")
-	ErrInvalidRedirectURL                   = NewError("INVALID_REDIRECT_URL", "Invalid redirectURL")
-	ErrInvalidToken                         = NewError("INVALID_TOKEN", "Invalid token")
-	ErrInvalidUser                          = NewError("INVALID_USER", "Invalid user")
-	ErrLinkedAccountAlreadyExists           = NewError("LINKED_ACCOUNT_ALREADY_EXISTS", "Linked account already exists")
-	ErrMethodNotAllowedDeferSessionRequired = NewError("METHOD_NOT_ALLOWED_DEFER_SESSION_REQUIRED", "POST method requires deferSessionRefresh to be enabled in session config")
-	ErrMissingField                         = NewError("MISSING_FIELD", "Field is required")
-	ErrMissingOrNullOrigin                  = NewError("MISSING_OR_NULL_ORIGIN", "Missing or null Origin")
-	ErrPasswordAlreadySet                   = NewError("PASSWORD_ALREADY_SET", "User already has a password set")
-	ErrPasswordTooLong                      = NewError("PASSWORD_TOO_LONG", "Password too long")
-	ErrPasswordTooShort                     = NewError("PASSWORD_TOO_SHORT", "Password too short")
-	ErrProviderNotFound                     = NewError("PROVIDER_NOT_FOUND", "Provider not found")
-	ErrSessionExpired                       = NewError("SESSION_EXPIRED", "Session expired. Re-authenticate to perform this action.")
-	ErrSessionNotFresh                      = NewError("SESSION_NOT_FRESH", "Session is not fresh")
-	ErrSocialAccountAlreadyLinked           = NewError("SOCIAL_ACCOUNT_ALREADY_LINKED", "Social account already linked")
-	ErrTokenExpired                         = NewError("TOKEN_EXPIRED", "Token expired")
-	ErrUserAlreadyExists                    = NewError("USER_ALREADY_EXISTS", "User already exists.")
-	ErrUserAlreadyExistsUseAnotherEmail     = NewError("USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL", "User already exists. Use another email.")
-	ErrUserAlreadyHasPassword               = NewError("USER_ALREADY_HAS_PASSWORD", "User already has a password. Provide that to delete the account.")
-	ErrUserEmailNotFound                    = NewError("USER_EMAIL_NOT_FOUND", "User email not found")
-	ErrUserNotFound                         = NewError("USER_NOT_FOUND", "User not found")
-	ErrValidationError                      = NewError("VALIDATION_ERROR", "Validation Error")
-	ErrVerificationEmailNotEnabled          = NewError("VERIFICATION_EMAIL_NOT_ENABLED", "Verification email isn't enabled")
+	ErrInvalidEmail                     = NewError("INVALID_EMAIL", "Invalid email")
+	ErrInvalidEmailOrPassword           = NewError("INVALID_EMAIL_OR_PASSWORD", "Invalid email or password")
+	ErrEmailNotVerified                 = NewError("EMAIL_NOT_VERIFIED", "Email not verified")
+	ErrUserAlreadyExistsUseAnotherEmail = NewError("USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL", "User already exists. Use another email.")
+	ErrFailedToCreateUser               = NewError("FAILED_TO_CREATE_USER", "Failed to create user")
+	ErrFailedToCreateSession            = NewError("FAILED_TO_CREATE_SESSION", "Failed to create session")
 )
+
+// Passwords.
+var (
+	ErrInvalidPassword           = NewError("INVALID_PASSWORD", "Invalid password")
+	ErrPasswordTooShort          = NewError("PASSWORD_TOO_SHORT", "Password too short")
+	ErrPasswordTooLong           = NewError("PASSWORD_TOO_LONG", "Password too long")
+	ErrPasswordAlreadySet        = NewError("PASSWORD_ALREADY_SET", "User already has a password set")
+	ErrCredentialAccountNotFound = NewError("CREDENTIAL_ACCOUNT_NOT_FOUND", "Credential account not found")
+)
+
+// Sessions. ErrSessionNotFresh and ErrSessionExpired ask for a recent sign-in.
+var (
+	ErrFailedToGetSession                   = NewError("FAILED_TO_GET_SESSION", "Failed to get session")
+	ErrSessionNotFresh                      = NewError("SESSION_NOT_FRESH", "Session is not fresh")
+	ErrSessionExpired                       = NewError("SESSION_EXPIRED", "Session expired. Re-authenticate to perform this action.")
+	ErrMethodNotAllowedDeferSessionRequired = NewError("METHOD_NOT_ALLOWED_DEFER_SESSION_REQUIRED", "POST method requires deferSessionRefresh to be enabled in session config")
+)
+
+// Users, their addresses and mailed tokens.
+var (
+	ErrUserNotFound                = NewError("USER_NOT_FOUND", "User not found")
+	ErrInvalidUser                 = NewError("INVALID_USER", "Invalid user")
+	ErrFailedToUpdateUser          = NewError("FAILED_TO_UPDATE_USER", "Failed to update user")
+	ErrFailedToDeleteUser          = NewError("FAILED_TO_DELETE_USER", "Failed to delete user")
+	ErrEmailMismatch               = NewError("EMAIL_MISMATCH", "Email mismatch")
+	ErrEmailAlreadyVerified        = NewError("EMAIL_ALREADY_VERIFIED", "Email is already verified")
+	ErrEmailCanNotBeUpdated        = NewError("EMAIL_CAN_NOT_BE_UPDATED", "Email can not be updated")
+	ErrChangeEmailDisabled         = NewError("CHANGE_EMAIL_DISABLED", "Change email is disabled")
+	ErrVerificationEmailNotEnabled = NewError("VERIFICATION_EMAIL_NOT_ENABLED", "Verification email isn't enabled")
+	ErrFailedToCreateVerification  = NewError("FAILED_TO_CREATE_VERIFICATION", "Unable to create verification")
+	ErrInvalidToken                = NewError("INVALID_TOKEN", "Invalid token")
+	ErrTokenExpired                = NewError("TOKEN_EXPIRED", "Token expired")
+)
+
+// Identity providers and linked accounts. Flows with redirects report an [OAuthCode] instead.
+var (
+	ErrProviderNotFound           = NewError("PROVIDER_NOT_FOUND", "Provider not found")
+	ErrIDTokenNotSupported        = NewError("ID_TOKEN_NOT_SUPPORTED", "id_token not supported")
+	ErrFailedToGetUserInfo        = NewError("FAILED_TO_GET_USER_INFO", "Failed to get user info")
+	ErrUserEmailNotFound          = NewError("USER_EMAIL_NOT_FOUND", "User email not found")
+	ErrAccountNotFound            = NewError("ACCOUNT_NOT_FOUND", "Account not found")
+	ErrSocialAccountAlreadyLinked = NewError("SOCIAL_ACCOUNT_ALREADY_LINKED", "Social account already linked")
+	ErrFailedToUnlinkLastAccount  = NewError("FAILED_TO_UNLINK_LAST_ACCOUNT", "You can't unlink your last account")
+)
+
+// Requests that are refused before they reach an endpoint.
+var (
+	ErrInvalidOrigin                   = NewError("INVALID_ORIGIN", "Invalid origin")
+	ErrMissingOrNullOrigin             = NewError("MISSING_OR_NULL_ORIGIN", "Missing or null Origin")
+	ErrCrossSiteNavigationLoginBlocked = NewError("CROSS_SITE_NAVIGATION_LOGIN_BLOCKED", "Cross-site navigation login blocked. This request appears to be a CSRF attack.")
+	ErrInvalidCallbackURL              = NewError("INVALID_CALLBACK_URL", "Invalid callbackURL")
+	ErrInvalidErrorCallbackURL         = NewError("INVALID_ERROR_CALLBACK_URL", "Invalid errorCallbackURL")
+	ErrInvalidNewUserCallbackURL       = NewError("INVALID_NEW_USER_CALLBACK_URL", "Invalid newUserCallbackURL")
+	ErrInvalidRedirectURL              = NewError("INVALID_REDIRECT_URL", "Invalid redirectURL")
+	ErrCallbackURLRequired             = NewError("CALLBACK_URL_REQUIRED", "callbackURL is required")
+)
+
+// Input.
+var (
+	ErrValidationError = NewError("VALIDATION_ERROR", "Validation Error")
+	ErrMissingField    = NewError("MISSING_FIELD", "Field is required")
+	ErrFieldNotAllowed = NewError("FIELD_NOT_ALLOWED", "Field not allowed to be set")
+)
+
+// Codes that TypeScript declares and that no operation of this server returns.
+var (
+	errAsyncValidationNotSupported = NewError("ASYNC_VALIDATION_NOT_SUPPORTED", "Async validation is not supported")
+	errBodyMustBeAnObject          = NewError("BODY_MUST_BE_AN_OBJECT", "Body must be an object")
+	errLinkedAccountAlreadyExists  = NewError("LINKED_ACCOUNT_ALREADY_EXISTS", "Linked account already exists")
+	errUserAlreadyExists           = NewError("USER_ALREADY_EXISTS", "User already exists.")
+	errUserAlreadyHasPassword      = NewError("USER_ALREADY_HAS_PASSWORD", "User already has a password. Provide that to delete the account.")
+)
+
+func coreErrors() []*Error {
+	return []*Error{
+		ErrInvalidEmail, ErrInvalidEmailOrPassword, ErrEmailNotVerified, ErrUserAlreadyExistsUseAnotherEmail, ErrFailedToCreateUser, ErrFailedToCreateSession,
+		ErrInvalidPassword, ErrPasswordTooShort, ErrPasswordTooLong, ErrPasswordAlreadySet, ErrCredentialAccountNotFound,
+		ErrFailedToGetSession, ErrSessionNotFresh, ErrSessionExpired, ErrMethodNotAllowedDeferSessionRequired,
+		ErrUserNotFound, ErrInvalidUser, ErrFailedToUpdateUser, ErrFailedToDeleteUser, ErrEmailMismatch, ErrEmailAlreadyVerified, ErrEmailCanNotBeUpdated, ErrChangeEmailDisabled, ErrVerificationEmailNotEnabled, ErrFailedToCreateVerification, ErrInvalidToken, ErrTokenExpired,
+		ErrProviderNotFound, ErrIDTokenNotSupported, ErrFailedToGetUserInfo, ErrUserEmailNotFound, ErrAccountNotFound, ErrSocialAccountAlreadyLinked, ErrFailedToUnlinkLastAccount,
+		ErrInvalidOrigin, ErrMissingOrNullOrigin, ErrCrossSiteNavigationLoginBlocked, ErrInvalidCallbackURL, ErrInvalidErrorCallbackURL, ErrInvalidNewUserCallbackURL, ErrInvalidRedirectURL, ErrCallbackURLRequired,
+		ErrValidationError, ErrMissingField, ErrFieldNotAllowed,
+		errAsyncValidationNotSupported, errBodyMustBeAnObject, errLinkedAccountAlreadyExists, errUserAlreadyExists, errUserAlreadyHasPassword,
+	}
+}

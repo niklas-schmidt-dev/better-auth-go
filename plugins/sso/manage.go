@@ -129,7 +129,7 @@ type CertificateInfo struct {
 	Error              string `json:"error,omitzero"`
 }
 
-// ProviderList is the output of Plugin.ListProviders.
+// ProviderList is the output of API.ListProviders.
 type ProviderList struct {
 	Providers []ProviderInfo `json:"providers"`
 }
@@ -250,12 +250,12 @@ func (p *Plugin) managed(ctx context.Context, r *betterauth.Request, providerID 
 		allowed = m != nil && m.manages()
 	}
 	if !allowed {
-		return nil, betterauth.Status(http.StatusForbidden, "You don't have access to this provider")
+		return nil, betterauth.StatusError(http.StatusForbidden, "You don't have access to this provider")
 	}
 	return provider, nil
 }
 
-var errProviderNotFound = betterauth.Status(http.StatusNotFound, "Provider not found")
+var errProviderNotFound = betterauth.StatusError(http.StatusNotFound, "Provider not found")
 
 func (p *Plugin) getProvider(ctx context.Context, r *betterauth.Request, in *ProviderQuery) (*ProviderInfo, error) {
 	provider, err := p.managed(ctx, r, in.ProviderID)
@@ -267,7 +267,7 @@ func (p *Plugin) getProvider(ctx context.Context, r *betterauth.Request, in *Pro
 
 func (p *Plugin) listProviders(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*ProviderList, error) {
 	user := r.Session().User.ID
-	own, err := p.auth.DB().Find[Provider](ctx, db.Eq("userId", user), db.NoLimit())
+	own, err := p.Auth().DB().Find[Provider](ctx, db.Eq("userId", user), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +279,7 @@ func (p *Plugin) listProviders(ctx context.Context, r *betterauth.Request, _ *be
 			return nil, err
 		}
 		if len(ids) > 0 {
-			theirs, err := p.auth.DB().Find[Provider](ctx, db.In("organizationId", ids), db.NoLimit())
+			theirs, err := p.Auth().DB().Find[Provider](ctx, db.In("organizationId", ids), db.NoLimit())
 			if err != nil {
 				return nil, err
 			}
@@ -330,13 +330,13 @@ var builtInAccounts = []string{"credential", "email-otp", "magic-link", "phone-n
 // than an SSO provider. Whoever registered one with it could sign in to them, or
 // remove them with the provider.
 func (p *Plugin) reserved(ctx context.Context, r *betterauth.Request, id string) (bool, error) {
-	linking := &p.auth.Config().Account.Linking
-	taken := slices.Concat(builtInAccounts, p.auth.ProviderIDs(), linking.TrustedProviders)
+	linking := &p.Auth().Config().Account.Linking
+	taken := slices.Concat(builtInAccounts, p.Auth().ProviderIDs(), linking.TrustedProviders)
 	for i := range p.config.Providers {
 		taken = append(taken, p.config.Providers[i].ID)
 	}
 	if linking.TrustedProvidersFunc != nil {
-		trusted, err := linking.TrustedProvidersFunc(ctx, r.HTTP)
+		trusted, err := linking.TrustedProvidersFunc(ctx)
 		if err != nil {
 			return false, err
 		}
@@ -368,14 +368,14 @@ func (p *Plugin) mayRegister(ctx context.Context, u *betterauth.User) error {
 		}
 	}
 	if limit == 0 || p.config.DisableRegistration {
-		return betterauth.Status(http.StatusForbidden, "SSO provider registration is disabled")
+		return betterauth.StatusError(http.StatusForbidden, "SSO provider registration is disabled")
 	}
-	n, err := p.auth.DB().Count[Provider](ctx, db.Eq("userId", u.ID))
+	n, err := p.Auth().DB().Count[Provider](ctx, db.Eq("userId", u.ID))
 	if err != nil {
 		return err
 	}
 	if n >= limit {
-		return betterauth.Status(http.StatusForbidden, "You have reached the maximum number of SSO providers")
+		return betterauth.StatusError(http.StatusForbidden, "You have reached the maximum number of SSO providers")
 	}
 	return nil
 }
@@ -418,15 +418,15 @@ func (p *Plugin) registerProvider(ctx context.Context, r *betterauth.Request, in
 		case m == nil:
 			return nil, badRequest("You are not a member of the organization")
 		case !m.manages():
-			return nil, betterauth.Status(http.StatusForbidden, "You must be an organization owner or admin to register SSO providers")
+			return nil, betterauth.StatusError(http.StatusForbidden, "You must be an organization owner or admin to register SSO providers")
 		}
 		provider.OrganizationID = &in.OrganizationID
 	}
 	if reserved, err := p.reserved(ctx, r, in.ProviderID); err != nil {
 		return nil, err
 	} else if reserved {
-		p.auth.Logger().WarnContext(ctx, "registration of an SSO provider with a reserved id refused", "provider", in.ProviderID)
-		return nil, betterauth.Status(http.StatusUnprocessableEntity, "This providerId is reserved and cannot be used for an SSO provider")
+		p.Auth().Logger().WarnContext(ctx, "registration of an SSO provider with a reserved id refused", "provider", in.ProviderID)
+		return nil, betterauth.StatusError(http.StatusUnprocessableEntity, "This providerId is reserved and cannot be used for an SSO provider")
 	}
 	if existing, err := p.stored(ctx, db.Eq("providerId", in.ProviderID)); err != nil {
 		return nil, err
@@ -460,7 +460,7 @@ func (p *Plugin) registerProvider(ctx context.Context, r *betterauth.Request, in
 	return out, nil
 }
 
-var errProviderExists = betterauth.Status(http.StatusUnprocessableEntity, "SSO provider with this providerId already exists")
+var errProviderExists = betterauth.StatusError(http.StatusUnprocessableEntity, "SSO provider with this providerId already exists")
 
 // members returns the JSON object of a value.
 func members(v any) (map[string]any, error) {
@@ -549,7 +549,7 @@ func (p *Plugin) checkClientAuth(providerID, method, secret string) error {
 // registeredSAML checks a SAML provider and returns the configuration to store.
 func (p *Plugin) registeredSAML(in *RegisterInput) (*string, error) {
 	policy := p.config.policy()
-	if err := policy.CheckConfig(deref(in.SAML.SignatureAlgorithm), deref(in.SAML.DigestAlgorithm), p.auth.Logger()); err != nil {
+	if err := policy.CheckConfig(deref(in.SAML.SignatureAlgorithm), deref(in.SAML.DigestAlgorithm), p.Auth().Logger()); err != nil {
 		return nil, samlError(err)
 	}
 	m, err := members(in.SAML)
@@ -592,9 +592,9 @@ func (p *Plugin) insert(ctx context.Context, provider *Provider) (token string, 
 		provider.Extra[verifiedColumn] = false
 	}
 	inserted := false
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		inserted, vetoed, token = false, false, ""
-		if err := p.auth.DB().Insert(ctx, provider); err != nil {
+		if err := p.Auth().DB().Insert(ctx, provider); err != nil {
 			return err
 		}
 		inserted = true
@@ -602,7 +602,7 @@ func (p *Plugin) insert(ctx context.Context, provider *Provider) (token string, 
 			return nil
 		}
 		token = secret.RandomString(24)
-		err := p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: identifier, Value: token, ExpiresAt: time.Now().Add(domainTokenTTL)})
+		err := p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: identifier, Value: token, ExpiresAt: time.Now().Add(domainTokenTTL)})
 		if errors.Is(err, betterauth.ErrCancelWrite) {
 			vetoed = true
 			return errVerificationCanceled
@@ -618,11 +618,11 @@ func (p *Plugin) insert(ctx context.Context, provider *Provider) (token string, 
 		ctx := context.WithoutCancel(ctx)
 		keep := false
 		if token != "" && !vetoed {
-			v, lookupErr := p.auth.Verifications.Get(ctx, identifier)
+			v, lookupErr := p.Auth().Verifications.Get(ctx, identifier)
 			keep = lookupErr == nil && v.Value == token
 		}
 		if !keep {
-			if _, undoErr := p.auth.DB().Delete[Provider](ctx, db.Eq("id", provider.ID)); undoErr != nil {
+			if _, undoErr := p.Auth().DB().Delete[Provider](ctx, db.Eq("id", provider.ID)); undoErr != nil {
 				err = errors.Join(err, undoErr)
 			}
 		}
@@ -661,7 +661,7 @@ func (p *Plugin) guard(ctx context.Context, provider *Provider, m Mutation) erro
 	m.ID, m.ProviderID, m.OrganizationID, m.Reference = provider.ID, provider.ProviderID, provider.OrganizationID, *ref
 	if p.config.GuardMutation(ctx, &m) != nil {
 		// The error may contain details that are no business of the log.
-		p.auth.Logger().ErrorContext(ctx, "SSO provider mutation guard rejected the mutation")
+		p.Auth().Logger().ErrorContext(ctx, "SSO provider mutation guard rejected the mutation")
 		return ErrMutationRejected
 	}
 	return nil
@@ -674,7 +674,7 @@ func (p *Plugin) change(ctx context.Context, r *betterauth.Request, providerID s
 	if err != nil {
 		return err
 	}
-	return p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	return p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if p.config.GuardMutation != nil && !db.CanRollBack(ctx) {
 			return ErrMutationNeedsTransaction
 		}
@@ -694,7 +694,7 @@ func (p *Plugin) change(ctx context.Context, r *betterauth.Request, providerID s
 // "cređential" for the "credential" of all passwords.
 func (p *Plugin) deleteAccounts(ctx context.Context, providerID string) error {
 	var ids []string
-	for account, err := range p.auth.DB().All[betterauth.Account](ctx, db.Eq("providerId", providerID)) {
+	for account, err := range p.Auth().DB().All[betterauth.Account](ctx, db.Eq("providerId", providerID)) {
 		if err != nil {
 			return err
 		}
@@ -703,7 +703,7 @@ func (p *Plugin) deleteAccounts(ctx context.Context, providerID string) error {
 		}
 	}
 	for chunk := range slices.Chunk(ids, 500) { // older versions of SQLite bind 999 values
-		if _, err := p.auth.DB().Delete[betterauth.Account](ctx, db.In("id", chunk)); err != nil {
+		if _, err := p.Auth().DB().Delete[betterauth.Account](ctx, db.In("id", chunk)); err != nil {
 			return err
 		}
 	}
@@ -719,7 +719,7 @@ func (p *Plugin) deleteProvider(ctx context.Context, r *betterauth.Request, in *
 		if err := p.deleteAccounts(ctx, provider.ProviderID); err != nil {
 			return err
 		}
-		_, err := p.auth.DB().Delete[Provider](ctx, db.Eq("id", provider.ID))
+		_, err := p.Auth().DB().Delete[Provider](ctx, db.Eq("id", provider.ID))
 		return err
 	})
 	if err != nil {
@@ -777,16 +777,16 @@ func (p *Plugin) updateProvider(ctx context.Context, r *betterauth.Request, in *
 		if identity {
 			// Accounts are linked to the id of the provider. With another identity
 			// provider behind it, its users would get the accounts of these.
-			linked, err := p.auth.DB().Count[betterauth.Account](ctx, db.Eq("providerId", in.ProviderID))
+			linked, err := p.Auth().DB().Count[betterauth.Account](ctx, db.Eq("providerId", in.ProviderID))
 			if err != nil {
 				return err
 			}
 			if linked > 0 {
-				return betterauth.Status(http.StatusConflict, "Cannot change SSO provider identity fields while linked accounts exist")
+				return betterauth.StatusError(http.StatusConflict, "Cannot change SSO provider identity fields while linked accounts exist")
 			}
 		}
 		var err error
-		updated, err = p.auth.DB().Update[Provider](ctx, set, db.Eq("id", provider.ID))
+		updated, err = p.Auth().DB().Update[Provider](ctx, set, db.Eq("id", provider.ID))
 		return err
 	})
 	if err != nil {
@@ -845,7 +845,7 @@ func (p *Plugin) updatedSAML(provider *Provider, in *UpdateInput) (string, samlC
 		return "", none, err
 	}
 	policy := p.config.policy()
-	if err := policy.CheckConfig(deref(in.SAML.SignatureAlgorithm), deref(in.SAML.DigestAlgorithm), p.auth.Logger()); err != nil {
+	if err := policy.CheckConfig(deref(in.SAML.SignatureAlgorithm), deref(in.SAML.DigestAlgorithm), p.Auth().Logger()); err != nil {
 		return "", none, samlError(err)
 	}
 	current, err := rawConfig(provider.SAMLConfig)

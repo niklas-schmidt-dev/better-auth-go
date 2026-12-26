@@ -96,12 +96,59 @@ test("random values need the same length and alphabet", () => {
 	assert.equal(compareTraces(trace(), hex).length, 1);
 });
 
+/** A trace with one random value per step. */
+const codes = (key: string, values: string[]): Trace => ({ ...trace(1_800_000_000_000), outgoing: [], outbox: [], database: {}, steps: values.map((value) => ({ kind: "observation", label: "code", startedAt: 0, value: { [key]: value } })) });
+const draw = (alphabet: string, length: number, count: number) => Array.from({ length: count }, () => Array.from({ length }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join(""));
+const digits = "0123456789";
+const deviceCodes = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+test("a short random value may leave out a part of its alphabet", () => {
+	const equal = (key: string, x: string[], y: string[]) => assert.deepEqual(compareTraces(codes(key, x), codes(key, y)), [], `${x} and ${y}`);
+	equal("user_code", ["23456789"], ["ABCDEFGH"]);
+	equal("user_code", ["23456789"], ["ABCDEFG2"]);
+	equal("user_code", ["K7MNPQRS", "ABCDEFGH", "WXYZABCD"], ["XYZ23456", "23456789", "JKLMNPQ2"]);
+	equal("token", ["abcdefghijkm234567nopqrs"], ["ABCDEfghijkm234567nopqrs"]);
+	for (let i = 0; i < 100; i++) {
+		const states = () => [...draw(letters + "-_", 32, 1), ...draw("0123456789abcdef", 1500, 2), ...draw(letters + "-_", 32, 1)];
+		equal("state", states(), states());
+	}
+	for (let i = 0; i < 20_000; i++) equal("user_code", draw(deviceCodes, 8, 3), draw(deviceCodes, 8, 3));
+	for (let i = 0; i < 200; i++) equal("user_code", draw(deviceCodes, 8, 100), draw(deviceCodes, 8, 100));
+	for (const length of [8, 16, 20, 24, 32]) for (let i = 0; i < 5_000; i++) equal("code", draw(letters, length, 2), draw(letters, length, 2));
+});
+
+test("another alphabet is a difference", () => {
+	const lower = "abcdefghijklmnopqrstuvwxyz";
+	for (const [key, x, y] of [
+		["otp", draw(digits, 6, 1), ["ABCDEF"]],
+		["otp", draw(digits, 6, 1), ["12345a"]],
+		["user_code", draw(deviceCodes, 8, 3), draw(digits, 8, 3)],
+		["user_code", draw(digits, 8, 3), draw(deviceCodes, 8, 3)],
+		["token", draw(letters, 32, 1), draw("0123456789abcdef", 32, 1)],
+		["token", draw(letters, 32, 2), draw(lower + digits, 32, 2)],
+		["token", draw(letters, 24, 3), draw(lower + digits, 24, 3)],
+		["token", draw(letters, 24, 3), draw(letters.slice(0, 26) + digits, 24, 3)],
+	] as const) {
+		const differences = compareTraces(codes(key, [...x]), codes(key, [...y]));
+		assert.ok(differences.some((d) => d.note === "another alphabet"), `${key}: ${x} and ${y}: ${JSON.stringify(differences)}`);
+	}
+});
+
 test("claims inside tokens are compared", () => {
 	const other = trace() as any;
 	const [header, payload, signature] = other.steps[0].response.body.jwt.split(".");
 	const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
 	other.steps[0].response.body.jwt = [header, encode({ ...claims, admin: true }), signature].join(".");
 	assert.match(compareTraces(trace(), other)[0]!.where, /admin$/);
+});
+
+test("the signature of a cached session may repeat with its content", () => {
+	const cache = (...times: number[]) => codes("cookie", times.map((ms) => encode({ session: { updatedAt: 1_800_000_000_000 + ms }, signature: randomBytes(32).toString("base64url") })));
+	const same = cache(5);
+	same.steps.push(...same.steps);
+	assert.deepEqual(compareTraces(cache(5, 6), same), []);
+	const unsigned = codes("cookie", [encode({ session: { updatedAt: 1_800_000_000_000 }, signature: "" })]);
+	assert.equal(compareTraces(cache(5), unsigned).length, 1);
 });
 
 test("the order of rows and of server requests does not matter", () => {

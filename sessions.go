@@ -12,6 +12,7 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/keylock"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
@@ -31,12 +32,8 @@ type Sessions struct {
 	stored     bool // in the database
 	preserve   bool // rows stay when a session ends
 	revokedTTL time.Duration
-	users      keyedLock // guards what secondary storage holds about a user
+	users      keylock.Lock // guards what secondary storage holds about a user
 }
-
-// SessionLifetimer is implemented by plugins that create sessions with a longer
-// life than SessionConfig.ExpiresIn.
-type SessionLifetimer interface{ MaxSessionLifetime() time.Duration }
 
 const temporarySession = 24 * time.Hour
 
@@ -46,12 +43,7 @@ func newSessions(a *Auth) *Sessions {
 		a: a, w: newWriter(a, func(h *DatabaseHooks) Hooks[Session] { return h.Session }),
 		columns: a.sessionColumns,
 		stored:  a.kv == nil || c.StoreInDatabase, preserve: a.kv != nil && c.StoreInDatabase && c.PreserveInDatabase,
-		revokedTTL: max(c.ExpiresIn, temporarySession),
-	}
-	for _, p := range a.plugins {
-		if l, ok := p.(SessionLifetimer); ok {
-			s.revokedTTL = max(s.revokedTTL, l.MaxSessionLifetime())
-		}
+		revokedTTL: max(c.ExpiresIn, temporarySession, a.longestSession),
 	}
 	return s
 }
@@ -59,22 +51,23 @@ func newSessions(a *Auth) *Sessions {
 // authoritative reports whether the database knows which sessions exist.
 func (s *Sessions) authoritative() bool { return s.stored && !s.preserve }
 
-// CreateSession describes a new session.
-type CreateSession struct {
+// SessionParams describes a new session.
+type SessionParams struct {
 	UserID string
-	// Temporary ends the session with the browser, after at most a day.
-	Temporary bool
+	// SignInOptions tell [Request.StartSession], hooks and other plugins how the
+	// user has signed in.
+	SignInOptions
 	// Customize may change the session before it is stored, for example to set
 	// Extra columns. The token and expiry it sets are kept.
 	Customize func(s *Session)
 }
 
 // Create stores a new session. The client address and user agent come from the
-// request in ctx.
-func (s *Sessions) Create(ctx context.Context, in CreateSession) (*Session, error) {
+// request in ctx. The browser gets it from [Request.StartSession].
+func (s *Sessions) Create(ctx context.Context, in SessionParams) (*Session, error) {
 	t := now()
 	lifetime := s.a.config.Session.ExpiresIn
-	if in.Temporary {
+	if in.Temporary == On {
 		lifetime = temporarySession
 	}
 	address, agent := "", ""
@@ -92,6 +85,12 @@ func (s *Sessions) Create(ctx context.Context, in CreateSession) (*Session, erro
 	if in.Customize != nil {
 		in.Customize(v)
 		v.ID = "" // a session never takes over the id of another
+	}
+	if r, ok := RequestFrom(ctx); ok {
+		r.noteSignIn(v.Token, in.SignInOptions)
+	}
+	if in.Method != "" {
+		ctx = withSource(ctx, in.source())
 	}
 	err := s.w.create(ctx, v, func(ctx context.Context) error {
 		if s.stored {
@@ -230,12 +229,21 @@ func (s *Sessions) load(ctx context.Context, tokens []string, t time.Time, found
 	return nil
 }
 
-// ByUser returns the sessions of a user, optionally only those that have not
-// expired. Secondary storage never returns expired ones.
-func (s *Sessions) ByUser(ctx context.Context, userID string, activeOnly bool) ([]Session, error) {
+// ByUser returns the sessions of a user that have not expired.
+func (s *Sessions) ByUser(ctx context.Context, userID string) ([]Session, error) {
+	return s.byUser(ctx, userID, false)
+}
+
+// AllByUser also returns expired sessions that are still in the database.
+// Secondary storage keeps none.
+func (s *Sessions) AllByUser(ctx context.Context, userID string) ([]Session, error) {
+	return s.byUser(ctx, userID, true)
+}
+
+func (s *Sessions) byUser(ctx context.Context, userID string, expired bool) ([]Session, error) {
 	if s.authoritative() {
 		where := []db.Query{db.Eq("userId", userID), db.NoLimit()}
-		if activeOnly || s.a.kv != nil {
+		if !expired || s.a.kv != nil {
 			where = append(where, db.Gt("expiresAt", time.Now()))
 		}
 		return s.a.conn.Find[Session](ctx, where...)
@@ -272,7 +280,20 @@ func (s *Sessions) ByUser(ctx context.Context, userID string, activeOnly bool) (
 // Update changes a session. It returns db.ErrNotFound if the session has been
 // revoked.
 func (s *Sessions) Update(ctx context.Context, token string, set db.Patch) (*Session, error) {
-	return s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*Session, error) {
+	load := func(ctx context.Context) (*Session, error) {
+		if s.authoritative() {
+			return s.a.conn.First[Session](ctx, db.Eq("token", token))
+		}
+		c, err := s.cached(ctx, token)
+		if err == nil && (c == nil || !c.valid) {
+			err = db.ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &c.Session, nil
+	}
+	return s.w.update(ctx, set, load, func(ctx context.Context, set db.Patch) (*Session, error) {
 		if !s.stored {
 			return s.updateCached(ctx, token, func(v *Session) error { return v.apply(set, s.columns) })
 		}
@@ -562,7 +583,7 @@ func (s *Sessions) cache(ctx context.Context, v *Session) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := s.users.lock(ctx, v.UserID)
+	unlock, err := s.users.Acquire(ctx, v.UserID)
 	if err != nil {
 		return err
 	}
@@ -587,7 +608,7 @@ func (s *Sessions) updateCached(ctx context.Context, token string, change func(v
 	if c == nil || !c.valid {
 		return nil, db.ErrNotFound
 	}
-	unlock, err := s.users.lock(ctx, c.Session.UserID)
+	unlock, err := s.users.Acquire(ctx, c.Session.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +651,7 @@ func (s *Sessions) forget(ctx context.Context, token string) error {
 	if !c.valid {
 		return s.a.kv.Delete(ctx, token)
 	}
-	unlock, err := s.users.lock(ctx, c.Session.UserID)
+	unlock, err := s.users.Acquire(ctx, c.Session.UserID)
 	if err != nil {
 		return err
 	}
@@ -658,7 +679,7 @@ func (s *Sessions) revokeCached(ctx context.Context, userID string, refs []refer
 	}
 	cutoff := time.Now().UnixMilli()
 	return db.AfterCommitAlways(ctx, func(ctx context.Context) error {
-		unlock, err := s.users.lock(ctx, userID)
+		unlock, err := s.users.Acquire(ctx, userID)
 		if err != nil {
 			return err
 		}
@@ -718,7 +739,7 @@ func (s *Sessions) refreshUser(ctx context.Context, u *User) error {
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	unlock, err := s.users.lock(ctx, u.ID)
+	unlock, err := s.users.Acquire(ctx, u.ID)
 	if err != nil {
 		return err
 	}

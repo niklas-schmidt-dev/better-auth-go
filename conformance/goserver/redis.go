@@ -20,5 +20,5 @@ func openRedis(raw string) (db.KV, func(), error) {
 		return nil, nil, err
 	}
 	client := goredis.NewClient(opts)
-	return redis.New(client, redis.WithPrefix(prefix)), func() { _ = client.Close() }, nil
+	return redis.New(client, redis.Options{Prefix: prefix}), func() { _ = client.Close() }, nil
 }

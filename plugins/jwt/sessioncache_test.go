@@ -22,7 +22,7 @@ func startCached(t *testing.T, c jwt.Config, maxAge time.Duration) (*jwt.Plugin,
 	t.Helper()
 	c.SignSessionCache = true
 	return start(t, c, func(cfg *betterauth.Config) {
-		cfg.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWT, MaxAge: maxAge}
+		cfg.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWT, ExpiresIn: maxAge}
 	})
 }
 
@@ -37,7 +37,7 @@ func current(t *testing.T, c *betterauthtest.Client) *betterauth.SessionUser {
 func TestSessionCacheOfAnotherSession(t *testing.T) {
 	t.Parallel()
 	_, srv := startCached(t, jwt.Config{}, 0)
-	first, second := srv.SignedIn(t), srv.SignedIn(t)
+	first, second := srv.SignIn(t), srv.SignIn(t)
 	want := current(t, second).Session.Token
 	mixed := second.Clone()
 	mixed.SetCookie(cacheCookie, first.Cookie(cacheCookie))
@@ -51,7 +51,7 @@ func TestSessionCacheOfAnotherSession(t *testing.T) {
 func TestSessionCacheSignedWithSecret(t *testing.T) {
 	t.Parallel()
 	_, srv := startCached(t, jwt.Config{}, 0)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	token, err := jose.DecodeUnverified[map[string]any](browser.Cookie(cacheCookie))
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestSessionCacheSignedWithSecret(t *testing.T) {
 		c := browser.Clone()
 		c.SetCookie(cacheCookie, signed)
 		r := c.Get(t, "/get-session").Want(t, 200)
-		if got := r.Decode[betterauth.SessionUser](t); got.User.Name != betterauthtest.TestUser.Name {
+		if got := r.Decode[betterauth.SessionUser](t); got.User.Name != betterauthtest.TestUser().Name {
 			t.Errorf("%s: user %+v", name, got.User)
 		}
 		if replaced, _ := r.Cookie(cacheCookie); replaced.Value == signed || header(t, replaced.Value).Type != betterauth.SessionCacheTokenType {
@@ -81,7 +81,7 @@ func TestSessionCacheAcrossRotation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		p, srv := startCached(t, jwt.Config{Keys: jwt.Keys{RotationInterval: 10 * time.Minute, GracePeriod: time.Hour}}, 30*time.Minute)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		old := browser.Cookie(cacheCookie)
 		// Only the cookie can answer now.
 		if _, err := srv.DB().Delete[betterauth.Session](t.Context(), db.Ne("id", "")); err != nil {
@@ -124,7 +124,7 @@ func TestSessionCacheConfiguration(t *testing.T) {
 			c.SignSessionCache = true
 			a, err := betterauth.New(t.Context(), betterauth.Config{
 				BaseURL: origin, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{jwt.New(c)}, Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-				Session: betterauth.SessionConfig{CookieCache: betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWT, MaxAge: test.maxAge}},
+				Session: betterauth.SessionConfig{CookieCache: betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWT, ExpiresIn: test.maxAge}},
 			})
 			if a != nil {
 				defer a.Close(t.Context())

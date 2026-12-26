@@ -59,9 +59,19 @@ type OpenIDMetadata struct {
 	Prompts             []string         `json:"prompt_values_supported"`
 }
 
-// Metadata returns the discovery document for a request, as an OpenID provider or
-// a plain authorization server.
-func (p *Plugin) Metadata(ctx context.Context, r *betterauth.Request, openID bool) (*ServerMetadata, error) {
+// ServerMetadata returns the discovery document of RFC 8414 for a request.
+func (p *Plugin) ServerMetadata(ctx context.Context, r *betterauth.Request) (*ServerMetadata, error) {
+	return p.metadata(ctx, r, p.isOpenID())
+}
+
+// OpenIDMetadata returns the document of OpenID Connect Discovery for a request.
+func (p *Plugin) OpenIDMetadata(ctx context.Context, r *betterauth.Request) (*ServerMetadata, error) {
+	return p.metadata(ctx, r, true)
+}
+
+// metadata returns the discovery document of an OpenID provider or a plain
+// authorization server.
+func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID bool) (*ServerMetadata, error) {
 	c := &p.config
 	methods := c.Advertised.AuthMethods
 	for _, m := range methods {
@@ -170,7 +180,7 @@ func (p *Plugin) extendMetadata(ctx context.Context, r *betterauth.Request, m *S
 		for _, name := range slices.Sorted(maps.Keys(more)) {
 			if _, taken := m.Extra[name]; owned(name) || taken {
 				if _, ok := found[name]; taken && !ok {
-					p.auth.Logger().WarnContext(ctx, "two OAuth provider extensions contribute the same metadata and the first one wins", "member", name)
+					p.Auth().Logger().WarnContext(ctx, "two OAuth provider extensions contribute the same metadata and the first one wins", "member", name)
 				}
 				continue
 			}
@@ -183,14 +193,14 @@ func (p *Plugin) extendMetadata(ctx context.Context, r *betterauth.Request, m *S
 func (p *Plugin) isOpenID() bool { return slices.Contains(p.config.Scopes, scopeOpenID) }
 
 func (p *Plugin) serverConfig(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*ServerMetadata, error) {
-	return p.Metadata(ctx, r, p.isOpenID())
+	return p.ServerMetadata(ctx, r)
 }
 
 func (p *Plugin) openIDConfig(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*ServerMetadata, error) {
 	if !p.isOpenID() {
 		return nil, bare(http.StatusNotFound)
 	}
-	return p.Metadata(ctx, r, true)
+	return p.OpenIDMetadata(ctx, r)
 }
 
 const (
@@ -202,15 +212,30 @@ const (
 // serveMetadata answers requests for the discovery documents at their paths,
 // which are partly outside of the base path. RFC 8414 puts the path of the issuer
 // behind the well-known one, OpenID Connect Discovery before it.
-func (p *Plugin) serveMetadata(ctx context.Context, req *http.Request) (*http.Request, *betterauth.Response, error) {
+func (p *Plugin) serveMetadata(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r, ok := betterauth.RequestFrom(req.Context())
+		if !ok || !p.atMetadata(req, r) {
+			next.ServeHTTP(w, req)
+			return
+		}
+		res, err := MetadataResponse(req.Method, func() (any, error) { return p.metadata(req.Context(), r, p.isOpenID()) })
+		if err != nil {
+			p.Auth().ServeError(w, req, err)
+			return
+		}
+		res.ServeHTTP(w, req)
+	})
+}
+
+func (p *Plugin) atMetadata(req *http.Request, r *betterauth.Request) bool {
 	path := req.URL.EscapedPath()
 	if !strings.Contains(path, "/.well-known/") {
-		return nil, nil, nil
+		return false
 	}
-	if p.auth.Config().Advanced.IgnoreTrailingSlash {
+	if p.Auth().Config().Advanced.IgnoreTrailingSlash {
 		path = strings.TrimRight(path, "/")
 	}
-	r, _ := betterauth.RequestFrom(ctx)
 	issuerPath := ""
 	for _, candidate := range []string{p.configuredIssuer(r), r.BaseURL()} {
 		if u, err := netx.ParseURL(candidate); err == nil {
@@ -218,12 +243,7 @@ func (p *Plugin) serveMetadata(ctx context.Context, req *http.Request) (*http.Re
 			break
 		}
 	}
-	openID := p.isOpenID() && path == issuerPath+pathOpenIDConfig
-	if !openID && path != pathServerMetadata+issuerPath && path != issuerPath+pathServerMetadata {
-		return nil, nil, nil
-	}
-	res, err := MetadataResponse(req.Method, func() (any, error) { return p.Metadata(ctx, r, p.isOpenID()) })
-	return nil, res, err
+	return p.isOpenID() && path == issuerPath+pathOpenIDConfig || path == pathServerMetadata+issuerPath || path == issuerPath+pathServerMetadata
 }
 
 // MetadataResponse answers a request for a discovery document. Only GET and HEAD
@@ -269,7 +289,7 @@ func (p *Plugin) metadataHandler(e *betterauth.Endpoint[betterauth.None, *Server
 			if e, ok := err.(*betterauth.Error); ok && e.Status != 0 {
 				status = e.Status
 			} else {
-				p.auth.Logger().ErrorContext(req.Context(), "failed to build the OAuth server metadata", "error", err)
+				p.Auth().Logger().ErrorContext(req.Context(), "failed to build the OAuth server metadata", "error", err)
 			}
 			w.WriteHeader(status)
 			return

@@ -36,7 +36,7 @@ func (p *Plugin) withoutReserved(ctx context.Context, kind string, claims map[st
 	}
 	if len(dropped) > 0 {
 		slices.Sort(dropped)
-		p.auth.Logger().WarnContext(ctx, "dropped custom claims that only the OAuth provider may set", "token", kind, "claims", dropped)
+		p.Auth().Logger().WarnContext(ctx, "dropped custom claims that only the OAuth provider may set", "token", kind, "claims", dropped)
 	}
 	return out
 }

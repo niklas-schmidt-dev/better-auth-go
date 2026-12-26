@@ -17,7 +17,7 @@ import (
 )
 
 // ManagedConfig turns on the catalog: connections and their credentials live in
-// the database and are managed with the endpoints of [CatalogAPI]. It is on when
+// the database and are managed with the endpoints of [API]. It is on when
 // Secret is set.
 type ManagedConfig struct {
 	// Secret keys the digests under which tokens are stored. It has at least 32
@@ -150,7 +150,7 @@ func (c *ManagedCredentialRow) public(at time.Time) (*ManagedCredential, error) 
 func (c *ManagedCredentialRow) scopes() ([]Scope, error) {
 	var scopes []Scope
 	if err := jsonx.Unmarshal([]byte(c.Scopes), &scopes); err != nil || !validScopes(scopes) {
-		return nil, betterauth.Status(http.StatusInternalServerError, "Managed SCIM credential scope policy is invalid")
+		return nil, betterauth.StatusError(http.StatusInternalServerError, "Managed SCIM credential scope policy is invalid")
 	}
 	return scopes, nil
 }
@@ -205,10 +205,10 @@ type Policy struct {
 
 func (c *Policy) check() error {
 	if !c.ExpiresAt.After(time.Now()) {
-		return betterauth.Status(http.StatusBadRequest, "Managed SCIM credential expiry must be in the future")
+		return betterauth.StatusError(http.StatusBadRequest, "Managed SCIM credential expiry must be in the future")
 	}
 	if len(unique(c.Scopes)) != len(c.Scopes) {
-		return betterauth.Status(http.StatusBadRequest, "Managed SCIM credential scopes must be unique")
+		return betterauth.StatusError(http.StatusBadRequest, "Managed SCIM credential scopes must be unique")
 	}
 	return nil
 }
@@ -267,31 +267,14 @@ type RetireConnectionInput struct {
 	ActorID string `json:"actorId" check:"trim,nonempty,max=255"`
 }
 
-// CatalogAPI holds the operations of the catalog. They can only be called from Go,
-// and they trust the caller: check first that the current user may manage the
-// provisioning domain.
-type CatalogAPI struct {
-	CreateConnection *betterauth.Endpoint[CreateConnectionInput, *IssuedCredential]
-	ListConnections  *betterauth.Endpoint[ListConnectionsInput, *ConnectionList]
-	GetConnection    *betterauth.Endpoint[ConnectionRef, *ConnectionState]
-	RotateCredential *betterauth.Endpoint[RotateCredentialInput, *IssuedCredential]
-	RevokeCredential *betterauth.Endpoint[RevokeCredentialInput, *ConnectionState]
-	ListEvents       *betterauth.Endpoint[ListEventsInput, *EventList]
-	// RetireConnection ends a connection of the catalog for good. If another
-	// process is at work, or the call fails, call it again.
-	RetireConnection *betterauth.Endpoint[RetireConnectionInput, *RetiredConnection]
-}
-
-func newCatalogAPI(p *Plugin) CatalogAPI {
-	return CatalogAPI{
-		CreateConnection: betterauth.NewEndpoint(serverOnly("createSCIMManagedConnection", true), managed(p, true, p.createConnection)),
-		ListConnections:  betterauth.NewEndpoint(serverOnly("listSCIMManagedConnections", false), managed(p, false, p.listConnections)),
-		GetConnection:    betterauth.NewEndpoint(serverOnly("getSCIMManagedConnection", false), managed(p, false, p.getConnection)),
-		RotateCredential: betterauth.NewEndpoint(serverOnly("rotateSCIMManagedCredential", true), managed(p, true, p.rotateCredential)),
-		RevokeCredential: betterauth.NewEndpoint(serverOnly("revokeSCIMManagedCredential", false), managed(p, true, p.revokeCredential)),
-		ListEvents:       betterauth.NewEndpoint(serverOnly("listSCIMManagedConnectionEvents", false), managed(p, false, p.listEvents)),
-		RetireConnection: betterauth.NewEndpoint(serverOnly("decommissionSCIMManagedConnection", false), managed(p, true, p.retireConnection)),
-	}
+func (p *Plugin) catalogEndpoints() {
+	p.API.CreateConnection = betterauth.NewEndpoint(serverOnly("createSCIMManagedConnection", true), managed(p, true, p.createConnection))
+	p.API.ListConnections = betterauth.NewEndpoint(serverOnly("listSCIMManagedConnections", false), managed(p, false, p.listConnections))
+	p.API.GetConnection = betterauth.NewEndpoint(serverOnly("getSCIMManagedConnection", false), managed(p, false, p.getConnection))
+	p.API.RotateCredential = betterauth.NewEndpoint(serverOnly("rotateSCIMManagedCredential", true), managed(p, true, p.rotateCredential))
+	p.API.RevokeCredential = betterauth.NewEndpoint(serverOnly("revokeSCIMManagedCredential", false), managed(p, true, p.revokeCredential))
+	p.API.ListEvents = betterauth.NewEndpoint(serverOnly("listSCIMManagedConnectionEvents", false), managed(p, false, p.listEvents))
+	p.API.RetireConnection = betterauth.NewEndpoint(serverOnly("decommissionSCIMManagedConnection", false), managed(p, true, p.retireConnection))
 }
 
 func serverOnly(name string, noStore bool) betterauth.Spec {
@@ -307,15 +290,17 @@ func managed[In, Out any](p *Plugin, writes bool, f func(ctx context.Context, in
 			}
 		}
 		if !p.config.Managed.enabled() {
-			return out, betterauth.Status(http.StatusBadRequest, "SCIM managed connections are not configured")
+			return out, betterauth.StatusError(http.StatusBadRequest, "SCIM managed connections are not configured")
 		}
 		return f(ctx, in)
 	}
 }
 
-var errNoManagedConnection = betterauth.Status(http.StatusNotFound, "Managed SCIM connection not found")
+var errNoManagedConnection = betterauth.StatusError(http.StatusNotFound, "Managed SCIM connection not found")
 
-func managedConflict(message string) error { return betterauth.Status(http.StatusConflict, message) }
+func managedConflict(message string) error {
+	return betterauth.StatusError(http.StatusConflict, message)
+}
 
 func (p *Plugin) managedRow(ctx context.Context, ref ConnectionRef) (*ManagedConnectionRow, error) {
 	row, err := p.db().First[ManagedConnectionRow](ctx, db.Eq("connectionId", ref.ConnectionID), db.Eq("provisioningDomainId", ref.ProvisioningDomainID))
@@ -411,7 +396,7 @@ func (p *Plugin) createConnection(ctx context.Context, in *CreateConnectionInput
 		CreationRequestID: in.CreationRequestID, ConnectionID: managedConnectionPrefix + secret.RandomString(32),
 		ProvisioningDomainID: in.ProvisioningDomainID, Status: ManagedActive, Revision: 2, CreatedAt: at, CreatedBy: in.ActorID,
 	}
-	used := ErrCreationRequestUsed.With(http.StatusConflict)
+	used := ErrCreationRequestUsed.WithStatus(http.StatusConflict)
 	requested := db.Eq("creationRequestId", in.CreationRequestID)
 	err = p.db().InTx(ctx, func(ctx context.Context) error {
 		if n, err := p.db().Count[ManagedConnectionRow](ctx, requested); err != nil {

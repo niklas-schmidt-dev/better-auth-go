@@ -61,7 +61,7 @@ func (p *Plugin) organizationBySlug(ctx context.Context, slug string) (string, e
 	if !p.organizations {
 		return "", errNoOrganizations
 	}
-	o, err := p.auth.DB().First[organization](ctx, db.Eq("slug", slug))
+	o, err := p.Auth().DB().First[organization](ctx, db.Eq("slug", slug))
 	if errors.Is(err, db.ErrNotFound) {
 		return "", nil
 	}
@@ -76,7 +76,7 @@ func (p *Plugin) membership(ctx context.Context, organizationID, userID string) 
 	if !p.organizations {
 		return nil, errNoOrganizations
 	}
-	m, err := p.auth.DB().First[member](ctx, db.Eq("organizationId", organizationID), db.Eq("userId", userID))
+	m, err := p.Auth().DB().First[member](ctx, db.Eq("organizationId", organizationID), db.Eq("userId", userID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -86,7 +86,7 @@ func (p *Plugin) membership(ctx context.Context, organizationID, userID string) 
 // managedOrganizations returns the ids of the organizations whose providers the
 // user may manage.
 func (p *Plugin) managedOrganizations(ctx context.Context, userID string) ([]string, error) {
-	members, err := p.auth.DB().Find[member](ctx, db.Eq("userId", userID), db.NoLimit())
+	members, err := p.Auth().DB().Find[member](ctx, db.Eq("userId", userID), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func (p *Plugin) joinOrganization(ctx context.Context, in *Provisioning) error {
 		return err
 	}
 	// Whoever sent the invitation has chosen a role, which accepting it assigns.
-	invited, err := p.auth.DB().Count[invitation](ctx, db.Eq("organizationId", id), db.Eq("email", js.ToLower(user.Email)),
+	invited, err := p.Auth().DB().Count[invitation](ctx, db.Eq("organizationId", id), db.Eq("email", js.ToLower(user.Email)),
 		db.Eq("status", "pending"), db.Gt("expiresAt", time.Now()))
 	if invited > 0 || err != nil {
 		return err
@@ -122,7 +122,7 @@ func (p *Plugin) joinOrganization(ctx context.Context, in *Provisioning) error {
 			return err
 		}
 	}
-	return p.auth.DB().Insert(ctx, &member{OrganizationID: id, UserID: user.ID, Role: role, CreatedAt: time.Now()})
+	return p.Auth().DB().Insert(ctx, &member{OrganizationID: id, UserID: user.ID, Role: role, CreatedAt: time.Now()})
 }
 
 // joinByDomain does the same after a social sign-in, if the domain of the address
@@ -134,9 +134,9 @@ func (p *Plugin) joinByDomain(ctx context.Context, r *betterauth.Request) error 
 	if s == nil || p.config.Organizations.Disabled || !p.organizations || !p.config.DomainVerification.Enabled {
 		return nil
 	}
-	user, err := p.auth.Users.Get(ctx, s.User.ID) // the session may be older than a verification
+	user, err := p.Auth().Users.Get(ctx, s.User.ID) // the session may be older than a verification
 	if errors.Is(err, db.ErrNotFound) {
-		p.auth.Logger().ErrorContext(ctx, "cannot add a user to the organization of the email domain, since the user is gone", "user", s.User.ID)
+		p.Auth().Logger().ErrorContext(ctx, "cannot add a user to the organization of the email domain, since the user is gone", "user", s.User.ID)
 		return nil
 	}
 	if err != nil {
@@ -154,7 +154,7 @@ func (p *Plugin) joinByDomain(ctx context.Context, r *betterauth.Request) error 
 	provider := &providers[0]
 	for i := range providers {
 		if *providers[i].OrganizationID != *provider.OrganizationID {
-			p.auth.Logger().WarnContext(ctx, "a verified domain belongs to several organizations, so the user is added to none", "domain", domain, "user", user.ID)
+			p.Auth().Logger().WarnContext(ctx, "a verified domain belongs to several organizations, so the user is added to none", "domain", domain, "user", user.ID)
 			return nil
 		}
 	}
@@ -185,7 +185,7 @@ func (p *Plugin) byDomain(ctx context.Context, domain string, where ...db.Query)
 		return nil, nil
 	}
 	var found []Provider
-	for provider, err := range p.auth.DB().All[Provider](ctx, append(where, db.Or(candidates...))...) {
+	for provider, err := range p.Auth().DB().All[Provider](ctx, append(where, db.Or(candidates...))...) {
 		if err != nil {
 			return nil, err
 		}

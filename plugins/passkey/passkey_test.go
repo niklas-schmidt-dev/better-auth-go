@@ -86,7 +86,7 @@ func stored(t *testing.T, srv *betterauthtest.Instance) []passkey.Passkey {
 func TestRegisterAndSignIn(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, passkey.Config{})
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	d := newAuthenticator(t, passkey.ES256)
 	d.aaguid = []byte{0xea, 0x9b, 0x8d, 0x66, 0x4d, 0x01, 0x1d, 0x21, 0x3c, 0xe4, 0xb6, 0xb4, 0x8c, 0xb5, 0x75, 0xd4}
 
@@ -107,7 +107,7 @@ func TestRegisterAndSignIn(t *testing.T) {
 	if s := r.Want(t, 200).Decode[betterauth.GetSessionResult](t); s.User.ID != user.ID || s.Session.UserID != user.ID {
 		t.Errorf("signed in as %+v", s)
 	}
-	if s := current(t, c); s == nil || s.User.Email != betterauthtest.TestUser.Email {
+	if s := current(t, c); s == nil || s.User.Email != betterauthtest.TestUser().Email {
 		t.Errorf("session %+v", s)
 	}
 	if n := stored(t, srv)[0].Counter; n != 1 {
@@ -128,7 +128,7 @@ func TestRegisterAndSignIn(t *testing.T) {
 func TestCreationOptions(t *testing.T) {
 	t.Parallel()
 	srv, p := newServer(t, passkey.Config{}, func(c *betterauth.Config) { c.AppName = "Example" })
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	r := c.Get(t, "/passkey/generate-register-options").Want(t, 200)
 	o := r.Decode[object](t)
 	challenge, _ := base64.RawURLEncoding.DecodeString(o["challenge"].(string))
@@ -164,7 +164,7 @@ func TestCreationOptions(t *testing.T) {
 	}
 	c.Get(t, "/passkey/generate-register-options?authenticatorAttachment=usb").WantError(t, 400, betterauth.ErrValidationError)
 	srv.Client().Get(t, "/passkey/generate-register-options").Want(t, 401)
-	if o, err := p.RegistrationOptions.Call(t.Context(), passkey.RegistrationOptionsInput{}, betterauth.WithHeader(c.Header())); err != nil || o.Challenge == "" {
+	if o, err := p.API.RegistrationOptions.Call(t.Context(), passkey.RegistrationOptionsInput{}, betterauth.WithHeader(c.Header())); err != nil || o.Challenge == "" {
 		t.Errorf("RegistrationOptions = %+v, %v", o, err)
 	}
 }
@@ -178,7 +178,7 @@ func TestRequestOptions(t *testing.T) {
 	if want := (object{"rpId": "example.com", "timeout": 60000.0, "userVerification": "preferred"}); !reflect.DeepEqual(o, want) {
 		t.Errorf("options %v, want %v", o, want)
 	}
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	if o := authenticationOptions(t, c); o.AllowCredentials != nil {
 		t.Errorf("credentials %v of a user without passkeys", o.AllowCredentials)
 	}
@@ -187,7 +187,7 @@ func TestRequestOptions(t *testing.T) {
 	if o := authenticationOptions(t, c); !reflect.DeepEqual(o.AllowCredentials, []passkey.CredentialDescriptor{{ID: d.credentialID(), Transports: []string{"internal", "hybrid"}, Type: "public-key"}}) {
 		t.Errorf("credentials %v", o.AllowCredentials)
 	}
-	if o, err := p.AuthenticationOptions.Call(t.Context(), betterauth.None{}); err != nil || o.RPID != "example.com" {
+	if o, err := p.API.AuthenticationOptions.Call(t.Context(), betterauth.None{}); err != nil || o.RPID != "example.com" {
 		t.Errorf("AuthenticationOptions = %+v, %v", o, err)
 	}
 }
@@ -200,7 +200,7 @@ func TestExtensions(t *testing.T) {
 		Registration:   passkey.Registration{Extensions: passkey.Extensions{"largeBlob": largeBlob, "credProps": false}},
 		Authentication: passkey.Authentication{ExtensionsFunc: func(context.Context) (passkey.Extensions, error) { return passkey.Extensions{"appid": "x"}, nil }},
 	})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	o := registrationOptions(t, c, "")
 	if !reflect.DeepEqual(o.Extensions, passkey.Extensions{"largeBlob": largeBlob, "credProps": true}) {
 		t.Errorf("extensions %v", o.Extensions)
@@ -224,7 +224,7 @@ func TestAlgorithms(t *testing.T) {
 			}
 			srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: algorithms}})
 			d := newAuthenticator(t, a)
-			register(t, srv.SignedIn(t), d)
+			register(t, srv.SignIn(t), d)
 			c, r := signIn(t, srv, d, situation{})
 			if r.Want(t, 200); current(t, c) == nil {
 				t.Error("not signed in")
@@ -236,7 +236,7 @@ func TestAlgorithms(t *testing.T) {
 	t.Run("configured", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: []passkey.Algorithm{passkey.RS256, passkey.ES512}}})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		o := registrationOptions(t, c, "")
 		if len(o.PubKeyCredParams) != 2 || o.PubKeyCredParams[0].Algorithm != passkey.RS256 || o.PubKeyCredParams[1].Algorithm != passkey.ES512 {
 			t.Errorf("offered %v", o.PubKeyCredParams)
@@ -247,17 +247,17 @@ func TestAlgorithms(t *testing.T) {
 	t.Run("not accepted by default", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		verifyRegistration(t, c, newAuthenticator(t, passkey.ES384).create(registrationOptions(t, c, "").Challenge, situation{})).WantError(t, 400, passkey.ErrRegistrationFailed)
 	})
 	// A narrower list does not lock out existing passkeys.
 	t.Run("narrowed later", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: []passkey.Algorithm{passkey.EdDSA, passkey.ES256}}})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		d := newAuthenticator(t, passkey.ES512)
 		other, _ := newServer(t, passkey.Config{})
-		c := other.SignedIn(t)
+		c := other.SignIn(t)
 		pk := register(t, c, d)
 		pk.UserID = current(t, browser).User.ID
 		if err := srv.DB().Insert(t.Context(), &pk); err != nil {
@@ -271,7 +271,7 @@ func TestAlgorithms(t *testing.T) {
 func TestRefusedRegistration(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, passkey.Config{Selection: passkey.Selection{UserVerification: passkey.Required}})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	for name, s := range map[string]situation{
 		"other origin": {origin: "https://evil.example.com"}, "origin in capitals": {origin: "HTTP://localhost:3000"}, "origin with a slash": {origin: "http://localhost:3000/"},
 		"other relying party": {rpID: "evil.example.com"}, "other challenge": {challenge: "AAAA"}, "other ceremony": {ceremony: "webauthn.get"},
@@ -314,7 +314,7 @@ func TestRefusedRegistration(t *testing.T) {
 func TestRefusedAuthentication(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, passkey.Config{Selection: passkey.Selection{UserVerification: passkey.Required}})
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	d := newAuthenticator(t, passkey.ES256)
 	d.counter = 10
 	register(t, browser, d)
@@ -386,7 +386,7 @@ func TestUserVerification(t *testing.T) {
 		t.Run(or(string(tt.policy), "default")+map[bool]string{true: " verified", false: " not verified"}[tt.verified], func(t *testing.T) {
 			t.Parallel()
 			srv, _ := newServer(t, passkey.Config{Selection: passkey.Selection{UserVerification: tt.policy}})
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			s := situation{flags: userPresent}
 			if tt.verified {
 				s.flags |= userVerified
@@ -414,10 +414,10 @@ func TestChallenge(t *testing.T) {
 	t.Run("single use", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		d := newAuthenticator(t, passkey.ES256)
 		response := d.create(registrationOptions(t, browser, "").Challenge, situation{})
-		srv.SignedIn(t).Post(t, "/passkey/verify-registration", object{"response": response}).WantError(t, 400, passkey.ErrChallengeNotFound) // without the cookie
+		srv.SignIn(t).Post(t, "/passkey/verify-registration", object{"response": response}).WantError(t, 400, passkey.ErrChallengeNotFound) // without the cookie
 		verifyRegistration(t, browser, response).Want(t, 200)
 		verifyRegistration(t, browser, response).WantError(t, 400, passkey.ErrChallengeNotFound)
 		c := srv.Client()
@@ -434,7 +434,7 @@ func TestChallenge(t *testing.T) {
 	t.Run("one ceremony", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AllowSignedOut: true, ResolveUser: resolve("resolved-user-id")}})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		d := newAuthenticator(t, passkey.ES256)
 		register(t, browser, d)
 		verifyAuthentication(t, browser, d.get(registrationOptions(t, browser, "").Challenge, situation{})).WantError(t, 400, passkey.ErrChallengeNotFound)
@@ -449,7 +449,7 @@ func TestChallenge(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, _ := newServer(t, passkey.Config{})
 			time.Sleep(6 * time.Minute) // a deadline must not count from the start of the server
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			d := newAuthenticator(t, passkey.ES256)
 			create := registrationOptions(t, browser, "").Challenge
 			time.Sleep(5*time.Minute - time.Second)
@@ -472,7 +472,7 @@ func TestChallenge(t *testing.T) {
 		srv, _ := newServer(t, passkey.Config{}, func(c *betterauth.Config) {
 			c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error { return betterauth.ErrCancelWrite }
 		})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		for _, path := range []string{"/passkey/generate-register-options", "/passkey/generate-authenticate-options"} {
 			if r := c.Get(t, path).WantError(t, 500, betterauth.ErrFailedToCreateVerification); len(r.Cookies()) != 0 {
 				t.Errorf("%s sets %v", path, r.Cookies())
@@ -482,7 +482,7 @@ func TestChallenge(t *testing.T) {
 	t.Run("own cookie", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{ChallengeCookie: "my-app-passkey"})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		register(t, c, newAuthenticator(t, passkey.ES256))
 		if c.Cookie("better-auth.my-app-passkey") == "" {
 			t.Errorf("cookies %v", c.CookieNames())
@@ -503,10 +503,10 @@ func TestConcurrentUse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			srv := betterauthtest.Options{Database: tt.database}.New(t, func(c *betterauth.Config) {
+			srv := betterauthtest.Options{Database: betterauthtest.Database(tt.database)}.New(t, func(c *betterauth.Config) {
 				c.Plugins = append(c.Plugins, passkey.New(passkey.Config{}))
 			}, tt.configure)
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			d := newAuthenticator(t, passkey.ES256)
 			// together sends one response many times and returns the number of successes.
 			together := func(c *betterauthtest.Client, send func(c *betterauthtest.Client) *betterauthtest.Reply) int {
@@ -552,7 +552,7 @@ func TestClonedAuthenticator(t *testing.T) {
 			var arrived sync.WaitGroup
 			const clones = 4
 			arrived.Add(clones)
-			srv := betterauthtest.Options{Database: database}.New(t, func(c *betterauth.Config) {
+			srv := betterauthtest.Options{Database: betterauthtest.Database(database)}.New(t, func(c *betterauth.Config) {
 				c.Plugins = append(c.Plugins, passkey.New(passkey.Config{Authentication: passkey.Authentication{AfterVerify: func(context.Context, *passkey.VerifiedAuthentication) error {
 					arrived.Done()
 					arrived.Wait() // until all have passed the check
@@ -560,7 +560,7 @@ func TestClonedAuthenticator(t *testing.T) {
 				}}}))
 			})
 			d := newAuthenticator(t, passkey.ES256)
-			register(t, srv.SignedIn(t), d)
+			register(t, srv.SignIn(t), d)
 			var wg sync.WaitGroup
 			var mu sync.Mutex
 			statuses := map[int]int{}
@@ -605,7 +605,7 @@ func TestRegistrationNeedsSession(t *testing.T) {
 	t.Run("revoked before the options", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{}, cookieCache)
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		revoke(t, srv, c)
 		if current(t, c.Clone()) == nil {
 			t.Fatal("the cookie cache is off")
@@ -616,7 +616,7 @@ func TestRegistrationNeedsSession(t *testing.T) {
 		t.Run("revoked before the end, "+name, func(t *testing.T) {
 			t.Parallel()
 			srv, _ := newServer(t, config, cookieCache)
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			response := newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{})
 			revoke(t, srv, c)
 			verifyRegistration(t, c, response).Want(t, 401)
@@ -628,7 +628,7 @@ func TestRegistrationNeedsSession(t *testing.T) {
 	t.Run("same session", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{Registration: signedOut})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		challenge := registrationOptions(t, c, "").Challenge
 		token, _, _ := strings.Cut(c.Cookie("better-auth.session_token"), ".")
 		rows, err := srv.DB().Find[betterauth.Verification](t.Context())
@@ -643,15 +643,15 @@ func TestRegistrationNeedsSession(t *testing.T) {
 	t.Run("another session", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{Registration: signedOut})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		challenge := registrationOptions(t, c, "").Challenge
-		c.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+		c.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 		verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(challenge, situation{})).WantError(t, 401, passkey.ErrSessionRequired)
 	})
 	t.Run("another user", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		challenge := registrationOptions(t, c, "").Challenge
 		c.SignUp(t, betterauthtest.Credentials{Name: "Eve", Email: "eve@example.com", Password: "password-1234"})
 		verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(challenge, situation{})).WantError(t, 401, passkey.ErrNotAllowed)
@@ -660,7 +660,7 @@ func TestRegistrationNeedsSession(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv, _ := newServer(t, passkey.Config{})
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			time.Sleep(25 * time.Hour)
 			if r := c.Get(t, "/passkey/generate-register-options").WantError(t, 403, betterauth.ErrSessionNotFresh); len(r.Cookies()) != 0 {
 				t.Errorf("a refusal sets %v", r.Cookies())
@@ -723,7 +723,7 @@ func TestSignUpWithPasskey(t *testing.T) {
 		code   string
 	}{
 		"session canceled": {betterauth.ErrCancelWrite, 500, "UNABLE_TO_CREATE_SESSION"},
-		"session refused":  {betterauth.NewError("SESSION_BLOCKED", "session blocked").With(403), 403, "SESSION_BLOCKED"},
+		"session refused":  {betterauth.NewError("SESSION_BLOCKED", "session blocked").WithStatus(403), 403, "SESSION_BLOCKED"},
 		"session failed":   {errors.New("no database"), 500, "FAILED_TO_VERIFY_REGISTRATION"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -762,7 +762,7 @@ func TestResolveUser(t *testing.T) {
 	c := passkey.Registration{AllowSignedOut: true}
 	srv, _ := newServer(t, passkey.Config{Registration: c})
 	srv.Client().Get(t, "/passkey/generate-register-options").WantError(t, 400, passkey.ErrResolveUserRequired)
-	register(t, srv.SignedIn(t), newAuthenticator(t, passkey.ES256)) // a session is enough
+	register(t, srv.SignIn(t), newAuthenticator(t, passkey.ES256)) // a session is enough
 
 	var passed []string
 	user, fail := passkey.User{}, error(nil)
@@ -775,7 +775,7 @@ func TestResolveUser(t *testing.T) {
 		user = invalid
 		srv.Client().Get(t, "/passkey/generate-register-options").WantError(t, 400, passkey.ErrResolvedUserInvalid)
 	}
-	fail = betterauth.NewError("INVITATION_EXPIRED", "Ask for another one").With(403)
+	fail = betterauth.NewError("INVITATION_EXPIRED", "Ask for another one").WithStatus(403)
 	if r := srv.Client().Get(t, "/passkey/generate-register-options?context=token").Want(t, 403); r.Code() != "INVITATION_EXPIRED" {
 		t.Errorf("reply %s", r.Body)
 	}
@@ -783,7 +783,7 @@ func TestResolveUser(t *testing.T) {
 		t.Errorf("contexts %q", passed)
 	}
 	user, fail = passkey.User{ID: "new", Name: "new@example.com", DisplayName: "New User"}, nil
-	if o, err := p.RegistrationOptions.Call(t.Context(), passkey.RegistrationOptionsInput{}); err != nil || o.User.DisplayName != "New User" {
+	if o, err := p.API.RegistrationOptions.Call(t.Context(), passkey.RegistrationOptionsInput{}); err != nil || o.User.DisplayName != "New User" {
 		t.Errorf("RegistrationOptions = %+v, %v", o, err)
 	}
 }
@@ -796,12 +796,12 @@ func TestAfterRegistration(t *testing.T) {
 		calls := 0
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AfterVerify: func(_ context.Context, v *passkey.VerifiedRegistration) (passkey.Assignment, error) {
 			calls++
-			if v.Passkey.CredentialID != v.Response["id"] || v.AttestationFormat != "none" || !v.UserVerified || v.User.Name != betterauthtest.TestUser.Email {
+			if v.Passkey.CredentialID != v.Response["id"] || v.AttestationFormat != "none" || !v.UserVerified || v.User.Name != betterauthtest.TestUser().Email {
 				t.Errorf("registration %+v", v)
 			}
 			return passkey.Assignment{Name: passkey.AuthenticatorName(*v.Passkey.AAGUID)}, nil
 		}}})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		for sent, want := range map[string]string{"": "Google Password Manager", "   ": "Google Password Manager", "Explicit Name": "Explicit Name"} {
 			d := newAuthenticator(t, passkey.ES256)
 			d.aaguid = google
@@ -820,7 +820,7 @@ func TestAfterRegistration(t *testing.T) {
 	t.Run("no name", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		for _, more := range [][]string{nil, {"name", "   "}} {
 			d := newAuthenticator(t, passkey.ES256)
 			d.aaguid = google
@@ -840,7 +840,7 @@ func TestAfterRegistration(t *testing.T) {
 				return passkey.Assignment{UserID: owner}, nil
 			},
 		}})
-		owner = current(t, srv.SignedIn(t)).User.ID
+		owner = current(t, srv.SignIn(t)).User.ID
 		c := srv.Client()
 		pk := verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "?context=link-token").Challenge, situation{})).Want(t, 200).Decode[passkey.Passkey](t)
 		if pk.UserID != owner || passed != "link-token" {
@@ -877,7 +877,7 @@ func TestAfterRegistration(t *testing.T) {
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AfterVerify: func(context.Context, *passkey.VerifiedRegistration) (passkey.Assignment, error) {
 			return passkey.Assignment{}, errors.New("database unavailable")
 		}}})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		r := verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{})).WantError(t, 500, passkey.ErrRegistrationFailed)
 		if strings.Contains(string(r.Body), "database") || len(stored(t, srv)) != 0 {
 			t.Errorf("reply %s", r.Body)
@@ -894,12 +894,12 @@ func TestAfterAuthentication(t *testing.T) {
 		return fail
 	}}})
 	d := newAuthenticator(t, passkey.ES256)
-	register(t, srv.SignedIn(t), d)
+	register(t, srv.SignIn(t), d)
 	_, r := signIn(t, srv, d, situation{})
 	if r.Want(t, 200); seen.Counter != 1 || !seen.UserVerified || seen.Passkey.CredentialID != d.credentialID() || seen.Response["id"] != d.credentialID() {
 		t.Errorf("authentication %+v", seen)
 	}
-	fail = betterauth.NewError("DEVICE_BLOCKED", "This device is blocked").With(403)
+	fail = betterauth.NewError("DEVICE_BLOCKED", "This device is blocked").WithStatus(403)
 	c, r := signIn(t, srv, d, situation{})
 	if r.Want(t, 403); r.Code() != "DEVICE_BLOCKED" || current(t, c) != nil {
 		t.Errorf("reply %s", r.Body)
@@ -909,7 +909,7 @@ func TestAfterAuthentication(t *testing.T) {
 func TestManage(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, passkey.Config{})
-	owner, eve := srv.SignedIn(t), srv.Client()
+	owner, eve := srv.SignIn(t), srv.Client()
 	eve.SignUp(t, betterauthtest.Credentials{Name: "Eve", Email: "eve@example.com", Password: "password-1234"})
 	d := newAuthenticator(t, passkey.ES256)
 	pk := register(t, owner, d, "name", "original")
@@ -948,10 +948,10 @@ func TestDeletedUser(t *testing.T) {
 	srv := betterauthtest.Options{Database: "memory"}.New(t, func(c *betterauth.Config) {
 		c.Plugins, c.User.DeleteUser.Enabled = append(c.Plugins, p), true
 	})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	d := newAuthenticator(t, passkey.ES256)
 	pk := register(t, c, d)
-	c.Post(t, "/delete-user", object{"password": betterauthtest.TestUser.Password}).Want(t, 200)
+	c.Post(t, "/delete-user", object{"password": betterauthtest.TestUser().Password}).Want(t, 200)
 	if n := len(stored(t, srv)); n != 0 {
 		t.Errorf("%d passkeys are left", n)
 	}
@@ -971,7 +971,7 @@ func TestTable(t *testing.T) {
 		Name: "webauthn_credential", Columns: map[string]string{"credentialID": "credential_id"},
 		Extra: []*db.Column{{Name: "color", Kind: db.KindString, Nullable: true, Default: func() any { return "blue" }}},
 	}})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	register(t, c, newAuthenticator(t, passkey.ES256))
 	if table := srv.Schema().Table("passkey"); table.Name != "webauthn_credential" || table.Column("credentialID").Physical() != "credential_id" {
 		t.Errorf("table %+v", table)
@@ -986,7 +986,7 @@ func TestHiddenColumn(t *testing.T) {
 	srv, _ := newServer(t, passkey.Config{Table: db.TableOptions{Extra: []*db.Column{
 		{Name: "risk", Kind: db.KindString, Nullable: true, Hidden: true, Default: func() any { return "secret-score" }},
 	}}})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	registered := verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{})).Want(t, 200)
 	id := registered.Decode[passkey.Passkey](t).ID
 	for name, r := range map[string]*betterauthtest.Reply{

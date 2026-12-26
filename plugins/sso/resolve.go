@@ -81,14 +81,14 @@ func (p *Plugin) authenticate(ctx context.Context, r *betterauth.Request, a *aut
 		a.identity.Protocol = "saml"
 	}
 	resolve := p.config.ResolveUser
-	if c := p.auth.Config(); resolve != nil && c.SecondaryStorage != nil && (!c.Session.StoreInDatabase || c.Session.PreserveInDatabase) {
+	if c := p.Auth().Config(); resolve != nil && c.SecondaryStorage != nil && (!c.Session.StoreInDatabase || c.Session.PreserveInDatabase) {
 		return nil, ErrResolutionNeedsSessions
 	}
 
 	var s *betterauth.ExternalSession
 	var refused error
 	run := func() error {
-		return p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+		return p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 			s, refused = nil, nil
 			if resolve != nil && !db.CanRollBack(ctx) {
 				return ErrResolutionNeedsTransaction
@@ -103,7 +103,7 @@ func (p *Plugin) authenticate(ctx context.Context, r *betterauth.Request, a *aut
 				}
 			}
 			var err error
-			s, err = r.SignInExternal(ctx, in)
+			s, err = r.OAuth().SignIn(ctx, in)
 			if _, ok := errors.AsType[*betterauth.OAuthError](err); ok && resolve == nil {
 				// What was stored on the way to a refusal stays, such as a new user
 				// whose address has to be verified first.
@@ -112,7 +112,7 @@ func (p *Plugin) authenticate(ctx context.Context, r *betterauth.Request, a *aut
 			}
 			return err
 		}, db.OnAfterCommitError(func(err error) {
-			p.auth.Logger().ErrorContext(ctx, "a hook after an SSO sign-in failed", "error", err)
+			p.Auth().Logger().ErrorContext(ctx, "a hook after an SSO sign-in failed", "error", err)
 		}))
 	}
 	err := run()
@@ -152,7 +152,7 @@ func (p *Plugin) confirm(ctx context.Context, a *authentication) error {
 // lock returns the stored provider and keeps others from changing it until the
 // transaction ends, or nil if it is gone.
 func (p *Plugin) lock(ctx context.Context, id, providerID string) (*Provider, error) {
-	provider, err := p.auth.DB().Update[Provider](ctx, db.Patch{"providerId": providerID}, db.Eq("id", id), db.Eq("providerId", providerID))
+	provider, err := p.Auth().DB().Update[Provider](ctx, db.Patch{"providerId": providerID}, db.Eq("id", id), db.Eq("providerId", providerID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -166,7 +166,7 @@ func (p *Plugin) resolve(ctx context.Context, a *authentication, in *betterauth.
 	id := a.identity
 	id.Claims, id.IDTokenClaims = maps.Clone(id.Claims), maps.Clone(id.IDTokenClaims)
 	decision, err := p.config.ResolveUser(ctx, &id)
-	log := p.auth.Logger()
+	log := p.Auth().Logger()
 	if err != nil {
 		log.ErrorContext(ctx, "SSO user resolution failed")
 		return ErrResolutionFailed
@@ -180,7 +180,7 @@ func (p *Plugin) resolve(ctx context.Context, a *authentication, in *betterauth.
 	}
 	in.ExactBinding = true
 	if decision.UserID != "" {
-		in.UserID, in.UpdateUser = decision.UserID, decision.UpdateUser
+		in.UserID, in.UpdateUserInfo = decision.UserID, decision.UpdateUser
 	}
 	return nil
 }

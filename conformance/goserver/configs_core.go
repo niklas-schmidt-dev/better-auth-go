@@ -28,7 +28,7 @@ func init() {
 		c.Account.Linking.Disabled = true
 		c.DisabledPaths = []string{"/list-sessions", "/ok"}
 		c.TrustedOrigins = nil
-		c.OnError.Page = &betterauth.ErrorPage{Colors: betterauth.ErrorPageColors{Primary: "red"}}
+		c.OnError.Page = &betterauth.ErrorPageConfig{}
 	}))
 	register("no-password", with(func(_ *Environment, c *betterauth.Config) { c.EmailPassword.Enabled = false }))
 	register("password-rules", with(func(_ *Environment, c *betterauth.Config) {
@@ -54,10 +54,10 @@ func init() {
 	register("additional-fields", with(additionalFields))
 
 	register("rate-limit", with(func(_ *Environment, c *betterauth.Config) {
-		c.RateLimit = betterauth.RateLimit{
-			Mode: betterauth.RateLimitOn, Window: 10 * time.Second, Max: 5,
+		c.RateLimit = betterauth.RateLimitConfig{
+			Enabled: betterauth.On, Window: 10 * time.Second, Max: 5,
 			Rules: map[string]betterauth.RateLimitRule{
-				"/ok":          {Disabled: true},
+				"/ok":          {Max: -1},
 				"/get-session": {Window: time.Minute, Max: 2},
 				"/list-*":      {Window: 30 * time.Second, Max: 1},
 			},
@@ -66,7 +66,7 @@ func init() {
 		c.Advanced.ClientIP.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	}))
 	register("rate-limit-database", with(func(_ *Environment, c *betterauth.Config) {
-		c.RateLimit = betterauth.RateLimit{Mode: betterauth.RateLimitOn, Window: 10 * time.Second, Max: 5, Storage: betterauth.RateLimitDatabase}
+		c.RateLimit = betterauth.RateLimitConfig{Enabled: betterauth.On, Window: 10 * time.Second, Max: 5, Storage: betterauth.RateLimitDatabase}
 	}))
 
 	register("secure", with(func(env *Environment, c *betterauth.Config) {
@@ -76,7 +76,7 @@ func init() {
 			{Number: 2, Value: "second-secret-0123456789-abcdefghijklmnopqrstuvwxyz"},
 			{Number: 1, Value: env.Secret},
 		}
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWE}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWE}
 		c.Account.EncryptTokens = true
 		c.Social = []oauth.Provider{provider("google", credentials(env, "google"))}
 		c.Advanced.Cookies = betterauth.CookieConfig{
@@ -98,7 +98,7 @@ func init() {
 	register("dynamic-base-url", with(func(env *Environment, c *betterauth.Config) {
 		emails(env, c)
 		c.BaseURL = ""
-		c.DynamicBaseURL = &betterauth.DynamicBaseURL{AllowedHosts: []string{"localhost:3000", "*.tenants.example.com"}, Fallback: "http://localhost:3000"}
+		c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"localhost:3000", "*.tenants.example.com"}, Fallback: "http://localhost:3000"}
 		c.Advanced.TrustProxyHeaders = true
 	}))
 	register("open-csrf", with(func(env *Environment, c *betterauth.Config) {
@@ -110,7 +110,7 @@ func init() {
 	register("secondary-storage", with(func(env *Environment, c *betterauth.Config) {
 		emails(env, c)
 		c.SecondaryStorage = env.KV
-		c.RateLimit = betterauth.RateLimit{Mode: betterauth.RateLimitOn, Window: 10 * time.Second, Max: 20, Storage: betterauth.RateLimitSecondary}
+		c.RateLimit = betterauth.RateLimitConfig{Enabled: betterauth.On, Window: 10 * time.Second, Max: 20, Storage: betterauth.RateLimitSecondary}
 	}))
 	register("stateless", with(func(env *Environment, c *betterauth.Config) {
 		c.EmailPassword.Enabled = false
@@ -121,31 +121,31 @@ func init() {
 	register("serial-ids", with(func(env *Environment, c *betterauth.Config) { emails(env, c); c.Advanced.IDs = db.SerialIDs }))
 	register("hashed-identifiers", with(func(env *Environment, c *betterauth.Config) {
 		emails(env, c)
-		c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{"": {Hashed: true}}
+		c.Verification.Identifiers = map[string]secret.Storage{"": secret.Hashed}
 	}))
 	register("hooks", with(hooks))
 }
 
 func emailVerification(env *Environment, c *betterauth.Config) {
-	c.EmailPassword = betterauth.EmailPassword{
+	c.EmailPassword = betterauth.EmailPasswordConfig{
 		Enabled: true, RequireEmailVerification: true, RevokeSessionsOnReset: true,
 		SendResetPassword: sendResetPassword(env), ResetTokenExpiresIn: 10 * time.Minute,
 		OnPasswordReset:      notify(env, "password-was-reset"),
 		OnExistingUserSignUp: notify(env, "existing-user-sign-up"),
 	}
-	c.EmailVerification = betterauth.EmailVerification{
-		Send: sendVerificationEmail(env), SendOnSignUp: true, SendOnSignIn: true, AutoSignIn: true, ExpiresIn: 10 * time.Minute,
+	c.EmailVerification = betterauth.EmailVerificationConfig{
+		Send: sendVerificationEmail(env), SendOnSignUp: betterauth.On, SendOnSignIn: true, AutoSignIn: true, ExpiresIn: 10 * time.Minute,
 		BeforeVerify: notify(env, "before-email-verification"),
 		AfterVerify:  notify(env, "after-email-verification"),
 	}
-	c.User.ChangeEmail = betterauth.ChangeEmail{
+	c.User.ChangeEmail = betterauth.EmailChangeConfig{
 		Enabled: true,
 		SendConfirmation: func(_ context.Context, m betterauth.ChangeEmailMail) error {
 			env.Send("change-email-confirmation", Message{"to": m.User.Email, "newEmail": m.NewEmail, "url": m.URL, "token": m.Token})
 			return nil
 		},
 	}
-	c.User.DeleteUser = betterauth.DeleteUser{
+	c.User.DeleteUser = betterauth.UserDeletionConfig{
 		Enabled: true, TokenExpiresIn: 10 * time.Minute,
 		SendVerification: func(_ context.Context, m betterauth.DeleteUserMail) error {
 			env.Send("delete-account", Message{"to": m.User.Email, "url": m.URL, "token": m.Token})
@@ -158,7 +158,7 @@ func emailVerification(env *Environment, c *betterauth.Config) {
 
 func emailAtOnce(env *Environment, c *betterauth.Config) {
 	c.EmailPassword.DisableAutoSignIn = true
-	c.EmailPassword.SyntheticUser = func(u betterauth.User) (betterauth.User, error) {
+	c.EmailPassword.SyntheticUser = func(_ context.Context, u betterauth.User) (betterauth.User, error) {
 		u.Extra["nickname"] = "set by hook"
 		return u, nil
 	}
@@ -170,7 +170,7 @@ func emailAtOnce(env *Environment, c *betterauth.Config) {
 		constant(&db.Column{Name: "score", Kind: db.KindInt, Nullable: true, ReadOnly: true}, int64(0)),
 		{Name: "note", Kind: db.KindString, Nullable: true, Hidden: true},
 	}
-	c.User.ChangeEmail = betterauth.ChangeEmail{Enabled: true, UpdateWithoutVerification: true}
+	c.User.ChangeEmail = betterauth.EmailChangeConfig{Enabled: true, UpdateWithoutVerification: true}
 	c.DatabaseHooks.User.BeforeCreate = func(_ context.Context, u *betterauth.User) error {
 		u.Extra["nickname"] = "set by hook"
 		return nil
@@ -179,7 +179,7 @@ func emailAtOnce(env *Environment, c *betterauth.Config) {
 
 func cookieCache(strategy betterauth.CacheStrategy) Configure {
 	return with(func(_ *Environment, c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: strategy, MaxAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: strategy, ExpiresIn: time.Minute}
 		c.Session.Table.Extra = []*db.Column{
 			{Name: "theme", Kind: db.KindString, Nullable: true},
 			constant(&db.Column{Name: "internalNote", Kind: db.KindString, Nullable: true, Hidden: true}, "hidden"),
@@ -221,7 +221,7 @@ func hooks(env *Environment, c *betterauth.Config) {
 		}
 		body := r.Body()
 		if email, _ := body["email"].(string); strings.HasSuffix(email, "@blocked.example.com") {
-			return betterauth.NewError("DOMAIN_BLOCKED", "This domain is blocked").With(http.StatusBadRequest)
+			return betterauth.NewError("DOMAIN_BLOCKED", "This domain is blocked").WithStatus(http.StatusBadRequest)
 		}
 		if body["name"] == "rewrite" {
 			body["name"] = "Rewritten"
@@ -244,7 +244,7 @@ func hooks(env *Environment, c *betterauth.Config) {
 				case "veto":
 					return betterauth.ErrCancelWrite
 				case "reject":
-					return betterauth.NewError("REJECTED", "Rejected by hook").With(http.StatusForbidden)
+					return betterauth.NewError("REJECTED", "Rejected by hook").WithStatus(http.StatusForbidden)
 				}
 				image := "https://app.example.com/default.png"
 				u.Image = &image
@@ -254,7 +254,8 @@ func hooks(env *Environment, c *betterauth.Config) {
 				env.Send("user.create.after", Message{"email": u.Email})
 				return nil
 			},
-			BeforeUpdate: func(_ context.Context, set db.Patch) error {
+			BeforeUpdate: func(_ context.Context, u *betterauth.Update[user]) error {
+				set := u.Set
 				switch name, _ := set["name"].(string); name {
 				case "":
 				case "veto":

@@ -11,7 +11,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// VerifyRegistrationInput is the input of Plugin.VerifyRegistration.
+// VerifyRegistrationInput is the input of API.VerifyRegistration.
 type VerifyRegistrationInput struct {
 	// Response is the new credential in its JSON form.
 	Response any `json:"response"`
@@ -21,7 +21,7 @@ type VerifyRegistrationInput struct {
 	CreateSession bool `json:"createSession" check:"optional" doc:"Create a session after registering the passkey"`
 }
 
-// RegistrationResult is the output of Plugin.VerifyRegistration.
+// RegistrationResult is the output of API.VerifyRegistration.
 type RegistrationResult struct {
 	Passkey
 	// Session and User are only set with CreateSession.
@@ -30,7 +30,7 @@ type RegistrationResult struct {
 }
 
 func (p *Plugin) verifyRegistration(ctx context.Context, r *betterauth.Request, in *VerifyRegistrationInput) (*RegistrationResult, error) {
-	failed := ErrRegistrationFailed.With(http.StatusBadRequest)
+	failed := ErrRegistrationFailed.WithStatus(http.StatusBadRequest)
 	response, _ := in.Response.(map[string]any)
 	origins, err := p.origins(r, reportedOrigin(response))
 	if err != nil {
@@ -49,12 +49,12 @@ func (p *Plugin) verifyRegistration(ctx context.Context, r *betterauth.Request, 
 		if s, err = r.AuthenticateStored(ctx); err != nil {
 			return nil, err
 		}
-		if !p.auth.Stateless() && !c.Source.matches(s) {
-			return nil, ErrSessionRequired.With(http.StatusUnauthorized)
+		if !p.Auth().Stateless() && !c.Source.matches(s) {
+			return nil, ErrSessionRequired.WithStatus(http.StatusUnauthorized)
 		}
 	}
 	if s != nil && s.User.ID != c.User.ID {
-		return nil, ErrNotAllowed.With(http.StatusUnauthorized)
+		return nil, ErrNotAllowed.WithStatus(http.StatusUnauthorized)
 	}
 
 	algorithms := p.config.Registration.Algorithms
@@ -63,23 +63,23 @@ func (p *Plugin) verifyRegistration(ctx context.Context, r *betterauth.Request, 
 	}
 	reg, err := checkRegistration(response, p.expectation(r, c, origins), algorithms)
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "failed to verify the registration of a passkey", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to verify the registration of a passkey", "error", err)
 		return nil, failed
 	}
 
 	var res *RegistrationResult
 	var session *betterauth.SessionUser
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		res, session, err = p.persist(ctx, s, c, reg, response, in)
 		return err
 	})
 	if err == nil && session != nil {
 		err = r.StartSession(ctx, session)
-		res.Session, res.User = p.auth.PublicSession(&session.Session), p.auth.PublicUser(&session.User)
+		res.Session, res.User = p.Auth().PublicSession(&session.Session), p.Auth().PublicUser(&session.User)
 	}
 	if _, public := errors.AsType[*betterauth.Error](err); err != nil && !public {
-		p.auth.Logger().ErrorContext(ctx, "failed to store a passkey", "error", err)
-		return nil, ErrRegistrationFailed.With(http.StatusInternalServerError).Because(err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to store a passkey", "error", err)
+		return nil, ErrRegistrationFailed.WithStatus(http.StatusInternalServerError).Because(err)
 	}
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func (p *Plugin) expectation(r *betterauth.Request, c *challenge, origins []stri
 // persist stores the passkey in a transaction, and the session if it was asked
 // for.
 func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *challenge, reg *registered, response map[string]any, in *VerifyRegistrationInput) (*RegistrationResult, *betterauth.SessionUser, error) {
-	invalid := ErrResolvedUserInvalid.With(http.StatusBadRequest)
+	invalid := ErrResolvedUserInvalid.WithStatus(http.StatusBadRequest)
 	pk := reg.passkey
 	pk.UserID = c.User.ID
 	name := in.Name
@@ -116,7 +116,7 @@ func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *chal
 		}
 		if a.UserID != "" {
 			if s != nil && a.UserID != s.User.ID {
-				return nil, nil, ErrNotAllowed.With(http.StatusUnauthorized)
+				return nil, nil, ErrNotAllowed.WithStatus(http.StatusUnauthorized)
 			}
 			pk.UserID = a.UserID
 		}
@@ -134,30 +134,32 @@ func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *chal
 	var user *betterauth.User
 	if in.CreateSession {
 		var err error
-		if user, err = p.auth.Users.Get(ctx, pk.UserID); errors.Is(err, db.ErrNotFound) {
-			return nil, nil, ErrUserNotFound.With(http.StatusInternalServerError)
+		if user, err = p.Auth().Users.Get(ctx, pk.UserID); errors.Is(err, db.ErrNotFound) {
+			return nil, nil, ErrUserNotFound.WithStatus(http.StatusInternalServerError)
 		} else if err != nil {
 			return nil, nil, err
 		}
 	}
 	created := time.Now()
 	pk.CreatedAt = &created
-	if err := p.auth.DB().Insert(ctx, &pk); err != nil {
+	if err := p.Auth().DB().Insert(ctx, &pk); err != nil {
 		return nil, nil, err
 	}
 	res := &RegistrationResult{Passkey: p.public(pk)}
 	if user == nil {
 		return res, nil, nil
 	}
-	session, err := p.newSession(ctx, user)
+	// The TypeScript plugins for anonymous users and for the last method do not
+	// count a registration as a sign-in, so it does not name a method.
+	session, err := p.newSession(ctx, user, "")
 	return res, session, err
 }
 
 // newSession creates a session for the owner of a passkey.
-func (p *Plugin) newSession(ctx context.Context, u *betterauth.User) (*betterauth.SessionUser, error) {
-	session, err := p.auth.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID})
+func (p *Plugin) newSession(ctx context.Context, u *betterauth.User, method betterauth.SignInMethod) (*betterauth.SessionUser, error) {
+	session, err := p.Auth().Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID, Method: method})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return nil, ErrNoSession.With(http.StatusInternalServerError)
+		return nil, ErrNoSession.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return nil, err

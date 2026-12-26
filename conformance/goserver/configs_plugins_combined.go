@@ -37,7 +37,7 @@ func init() {
 			twofactor.New(twofactor.Config{OTP: twofactor.OTP{Send: sendTwoFactorOTP(env)}}),
 			multisession.New(multisession.Config{}), onetimetoken.New(onetimetoken.Config{Header: true}),
 		}
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: time.Minute}
 	}))
 	register("passkey-options", func(env *Environment) betterauth.Config {
 		return withPlugins(env, passkey.New(passkey.Config{

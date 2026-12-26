@@ -27,7 +27,7 @@ func (p *Plugin) banUser(ctx context.Context, r *betterauth.Request, in *BanUser
 		return nil, err
 	}
 	if in.UserID == r.Session().User.ID {
-		return nil, ErrCannotBanYourself.With(http.StatusBadRequest)
+		return nil, ErrCannotBanYourself.WithStatus(http.StatusBadRequest)
 	}
 	t := time.Now()
 	set := db.Patch{"banned": true, "banReason": or(in.BanReason, p.config.DefaultBanReason), "banExpires": nil, "updatedAt": t}
@@ -40,7 +40,7 @@ func (p *Plugin) banUser(ctx context.Context, r *betterauth.Request, in *BanUser
 	if err != nil {
 		return nil, err
 	}
-	if err := p.auth.Sessions.DeleteByUser(ctx, in.UserID); err != nil {
+	if err := p.Auth().Sessions.DeleteByUser(ctx, in.UserID); err != nil {
 		return nil, err
 	}
 	return &UserResult{u}, nil
@@ -78,13 +78,13 @@ func (p *Plugin) listUserSessions(ctx context.Context, r *betterauth.Request, in
 	if err := p.require(r, SessionList, ErrNotAllowedToListSessions); err != nil {
 		return nil, err
 	}
-	sessions, err := p.auth.Sessions.ByUser(ctx, in.UserID, false)
+	sessions, err := p.Auth().Sessions.AllByUser(ctx, in.UserID)
 	if err != nil {
 		return nil, err
 	}
 	res := &ListUserSessionsResult{Sessions: make([]betterauth.PublicSession, len(sessions))}
 	for i := range sessions {
-		res.Sessions[i] = *p.auth.PublicSession(&sessions[i])
+		res.Sessions[i] = *p.Auth().PublicSession(&sessions[i])
 	}
 	return res, nil
 }
@@ -99,10 +99,10 @@ func (p *Plugin) revokeUserSession(ctx context.Context, r *betterauth.Request, i
 	if err := p.require(r, SessionRevoke, ErrNotAllowedToRevokeSessions); err != nil {
 		return res, err
 	}
-	if err := p.auth.Sessions.Delete(ctx, in.SessionToken); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, in.SessionToken); err != nil {
 		return res, err
 	}
-	_, err = p.auth.Sessions.Get(ctx, in.SessionToken)
+	_, err = p.Auth().Sessions.Get(ctx, in.SessionToken)
 	if errors.Is(err, db.ErrNotFound) {
 		return betterauth.SuccessResult{Success: true}, nil
 	}
@@ -113,7 +113,7 @@ func (p *Plugin) revokeUserSessions(ctx context.Context, r *betterauth.Request, 
 	if err := p.require(r, SessionRevoke, ErrNotAllowedToRevokeSessions); err != nil {
 		return res, err
 	}
-	if err := p.auth.Sessions.DeleteByUser(ctx, in.UserID); err != nil {
+	if err := p.Auth().Sessions.DeleteByUser(ctx, in.UserID); err != nil {
 		return res, err
 	}
 	return betterauth.SuccessResult{Success: true}, nil
@@ -126,7 +126,7 @@ type SessionResult struct {
 }
 
 func (p *Plugin) result(s *betterauth.SessionUser) *SessionResult {
-	return &SessionResult{p.auth.PublicSession(&s.Session), p.auth.PublicUser(&s.User)}
+	return &SessionResult{p.Auth().PublicSession(&s.Session), p.Auth().PublicUser(&s.User)}
 }
 
 // adminCookie keeps the session of the administrator during an impersonation, as
@@ -147,15 +147,15 @@ func (p *Plugin) impersonateUser(ctx context.Context, r *betterauth.Request, in 
 		}
 	}
 	current := r.Session()
-	session, err := p.auth.Sessions.Create(ctx, betterauth.CreateSession{
-		UserID: target.ID, Temporary: true,
+	session, err := p.Auth().Sessions.Create(ctx, betterauth.SessionParams{
+		UserID: target.ID, Temporary: betterauth.On,
 		Customize: func(s *betterauth.Session) {
 			s.ExpiresAt = time.Now().Add(p.config.ImpersonationDuration)
 			s.Extra["impersonatedBy"] = current.User.ID
 		},
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return nil, ErrFailedToCreateUser.With(http.StatusInternalServerError)
+		return nil, ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return nil, err
@@ -167,20 +167,20 @@ func (p *Plugin) impersonateUser(ctx context.Context, r *betterauth.Request, in 
 	if err := r.EndSession(); err != nil {
 		return nil, err
 	}
-	c := r.NewCookie("session_token", p.auth.Config().Session.ExpiresIn)
+	c := r.NewCookie("session_token", p.Auth().Config().Session.ExpiresIn)
 	c.Name = r.NewCookie(adminCookie, 0).Name
 	c.Value = current.Session.Token + ":" + temporary
 	if err := r.SetSignedCookie(c); err != nil {
 		return nil, err
 	}
 	s := &betterauth.SessionUser{Session: *session, User: *target}
-	if err := r.StartSession(ctx, s, false); err != nil {
+	if err := r.StartSession(ctx, s); err != nil {
 		return nil, err
 	}
 	return p.result(s), nil
 }
 
-var errNoAdminSession = betterauth.Status(http.StatusInternalServerError, "Failed to find admin session")
+var errNoAdminSession = betterauth.StatusError(http.StatusInternalServerError, "Failed to find admin session")
 
 func (p *Plugin) stopImpersonating(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*SessionResult, error) {
 	current, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
@@ -188,15 +188,15 @@ func (p *Plugin) stopImpersonating(ctx context.Context, r *betterauth.Request, _
 		return nil, err
 	}
 	if current == nil {
-		return nil, betterauth.Status(http.StatusUnauthorized, "")
+		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
 	}
 	adminID := ImpersonatedBy(&current.Session)
 	if adminID == "" {
 		return nil, errNotImpersonating
 	}
-	admin, err := p.auth.Users.Get(ctx, adminID)
+	admin, err := p.Auth().Users.Get(ctx, adminID)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.Status(http.StatusInternalServerError, "Failed to find user")
+		return nil, betterauth.StatusError(http.StatusInternalServerError, "Failed to find user")
 	}
 	if err != nil {
 		return nil, err
@@ -207,17 +207,18 @@ func (p *Plugin) stopImpersonating(ctx context.Context, r *betterauth.Request, _
 		return nil, errNoAdminSession
 	}
 	token, temporary, _ := strings.Cut(value, ":")
-	own, err := p.auth.Sessions.Get(ctx, token)
+	own, err := p.Auth().Sessions.Get(ctx, token)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
 	if own == nil || own.Session.UserID != admin.ID {
 		return nil, errNoAdminSession
 	}
-	if err := p.auth.Sessions.Delete(ctx, current.Session.Token); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, current.Session.Token); err != nil {
 		return nil, err
 	}
-	if err := r.StartSession(ctx, own, temporary == ""); err != nil {
+	r.SetTemporary(temporary != "")
+	if err := r.StartSession(ctx, own); err != nil {
 		return nil, err
 	}
 	if err := r.ExpireCookie(c); err != nil {

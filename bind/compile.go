@@ -543,6 +543,14 @@ func (c *compiler) field(f reflect.StructField, index []int, sources *[3]*object
 			count++
 		}
 	}
+	parameter, _, inBoth := memberName(f, "query")
+	if inBoth = inBoth && count == 2 && src == inQuery; inBoth {
+		src, count = inBody, 1
+		name, opts, _ = memberName(f, "json")
+		if name == "" || parameter == "" || len(opts) > 0 || embedsStruct(f) {
+			return errors.New("json and query tags on one field need a name each and take no options")
+		}
+	}
 	switch {
 	case count > 1:
 		return errors.New("more than one of the json, query and path tags")
@@ -605,6 +613,16 @@ func (c *compiler) field(f reflect.StructField, index []int, sources *[3]*object
 	out.node = describe(out.node, f.Tag.Get("doc"), out.nullable)
 	if hasDefault {
 		if err := out.setDefault(f.Type, fallback); err != nil {
+			return err
+		}
+	}
+	if inBoth {
+		if !out.optional || hasDefault {
+			return errors.New("a field with json and query tags has to be optional, without a default")
+		}
+		second := out
+		second.name, second.fills = parameter, true
+		if err := sources[inQuery].add(second); err != nil {
 			return err
 		}
 	}

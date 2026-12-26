@@ -15,6 +15,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // verificationStore is one of the places values can live in.
@@ -67,7 +68,7 @@ func wantVerification(t testing.TB, v *betterauth.Verification, err error, value
 }
 
 func hashedIdentifiers(c *betterauth.Config) {
-	c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{"": {Hashed: true}}
+	c.Verification.Identifiers = map[string]secret.Storage{"": secret.Hashed}
 }
 
 func TestVerificationsLifecycle(t *testing.T) {
@@ -129,11 +130,11 @@ func TestVerificationsLifecycle(t *testing.T) {
 func TestVerificationsIdentifiers(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
-		c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{
-			"":              {Hashed: true},
-			"plain:":        {},
-			"plain:custom:": {Hash: func(s string) (string, error) { return "h(" + s + ")", nil }},
-			"broken:":       {Hash: func(string) (string, error) { return "", errors.New("no key") }},
+		c.Verification.Identifiers = map[string]secret.Storage{
+			"":              secret.Hashed,
+			"plain:":        nil,
+			"plain:custom:": secret.HashedBy(func(_ context.Context, s string) (string, error) { return "h(" + s + ")", nil }),
+			"broken:":       secret.HashedBy(func(context.Context, string) (string, error) { return "", errors.New("no key") }),
 		}
 	})
 	ctx := t.Context()
@@ -405,7 +406,9 @@ func TestVerificationsUpdateHooks(t *testing.T) {
 	forVerificationStores(t, func(t *testing.T, store verificationStore) {
 		t.Run("veto", func(t *testing.T) {
 			srv, kv := store.server(t, func(c *betterauth.Config) {
-				c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, db.Patch) error { return betterauth.ErrCancelWrite }
+				c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Verification]) error {
+					return betterauth.ErrCancelWrite
+				}
 			})
 			ctx := t.Context()
 			addVerification(t, srv, "veto", "stored", time.Minute)

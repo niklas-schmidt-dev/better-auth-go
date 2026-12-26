@@ -20,7 +20,7 @@ import (
 func TestRegisterOIDC(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{})
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	got := owner.Post(t, "/sso/register", oidc(object{"mapping": object{"email": "mail"}, "scopes": []string{"openid"}}, nil)).Want(t, 200).Decode[object](t)
 	want := object{
 		"issuer": issuer, "clientId": "corp-client", "clientSecret": "corp-secret", "pkce": true, "overrideUserInfo": false,
@@ -92,7 +92,7 @@ func TestRegisterWithoutDiscovery(t *testing.T) {
 		"skipDiscovery": true, "authorizationEndpoint": issuer + "/a", "tokenEndpoint": issuer + "/t", "jwksEndpoint": issuer + "/j",
 		"pkce": false, "tokenEndpointAuthentication": "client_secret_post",
 	}
-	got := s.SignedIn(t).Post(t, "/sso/register", oidc(config, nil)).Want(t, 200).Decode[object](t)
+	got := s.SignIn(t).Post(t, "/sso/register", oidc(config, nil)).Want(t, 200).Decode[object](t)
 	equalJSON(t, got["oidcConfig"], object{
 		"issuer": issuer, "clientId": "corp-client", "clientSecret": "corp-secret", "pkce": false, "overrideUserInfo": true,
 		"authorizationEndpoint": issuer + "/a", "tokenEndpoint": issuer + "/t", "jwksEndpoint": issuer + "/j",
@@ -108,7 +108,7 @@ func TestRegisterWithoutDiscovery(t *testing.T) {
 func TestRegisterEndpoints(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{}, func(b *betterauth.Config) { b.TrustedOrigins = append(b.TrustedOrigins, "http://10.0.0.5:8080") })
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	complete := object{
 		"skipDiscovery": true, "authorizationEndpoint": "https://public.example.org/a", "tokenEndpoint": "https://public.example.org/t",
 		"userInfoEndpoint": "https://public.example.org/u", "jwksEndpoint": "https://public.example.org/j",
@@ -168,7 +168,7 @@ func TestRegisterEndpoints(t *testing.T) {
 func TestRegisterSAML(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{MaxProviders: 100})
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	cert := samltest.IDPKey().Certificate
 	manual := func(changes object) object {
 		return s.samlInput(merge(object{"cert": cert, "idpMetadata": object{"entityID": s.saml.EntityID}, "mapping": nil, "callbackUrl": nil}, changes), nil)
@@ -285,7 +285,7 @@ func TestReservedProviderIDs(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{{ID: "in-code", Domain: "code.example.com", OIDC: &sso.OIDCConfig{Issuer: issuer}}}},
 		func(b *betterauth.Config) { b.Account.Linking.TrustedProviders = []string{"trusted"} })
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	for _, id := range []string{
 		"in-code", "trusted", "github", "credential", "siwe",
 		// Some databases take these for the same.
@@ -318,8 +318,8 @@ func TestProviderLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := start(t, c.config)
-			owner := s.SignedIn(t)
-			u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+			owner := s.SignIn(t)
+			u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -349,7 +349,7 @@ func TestReadProviders(t *testing.T) {
 	if r := s.Client().Get(t, "/sso/get-provider?providerId=corp"); r.Status != 401 {
 		t.Errorf("get without a session: %d", r.Status)
 	}
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	if r := owner.Get(t, "/sso/providers").Want(t, 200); string(r.Body) != `{"providers":[]}` {
 		t.Errorf("no providers: %s", r.Body)
 	}
@@ -443,7 +443,7 @@ func TestBrokenConfig(t *testing.T) {
 func TestOrganizationAccess(t *testing.T) {
 	t.Parallel()
 	s := start(t, sso.Config{}, withOrganizations)
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	id := s.organization(t, owner, "acme")
 	roles := map[string]string{"admin": "admin", "several": "member, admin ,billing", "member": "member", "similar": "administrator"}
 	browsers := map[string]*betterauthtest.Client{"owner": owner}

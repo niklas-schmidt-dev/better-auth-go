@@ -79,12 +79,12 @@ func TestLinkSocialOrigin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := newServer(t, func(c *betterauth.Config) { c.TrustedOrigins = test.trusted })
-			srv.Google.SetUser(map[string]any{"sub": "google-user", "email": betterauthtest.TestUser.Email, "email_verified": true, "name": "Expo User"})
+			srv.Google.SetUser(map[string]any{"sub": "google-user", "email": betterauthtest.TestUser().Email, "email_verified": true, "name": "Expo User"})
 			token, err := srv.Google.IDToken(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			app := srv.SignedIn(t)
+			app := srv.SignIn(t)
 			r := app.Post(t, "/link-social", body{"provider": "google", "idToken": body{"token": token}}, noOrigin, fromMyApp).Want(t, test.status)
 			if test.status == 403 && r.Code() != "INVALID_ORIGIN" {
 				t.Errorf("%s", r.Body)
@@ -113,7 +113,7 @@ func TestDevelopment(t *testing.T) {
 		if development {
 			want = 200
 		}
-		srv.SignedIn(t).Post(t, "/update-user", body{"name": "x"}, noOrigin, betterauthtest.WithHeader("Expo-Origin", "exp://192.168.0.2:8081")).Want(t, want)
+		srv.SignIn(t).Post(t, "/update-user", body{"name": "x"}, noOrigin, betterauthtest.WithHeader("Expo-Origin", "exp://192.168.0.2:8081")).Want(t, want)
 	}
 }
 
@@ -315,7 +315,7 @@ func (p flaky) AuthorizationURL(ctx context.Context, req oauth.AuthorizationRequ
 func TestUnavailableProvider(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		p := flaky{social.Google(social.GoogleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test"}}), &atomic.Bool{}, &atomic.Int32{}}
+		p := flaky{social.Google(social.GoogleConfig{ClientID: "test", ClientSecret: "test"}), &atomic.Bool{}, &atomic.Int32{}}
 		p.broken.Store(true)
 		srv := newServer(t, onApp, func(c *betterauth.Config) {
 			c.Social = []oauth.Provider{p, social.GitHub(social.Config{ClientID: "test", ClientSecret: "test"})}
@@ -352,11 +352,11 @@ func TestIDTokenOnlyProviders(t *testing.T) {
 		available, unavailable string
 	}{
 		"apple": {[]oauth.Provider{
-			social.Apple(social.AppleConfig{Config: social.Config{ClientID: "com.example.app"}, BundleID: "com.example.app"}),
-			social.Google(social.GoogleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test"}}),
+			social.Apple(social.AppleConfig{ClientID: "com.example.app", BundleID: "com.example.app"}),
+			social.Google(social.GoogleConfig{ClientID: "test", ClientSecret: "test"}),
 		}, google + "?state=x", "https://appleid.apple.com/auth/authorize?state=x"},
 		"google": {[]oauth.Provider{
-			social.Google(social.GoogleConfig{Config: social.Config{ClientID: "test"}}),
+			social.Google(social.GoogleConfig{ClientID: "test"}),
 			social.GitHub(social.Config{ClientID: "test", ClientSecret: "test"}),
 		}, "https://github.com/login/oauth/authorize?state=x", google + "?state=x"},
 	} {
@@ -377,7 +377,7 @@ type issuer struct{ path, target string }
 func (issuer) ID() string { return "issuer" }
 
 func (p issuer) Register(reg *betterauth.Registry) error {
-	reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: "issue", Methods: []string{http.MethodPost}, Path: p.path},
+	reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: "issue", Methods: []string{http.MethodPost}, Path: p.path},
 		func(context.Context, *betterauth.Request, *betterauth.None) (map[string]any, error) {
 			return map[string]any{"url": p.target, "redirect": true}, nil
 		}))

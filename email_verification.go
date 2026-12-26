@@ -14,19 +14,18 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
 
-type emailVerificationAPI struct {
-	SendVerificationEmail *Endpoint[SendVerificationEmailInput, StatusResult]
-	VerifyEmail           *Endpoint[VerifyEmailInput, *VerifyEmailResult]
-}
-
-// SendVerificationEmailInput is the input of API.SendVerificationEmail.
+// SendVerificationEmailInput names an address for [API.SendVerificationEmail].
+// With a session it must be the one of the user. Without one the answer does
+// not tell whether it belongs to anybody.
 type SendVerificationEmailInput struct {
 	Email string `json:"email" check:"email" doc:"The email to send the verification email to"`
 	// CallbackURL is where the link leads after the verification.
 	CallbackURL string `json:"callbackURL" check:"optional" doc:"The URL to use for email verification callback"`
 }
 
-// VerifyEmailInput is the input of API.VerifyEmail.
+// VerifyEmailInput is the query of the link in a verification mail, see
+// [API.VerifyEmail]. A call from Go needs no session, since the token is the
+// proof.
 type VerifyEmailInput struct {
 	Token string `query:"token" doc:"The token to verify the email"`
 	// CallbackURL makes the endpoint redirect, with the parameter error if it
@@ -34,7 +33,7 @@ type VerifyEmailInput struct {
 	CallbackURL string `query:"callbackURL" check:"optional" doc:"The URL to redirect to after email verification"`
 }
 
-// VerifyEmailResult is the output of API.VerifyEmail.
+// VerifyEmailResult is the answer of [API.VerifyEmail] without a callback URL.
 type VerifyEmailResult struct {
 	Status bool `json:"status" doc:"Indicates if the email was verified successfully"`
 	// User is set after a change of the address. It is null after a
@@ -42,18 +41,16 @@ type VerifyEmailResult struct {
 	User opt.Value[PublicUser] `json:"user,omitzero"`
 }
 
-func newEmailVerificationAPI(a *Auth) emailVerificationAPI {
-	return emailVerificationAPI{
-		SendVerificationEmail: NewEndpoint(Spec{
-			Name: "sendVerificationEmail", Methods: []string{http.MethodPost}, Path: "/send-verification-email",
-			Doc: Doc{Description: "Send a verification email to the user", Errors: map[int]string{http.StatusBadRequest: "Bad Request"}},
-		}, a.sendVerificationEmail),
-		VerifyEmail: NewEndpoint(Spec{
-			Name: "verifyEmail", Methods: []string{http.MethodGet}, Path: "/verify-email",
-			Use: []Middleware{CheckRedirects(func(r *Request) []string { return []string{r.Input().(*VerifyEmailInput).CallbackURL} })},
-			Doc: Doc{Description: "Verify the email of the user"},
-		}, a.verifyEmail),
-	}
+func (a *Auth) emailVerificationEndpoints(api *API) {
+	api.SendVerificationEmail = NewEndpoint(Spec{
+		Name: "sendVerificationEmail", Methods: []string{http.MethodPost}, Path: "/send-verification-email",
+		Doc: Doc{Description: "Send a verification email to the user", Errors: map[int]string{http.StatusBadRequest: "Bad Request"}},
+	}, a.sendVerificationEmail)
+	api.VerifyEmail = NewEndpoint(Spec{
+		Name: "verifyEmail", Methods: []string{http.MethodGet}, Path: "/verify-email",
+		Use: []Middleware{CheckRedirects(func(r *Request) []string { return []string{r.Input().(*VerifyEmailInput).CallbackURL} })},
+		Doc: Doc{Description: "Verify the email of the user"},
+	}, a.verifyEmail)
 }
 
 // EmailTokenPurpose tells the steps of a change of address apart.
@@ -137,7 +134,7 @@ const anonymousMailTime = 500 * time.Millisecond
 func (a *Auth) sendVerificationEmail(ctx context.Context, r *Request, in *SendVerificationEmailInput) (StatusResult, error) {
 	if a.config.EmailVerification.Send == nil {
 		a.log.ErrorContext(ctx, "Verification email isn't enabled, set Config.EmailVerification.Send")
-		return StatusResult{}, ErrVerificationEmailNotEnabled.With(http.StatusBadRequest)
+		return StatusResult{}, ErrVerificationEmailNotEnabled.WithStatus(http.StatusBadRequest)
 	}
 	current, err := r.Authenticate(ctx, AuthenticateOptions{})
 	if err != nil {
@@ -155,10 +152,10 @@ func (a *Auth) sendVerificationEmail(ctx context.Context, r *Request, in *SendVe
 		return StatusResult{Status: err == nil}, err
 	}
 	if !strings.EqualFold(current.User.Email, in.Email) {
-		return StatusResult{}, ErrEmailMismatch.With(http.StatusBadRequest)
+		return StatusResult{}, ErrEmailMismatch.WithStatus(http.StatusBadRequest)
 	}
 	if current.User.EmailVerified {
-		return StatusResult{}, ErrEmailAlreadyVerified.With(http.StatusBadRequest)
+		return StatusResult{}, ErrEmailAlreadyVerified.WithStatus(http.StatusBadRequest)
 	}
 	err = r.sendVerificationMailNow(ctx, &current.User, in.CallbackURL)
 	return StatusResult{Status: err == nil}, err
@@ -177,23 +174,23 @@ func (a *Auth) sendVerificationEmailTo(ctx context.Context, r *Request, in *Send
 	return err
 }
 
-func (a *Auth) verifyEmail(ctx context.Context, r *Request, in *VerifyEmailInput) (*VerifyEmailResult, error) {
+func (a *Auth) verifyEmail(ctx context.Context, r *Request, in *VerifyEmailInput) (VerifyEmailResult, error) {
 	res, err := a.redeemEmailToken(ctx, r, in)
 	if refused, ok := errors.AsType[*emailTokenRefused](err); ok {
 		if in.CallbackURL == "" {
-			return nil, refused.reason.With(http.StatusUnauthorized)
+			return VerifyEmailResult{}, refused.reason.WithStatus(http.StatusUnauthorized)
 		}
 		target, err := netx.AppendQuery(in.CallbackURL, netx.Params("error", refused.reason.Code))
 		if err != nil {
-			return nil, err
+			return VerifyEmailResult{}, err
 		}
-		return nil, Redirect(target)
+		return VerifyEmailResult{}, Redirect(target)
 	}
 	if err != nil {
-		return nil, err
+		return VerifyEmailResult{}, err
 	}
 	if in.CallbackURL != "" {
-		return nil, Redirect(in.CallbackURL)
+		return VerifyEmailResult{}, Redirect(in.CallbackURL)
 	}
 	return res, nil
 }
@@ -206,14 +203,14 @@ func (e *emailTokenRefused) Error() string { return e.reason.Error() }
 
 func refuseToken(reason *Error) error { return &emailTokenRefused{reason} }
 
-func (a *Auth) redeemEmailToken(ctx context.Context, r *Request, in *VerifyEmailInput) (*VerifyEmailResult, error) {
+func (a *Auth) redeemEmailToken(ctx context.Context, r *Request, in *VerifyEmailInput) (VerifyEmailResult, error) {
 	verified, err := jose.Verify[EmailToken](ctx, in.Token, jose.SecretKey(a.keys), jose.Expect{Algorithms: []jose.Algorithm{jose.HS256}})
 	switch {
 	case errors.Is(err, jose.ErrExpired):
-		return nil, refuseToken(ErrTokenExpired)
+		return VerifyEmailResult{}, refuseToken(ErrTokenExpired)
 	case err != nil, !netx.IsEmail(verified.Claims.Email):
 		// The secret signs other JWTs too, which have no address.
-		return nil, refuseToken(ErrInvalidToken)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
 	}
 	token := verified.Claims
 	if token.NewEmail != "" {
@@ -222,23 +219,23 @@ func (a *Auth) redeemEmailToken(ctx context.Context, r *Request, in *VerifyEmail
 
 	user, err := a.Users.ByEmail(ctx, token.Email)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, refuseToken(ErrUserNotFound)
+		return VerifyEmailResult{}, refuseToken(ErrUserNotFound)
 	}
 	if err != nil {
-		return nil, err
+		return VerifyEmailResult{}, err
 	}
 	// Tokens without a user are from versions that did not bind them.
 	if token.UserID != "" && token.UserID != user.ID {
-		return nil, refuseToken(ErrInvalidToken)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
 	}
-	res := &VerifyEmailResult{Status: true, User: opt.Null[PublicUser]()}
+	res := VerifyEmailResult{Status: true, User: opt.Null[PublicUser]()}
 	if user.EmailVerified {
 		return res, nil
 	}
 	cfg := &a.config.EmailVerification
 	if cfg.BeforeVerify != nil {
 		if err := cfg.BeforeVerify(ctx, user); err != nil {
-			return nil, err
+			return VerifyEmailResult{}, err
 		}
 	}
 	// The guard is for a user who changes the address at the same time.
@@ -247,13 +244,13 @@ func (a *Auth) redeemEmailToken(ctx context.Context, r *Request, in *VerifyEmail
 	case errors.Is(err, ErrCancelWrite):
 		return res, nil
 	case errors.Is(err, db.ErrNotFound):
-		return nil, refuseToken(ErrInvalidToken)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
 	case err != nil:
-		return nil, err
+		return VerifyEmailResult{}, err
 	}
 	if cfg.AfterVerify != nil {
 		if err := cfg.AfterVerify(ctx, updated); err != nil {
-			return nil, err
+			return VerifyEmailResult{}, err
 		}
 	}
 	if cfg.AutoSignIn {
@@ -272,11 +269,12 @@ func (a *Auth) signInVerified(ctx context.Context, r *Request, user *User) error
 	if current != nil && current.User.Email == user.Email {
 		s := *current
 		s.User.EmailVerified = true
+		r.noteSignIn(s.Session.Token, SignInOptions{Method: MethodEmailVerification})
 		return r.StartSession(ctx, &s)
 	}
-	session, err := a.Sessions.Create(ctx, CreateSession{UserID: user.ID})
+	session, err := a.Sessions.Create(ctx, SessionParams{UserID: user.ID, Method: MethodEmailVerification})
 	if errors.Is(err, ErrCancelWrite) {
-		return ErrFailedToCreateSession.With(http.StatusInternalServerError)
+		return ErrFailedToCreateSession.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return err
@@ -287,30 +285,30 @@ func (a *Auth) signInVerified(ctx context.Context, r *Request, user *User) error
 // redeemEmailChange handles the links that change an address. The token names
 // the user and the address at the time of the request; when either has changed,
 // the token is void.
-func (a *Auth) redeemEmailChange(ctx context.Context, r *Request, token EmailToken, callbackURL string) (*VerifyEmailResult, error) {
+func (a *Auth) redeemEmailChange(ctx context.Context, r *Request, token EmailToken, callbackURL string) (VerifyEmailResult, error) {
 	if token.UserID == "" {
-		return nil, refuseToken(ErrInvalidToken)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
 	}
 	user, err := a.Users.Get(ctx, token.UserID)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, refuseToken(ErrUserNotFound)
+		return VerifyEmailResult{}, refuseToken(ErrUserNotFound)
 	}
 	if err != nil {
-		return nil, err
+		return VerifyEmailResult{}, err
 	}
 	if strings.ToLower(user.Email) != token.Email {
-		return nil, refuseToken(ErrInvalidToken)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
 	}
 	current, err := r.Authenticate(ctx, AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return VerifyEmailResult{}, err
 	}
 	if current != nil && current.User.ID != user.ID {
-		return nil, refuseToken(ErrInvalidUser)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidUser)
 	}
 
 	if token.Purpose == ConfirmEmailChange {
-		return &VerifyEmailResult{Status: true}, a.sendEmailChange(ctx, r, user, token.NewEmail, callbackURL)
+		return VerifyEmailResult{Status: true}, a.sendEmailChange(ctx, r, user, token.NewEmail, callbackURL)
 	}
 
 	// The link proves the new address, not the account. A user who never proved
@@ -320,16 +318,16 @@ func (a *Auth) redeemEmailChange(ctx context.Context, r *Request, token EmailTok
 	updated, err := a.Users.Update(ctx, user.ID, db.Patch{"email": token.NewEmail, "emailVerified": stillVerified}, db.Eq("email", user.Email))
 	switch {
 	case errors.Is(err, ErrCancelWrite):
-		return &VerifyEmailResult{Status: true, User: opt.Null[PublicUser]()}, nil
+		return VerifyEmailResult{Status: true, User: opt.Null[PublicUser]()}, nil
 	case errors.Is(err, db.ErrNotFound):
-		return nil, refuseToken(ErrInvalidToken)
+		return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
 	case err != nil:
-		return nil, err
+		return VerifyEmailResult{}, err
 	}
 	if token.Purpose == ProveNewEmail {
 		if after := a.config.EmailVerification.AfterVerify; stillVerified && after != nil {
 			if err := after(ctx, updated); err != nil {
-				return nil, err
+				return VerifyEmailResult{}, err
 			}
 		}
 	} else {
@@ -339,11 +337,12 @@ func (a *Auth) redeemEmailChange(ctx context.Context, r *Request, token EmailTok
 	if current != nil {
 		s := *current
 		s.User.Email, s.User.EmailVerified = token.NewEmail, stillVerified
+		r.noteSignIn(s.Session.Token, SignInOptions{Method: MethodEmailVerification})
 		if err := r.StartSession(ctx, &s); err != nil {
-			return nil, err
+			return VerifyEmailResult{}, err
 		}
 	}
-	return &VerifyEmailResult{Status: true, User: opt.Of(*a.PublicUser(updated))}, nil
+	return VerifyEmailResult{Status: true, User: opt.Of(*a.PublicUser(updated))}, nil
 }
 
 // sendEmailChange mails a link to newEmail that changes the address of the user.

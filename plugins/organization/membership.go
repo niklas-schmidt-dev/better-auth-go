@@ -29,10 +29,10 @@ func (m *Membership) Can(rules ...access.Rule) bool {
 // and another for dynamic roles. The error is ErrNotMember if there is no such
 // organization or the user is not in it.
 func (p *Plugin) Membership(ctx context.Context, organizationID, userID string) (*Membership, error) {
-	m, o, err := p.auth.DB().FirstJoin[Member, Organization](ctx, db.On{Left: "organizationId", Right: "id"},
+	m, o, err := p.Auth().DB().FirstJoin[Member, Organization](ctx, db.On{Left: "organizationId", Right: "id"},
 		db.Eq("userId", userID), db.Eq("organizationId", organizationID))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, ErrNotMember.With(http.StatusForbidden)
+		return nil, ErrNotMember.WithStatus(http.StatusForbidden)
 	}
 	if err != nil {
 		return nil, err
@@ -50,7 +50,7 @@ func (p *Plugin) Membership(ctx context.Context, organizationID, userID string) 
 func (p *Plugin) Active(ctx context.Context, s *betterauth.SessionUser) (*Membership, error) {
 	id := ActiveOrganizationID(&s.Session)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	return p.Membership(ctx, id, s.User.ID)
 }
@@ -65,7 +65,7 @@ func MembershipFrom(ctx context.Context) (*Membership, bool) {
 }
 
 // RequireMember is net/http middleware for handlers that need a member of the
-// active organization. It includes betterauth's RequireSession. Others are
+// active organization. It includes betterauth.Auth.RequireSession. Others are
 // answered with 401, 400 without an active organization, or 403.
 func (p *Plugin) RequireMember(next http.Handler) http.Handler { return p.RequireIn(nil)(next) }
 
@@ -84,7 +84,7 @@ func (p *Plugin) RequirePermission(rules ...access.Rule) func(http.Handler) http
 // pass.
 func (p *Plugin) RequireIn(organizationID func(r *http.Request) string, rules ...access.Rule) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		return p.auth.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return p.Auth().RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s, _ := betterauth.SessionFrom(r.Context())
 			var m *Membership
 			var err error
@@ -97,7 +97,7 @@ func (p *Plugin) RequireIn(organizationID func(r *http.Request) string, rules ..
 				err = errForbidden
 			}
 			if err != nil {
-				p.auth.ServeError(w, r, err)
+				p.Auth().ServeError(w, r, err)
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), membershipKeyType{}, m)))
@@ -113,7 +113,7 @@ type verifiedMember struct{}
 // be a member of the organization whose id the function returns and, if roles are
 // given, have one of them. It needs session middleware in front:
 //
-//	Use: []betterauth.Middleware{betterauth.RequireSession, organization.RequireRole(
+//	Use: []betterauth.Middleware{betterauth.NeedSession, organization.RequireRole(
 //		func(r *betterauth.Request) string { return r.Input().(*BillingInput).OrganizationID }, "owner", "billing",
 //	)},
 //
@@ -122,22 +122,22 @@ func RequireRole(organizationID func(r *betterauth.Request) string, roles ...str
 	return func(ctx context.Context, r *betterauth.Request) error {
 		s := r.Session()
 		if s == nil {
-			return betterauth.Status(http.StatusUnauthorized, "")
+			return betterauth.StatusError(http.StatusUnauthorized, "")
 		}
-		p, ok := Lookup(r.Auth())
+		p, ok := r.Auth().Plugin[*Plugin]()
 		if !ok {
-			return betterauth.Status(http.StatusBadRequest, "Organization plugin is required for org role authorization")
+			return betterauth.StatusError(http.StatusBadRequest, "Organization plugin is required for org role authorization")
 		}
 		id := organizationID(r)
 		if id == "" {
-			return betterauth.Status(http.StatusBadRequest, "Missing required parameter: organizationId")
+			return betterauth.StatusError(http.StatusBadRequest, "Missing required parameter: organizationId")
 		}
-		m, err := p.member(ctx, id, s.User.ID, betterauth.Status(http.StatusForbidden, "Not a member of this organization"))
+		m, err := p.member(ctx, id, s.User.ID, betterauth.StatusError(http.StatusForbidden, "Not a member of this organization"))
 		if err != nil {
 			return err
 		}
 		if len(roles) > 0 && !slices.ContainsFunc(m.Roles(), func(name string) bool { return slices.Contains(roles, name) }) {
-			return betterauth.Status(http.StatusForbidden, "Insufficient role for this operation")
+			return betterauth.StatusError(http.StatusForbidden, "Insufficient role for this operation")
 		}
 		r.SetValue(verifiedMember{}, m)
 		return nil

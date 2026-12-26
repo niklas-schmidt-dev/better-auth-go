@@ -42,10 +42,10 @@ func TestMigration(t *testing.T) {
 		)`); err != nil {
 		t.Fatal(err)
 	}
-	database := func(c *betterauth.Config) { c.Database = sqlite.New(pool) }
+	database := func(c *betterauth.Config) { c.Database = sqlite.New(pool, sqlite.Options{}) }
 
 	p := scim.New(configure(scim.Config{}))
-	auth, err := betterauth.New(t.Context(), betterauth.Config{Database: sqlite.New(pool), Secret: betterauthtest.Secret, BaseURL: betterauthtest.BaseURL, Plugins: []betterauth.Plugin{p}})
+	auth, err := betterauth.New(t.Context(), betterauth.Config{Database: sqlite.New(pool, sqlite.Options{}), Secret: betterauthtest.Secret, BaseURL: betterauthtest.BaseURL, Plugins: []betterauth.Plugin{p}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -455,7 +455,7 @@ func TestUnreadablePrivateKey(t *testing.T) {
 func BenchmarkSessionToken(b *testing.B) {
 	p := jwt.New(jwt.Config{})
 	srv := betterauthtest.New(b, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
-	r, err := srv.API.GetSession.Call(b.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(srv.SignedIn(b).Header()))
+	r, err := srv.API.GetSession.Call(b.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(srv.SignIn(b).Header()))
 	if err != nil {
 		b.Fatal(err)
 	}

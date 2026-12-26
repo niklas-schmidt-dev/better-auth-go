@@ -88,30 +88,6 @@ type provider struct {
 	registered sync.Once
 }
 
-// The capabilities of a provider are part of its type, so each combination
-// needs one.
-type (
-	refreshing struct {
-		*provider
-		refreshMethod
-	}
-	verifying struct {
-		*provider
-		verifyMethod
-	}
-	refreshingVerifying struct {
-		*provider
-		refreshMethod
-		verifyMethod
-	}
-	idTokenProfiling struct {
-		refreshingVerifying
-	}
-
-	refreshMethod struct{ p *provider }
-	verifyMethod  struct{ p *provider }
-)
-
 // build returns the provider for a spec and the user's configuration.
 func build(c Config, s spec) oauth.Provider {
 	s.endpoints = Endpoints{
@@ -135,18 +111,6 @@ func build(c Config, s spec) oauth.Provider {
 		Auth:                  s.auth,
 	}}
 	p.setHTTPClient(c.HTTPClient)
-	refreshes := s.features&noRefresh == 0
-	verifies := s.idToken != nil || s.verifyIDToken != nil || c.VerifyIDToken != nil
-	switch {
-	case s.idTokenToProfile != nil:
-		return idTokenProfiling{refreshingVerifying{p, refreshMethod{p}, verifyMethod{p}}}
-	case refreshes && verifies:
-		return refreshingVerifying{p, refreshMethod{p}, verifyMethod{p}}
-	case refreshes:
-		return refreshing{p, refreshMethod{p}}
-	case verifies:
-		return verifying{p, verifyMethod{p}}
-	}
 	return p
 }
 
@@ -174,12 +138,12 @@ func (p *provider) Validate() error { return p.err }
 
 func (p *provider) Policy() oauth.Policy {
 	return oauth.Policy{
-		DisableSignUp:          p.cfg.DisableSignUp,
-		DisableImplicitSignUp:  p.cfg.DisableImplicitSignUp,
-		DisableIDTokenSignIn:   p.cfg.DisableIDTokenSignIn,
-		RequireEmailVerified:   p.cfg.RequireEmailVerified,
-		UpdateUserInfoOnSignIn: p.cfg.UpdateUserInfoOnSignIn,
-		AccountFields:          p.cfg.AccountFields,
+		DisableSignUp:            p.cfg.DisableSignUp,
+		DisableImplicitSignUp:    p.cfg.DisableImplicitSignUp,
+		DisableIDTokenSignIn:     p.cfg.DisableIDTokenSignIn,
+		RequireEmailVerification: p.cfg.RequireEmailVerification,
+		UpdateUserInfo:           p.cfg.UpdateUserInfo,
+		AccountFields:            p.cfg.AccountFields,
 	}
 }
 
@@ -263,11 +227,14 @@ func (p *provider) Exchange(ctx context.Context, req oauth.CodeExchange) (*oauth
 }
 
 // Refresh implements [oauth.Refresher].
-func (m refreshMethod) Refresh(ctx context.Context, refreshToken string) (*oauth.Tokens, error) {
-	p := m.p
+func (p *provider) Refresh(ctx context.Context, refreshToken string) (*oauth.Tokens, error) {
 	switch {
+	case p.features&noRefresh != 0:
+		return nil, fmt.Errorf("social: %s has no refresh tokens: %w", p.name, errors.ErrUnsupported)
 	case p.err != nil:
 		return nil, p.err
+	case refreshToken == "":
+		return nil, errors.New("social: the refresh token is empty")
 	case p.cfg.RefreshTokens != nil:
 		return p.cfg.RefreshTokens(ctx, refreshToken)
 	case p.refresh != nil:
@@ -281,8 +248,7 @@ func (m refreshMethod) Refresh(ctx context.Context, refreshToken string) (*oauth
 }
 
 // VerifyIDToken implements [oauth.IDTokenVerifier].
-func (m verifyMethod) VerifyIDToken(ctx context.Context, token, nonce string) error {
-	p := m.p
+func (p *provider) VerifyIDToken(ctx context.Context, token, nonce string) error {
 	switch {
 	case p.err != nil:
 		return p.err
@@ -330,7 +296,10 @@ func (p *provider) Profile(ctx context.Context, t *oauth.Tokens, hint oauth.Prof
 }
 
 // ProfileFromIDToken implements [oauth.IDTokenProfiler].
-func (p idTokenProfiling) ProfileFromIDToken(ctx context.Context, token string) (*oauth.Profile, error) {
+func (p *provider) ProfileFromIDToken(ctx context.Context, token string) (*oauth.Profile, error) {
+	if p.idTokenToProfile == nil {
+		return nil, errors.ErrUnsupported
+	}
 	if p.cfg.LoadProfile != nil {
 		return p.customProfile(ctx, &oauth.Tokens{IDToken: token})
 	}

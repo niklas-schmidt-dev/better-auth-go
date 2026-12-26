@@ -321,7 +321,7 @@ func (p *Plugin) extensionClaims(ctx context.Context, call func(e *Extension) (m
 		}
 		for _, name := range slices.Sorted(maps.Keys(more)) {
 			if _, taken := claims[name]; taken {
-				p.auth.Logger().WarnContext(ctx, "two OAuth provider extensions contribute the same claim and the first one wins", "claim", name)
+				p.Auth().Logger().WarnContext(ctx, "two OAuth provider extensions contribute the same claim and the first one wins", "claim", name)
 				continue
 			}
 			claims[name] = more[name]

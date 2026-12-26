@@ -6,6 +6,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/magiclink"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func sendMagicLink(env *Environment) func(context.Context, magiclink.Mail) error {
@@ -26,7 +27,7 @@ func init() {
 	register("magic-link-strict", func(env *Environment) betterauth.Config {
 		return withPlugins(env, magiclink.New(magiclink.Config{
 			Send: sendMagicLink(env), DisableSignUp: true, ExpiresIn: time.Minute,
-			TokenStorage: betterauth.IdentifierStorage{Hashed: true},
+			TokenStorage: secret.Hashed,
 		}))
 	})
 }

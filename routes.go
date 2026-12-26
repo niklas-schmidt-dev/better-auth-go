@@ -197,7 +197,7 @@ func (a *Auth) warnConflicts() {
 			continue
 		}
 		for _, m := range slices.Compact(slices.Sorted(slices.Values(s.Methods))) {
-			owners[m+" "+s.Path] = append(owners[m+" "+s.Path], cmp.Or(e.Plugin(), "core"))
+			owners[m+" "+s.Path] = append(owners[m+" "+s.Path], cmp.Or(e.owner(), "core"))
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(owners)) {

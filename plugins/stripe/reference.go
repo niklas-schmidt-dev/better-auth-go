@@ -72,7 +72,7 @@ func (p *Plugin) authorize(action Action) betterauth.Middleware {
 			case !p.config.Organizations.Enabled:
 				return badRequest(ErrOrganizationsNotEnabled)
 			case allow == nil:
-				p.auth.Logger().ErrorContext(ctx, "organizations can only subscribe with Subscriptions.AuthorizeReference")
+				p.Auth().Logger().ErrorContext(ctx, "organizations can only subscribe with Subscriptions.AuthorizeReference")
 				return badRequest(ErrAuthorizeReferenceRequired)
 			}
 			if ref.ID == "" {
@@ -86,7 +86,7 @@ func (p *Plugin) authorize(action Action) betterauth.Middleware {
 			r.SetValue(referenceKey{}, ref)
 			return nil
 		} else if allow == nil {
-			p.auth.Logger().ErrorContext(ctx, "a referenceId can only be used with Subscriptions.AuthorizeReference")
+			p.Auth().Logger().ErrorContext(ctx, "a referenceId can only be used with Subscriptions.AuthorizeReference")
 			return badRequest(ErrReferenceNotAllowed)
 		}
 		ok, err := allow(ctx, ref)
@@ -94,7 +94,7 @@ func (p *Plugin) authorize(action Action) betterauth.Middleware {
 			return err
 		}
 		if !ok {
-			return ErrUnauthorized.With(http.StatusUnauthorized)
+			return ErrUnauthorized.WithStatus(http.StatusUnauthorized)
 		}
 		r.SetValue(referenceKey{}, ref)
 		return nil
@@ -107,11 +107,8 @@ func given(r *betterauth.Request, name string) (string, error) {
 	if v, _ := r.Body()[name].(string); v != "" {
 		return v, nil
 	}
-	switch v := r.Query[name].(type) {
-	case nil:
-		return "", nil
-	case string:
-		return v, nil
+	if len(r.Query[name]) < 2 {
+		return r.Query.Get(name), nil
 	}
-	return "", betterauth.ErrValidationError.With(http.StatusBadRequest).WithMessage("[query." + name + "] Invalid input: expected string, received array")
+	return "", betterauth.ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage("[query." + name + "] Invalid input: expected string, received array")
 }

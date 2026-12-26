@@ -8,7 +8,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 )
 
-// SignInInput is the input of Plugin.SignIn.
+// SignInInput is the input of API.SignIn.
 type SignInInput struct {
 	Username string `json:"username" doc:"The username of the user"`
 	Password string `json:"password" doc:"The password of the user"`
@@ -20,65 +20,67 @@ type SignInInput struct {
 	CallbackURL *string `json:"callbackURL" doc:"URL to redirect to after sign in (also used as the redirect target for email verification when required)"`
 }
 
-// IsAvailableInput is the input of Plugin.IsAvailable.
+// IsAvailableInput is the input of API.IsAvailable.
 type IsAvailableInput struct {
 	Username string `json:"username" doc:"The username to check"`
 }
 
-// AvailableResult is the output of Plugin.IsAvailable.
+// AvailableResult is the output of API.IsAvailable.
 type AvailableResult struct {
 	Available bool `json:"available"`
 }
 
-func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (*betterauth.SignInEmailResult, error) {
-	denied := ErrInvalidUsernameOrPassword.With(http.StatusUnauthorized)
+func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (betterauth.SignInEmailResult, error) {
+	denied := ErrInvalidUsernameOrPassword.WithStatus(http.StatusUnauthorized)
 	if in.Username == "" || in.Password == "" {
-		p.auth.Logger().WarnContext(ctx, "Username or password not found")
-		return nil, denied
+		p.Auth().Logger().WarnContext(ctx, "Username or password not found")
+		return betterauth.SignInEmailResult{}, denied
 	}
 	refused, err := p.check(ctx, in.Username)
 	if err != nil {
-		return nil, err
+		return betterauth.SignInEmailResult{}, err
 	}
 	if refused != nil {
-		return nil, refused.With(http.StatusUnprocessableEntity)
+		return betterauth.SignInEmailResult{}, refused.WithStatus(http.StatusUnprocessableEntity)
 	}
-	if err := p.auth.CheckPasswordLength(ctx, in.Password); err != nil {
-		return nil, err
+	if err := p.Auth().CheckPasswordLength(ctx, in.Password); err != nil {
+		return betterauth.SignInEmailResult{}, err
 	}
 	user, err := p.find(ctx, in.Username)
 	if err != nil {
-		return nil, err
+		return betterauth.SignInEmailResult{}, err
 	}
 	id := "" // no user has it, so the check fails, but takes as long as others
 	if user != nil {
 		id = user.ID
 	}
-	if err := p.auth.ConfirmPassword(ctx, id, in.Password); errors.Is(err, betterauth.ErrInvalidPassword) {
-		p.auth.Logger().WarnContext(ctx, "Invalid username or password")
-		return nil, denied
+	if err := p.Auth().ConfirmPassword(ctx, id, in.Password); errors.Is(err, betterauth.ErrInvalidPassword) {
+		p.Auth().Logger().WarnContext(ctx, "Invalid username or password")
+		return betterauth.SignInEmailResult{}, denied
 	} else if err != nil {
-		return nil, err
+		return betterauth.SignInEmailResult{}, err
 	}
 	callbackURL := ""
 	if in.CallbackURL != nil {
 		callbackURL = *in.CallbackURL
 	}
 	if err := r.RequireVerifiedEmail(ctx, user, callbackURL); err != nil {
-		return nil, err
+		return betterauth.SignInEmailResult{}, err
 	}
-	session, err := r.SignIn(ctx, user, in.RememberMe != nil && !*in.RememberMe)
+	session, err := r.SignIn(ctx, user, betterauth.SignInOptions{
+		Method: betterauth.MethodUsername, Password: true, Temporary: betterauth.SwitchOf(in.RememberMe != nil && !*in.RememberMe),
+	})
 	if errors.Is(err, betterauth.ErrInvalidPassword) {
-		return nil, denied
+		return betterauth.SignInEmailResult{}, denied
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.SignInEmailResult{}, err
 	}
 	if callbackURL != "" {
 		r.ResponseHeader().Set("Location", callbackURL)
 	}
-	return &betterauth.SignInEmailResult{
-		Redirect: callbackURL != "", Token: session.Token, URL: in.CallbackURL, User: p.auth.PublicUser(user),
+	return betterauth.SignInEmailResult{
+		Redirect: callbackURL != "", Token: session.Token, URL: in.CallbackURL, User: p.Auth().PublicUser(user),
 	}, nil
 }
 
@@ -91,7 +93,7 @@ func (p *Plugin) isAvailable(ctx context.Context, _ *betterauth.Request, in *IsA
 		return AvailableResult{}, err
 	}
 	if refused != nil {
-		return AvailableResult{}, refused.With(http.StatusUnprocessableEntity)
+		return AvailableResult{}, refused.WithStatus(http.StatusUnprocessableEntity)
 	}
 	user, err := p.find(ctx, in.Username)
 	return AvailableResult{Available: err == nil && user == nil}, err

@@ -75,11 +75,14 @@ func (b *builder) column(c *db.Column) *builder {
 	return b.ident(c.Physical())
 }
 
-// columns writes a list of columns, each after prefix.
+// columns writes the list of columns to read, each after prefix.
 func (b *builder) columns(cols []*db.Column, prefix string) *builder {
 	for i, c := range cols {
 		if i > 0 {
 			b.str(", ")
+		}
+		if c.Kind == db.KindTime {
+			b.str(b.syntax.TimeOperator)
 		}
 		b.str(prefix).column(c)
 	}
@@ -383,20 +386,23 @@ func validUUID(s string) bool {
 	return err == nil
 }
 
-// limit writes the row limit and offset at the end of a query.
+// limit writes the row limit and offset at the end of a query. The limit is part
+// of the text: SQLite would compile a statement with a bound one twice, and a
+// planner that knows the number picks a better plan. There are few different
+// ones, unlike offsets.
 func (b *builder) limit(limit, offset int) *builder {
 	s := b.syntax
 	if s.Top {
 		if offset > 0 {
 			b.str(" OFFSET ").bound(int64(offset)).str(" ROWS")
 			if limit > 0 {
-				b.str(" FETCH NEXT ").bound(int64(limit)).str(" ROWS ONLY")
+				b.str(" FETCH NEXT ").int(limit).str(" ROWS ONLY")
 			}
 		}
 		return b
 	}
 	if limit > 0 {
-		b.str(" LIMIT ").bound(int64(limit))
+		b.str(" LIMIT ").int(limit)
 	} else if offset > 0 {
 		b.str(s.NoLimit)
 	}
@@ -406,10 +412,15 @@ func (b *builder) limit(limit, offset int) *builder {
 	return b
 }
 
+func (b *builder) int(n int) *builder {
+	b.b = strconv.AppendInt(b.b, int64(n), 10)
+	return b
+}
+
 func (b *builder) selectRows(q *db.Select) *builder {
 	b.str("SELECT ")
 	if b.syntax.Top && q.Limit > 0 && q.Offset == 0 {
-		b.str("TOP (").bound(int64(q.Limit)).str(") ")
+		b.str("TOP (").int(q.Limit).str(") ")
 	}
 	base := ""
 	if q.Join != nil {

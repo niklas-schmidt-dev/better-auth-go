@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http"
-	"net/http/httptest"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -97,14 +96,14 @@ func (s *mcpServer) Register(reg *betterauth.Registry) error {
 		}
 		return nil
 	})
-	reg.OnRequest(func(_ context.Context, r *http.Request) (*http.Request, *betterauth.Response, error) {
-		h, pattern := s.mux.Handler(r)
-		if pattern == "" {
-			return nil, nil, nil
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return nil, &betterauth.Response{Status: w.Code, Header: w.Header(), Body: w.Body.Bytes()}, nil
+	reg.Wrap(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h, pattern := s.mux.Handler(r)
+			if pattern == "" {
+				h = next
+			}
+			h.ServeHTTP(w, r)
+		})
 	})
 	return nil
 }

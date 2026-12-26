@@ -62,7 +62,7 @@ func TestVerifyEmail(t *testing.T) {
 		leftover := s.send(t, testUser.Email, emailotp.VerifyEmail)
 		s.signIn(t, testUser.Email, s.send(t, testUser.Email, emailotp.SignIn)).Want(t, 200)
 		sessions := func() int {
-			list, err := s.Sessions.ByUser(t.Context(), s.user(t, testUser.Email).ID, false)
+			list, err := s.Sessions.AllByUser(t.Context(), s.user(t, testUser.Email).ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +76,7 @@ func TestVerifyEmail(t *testing.T) {
 		}
 	})
 	t.Run("no user", func(t *testing.T) {
-		code, err := s.plugin.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: "nobody@example.com", Purpose: emailotp.VerifyEmail})
+		code, err := s.plugin.API.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: "nobody@example.com", Purpose: emailotp.VerifyEmail})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +149,8 @@ func TestSignIn(t *testing.T) {
 	})
 	t.Run("sign-up refused by policy", func(t *testing.T) {
 		s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) {
-			c.User.Validate = func(_ context.Context, u *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
+				u := src.User
 				if src.Method == "email-otp" && strings.HasSuffix(u.Email, "@blocked.com") {
 					return &betterauth.Rejection{Reason: "email_otp_blocked", Description: "OTP sign-up is not allowed"}
 				}
@@ -171,7 +172,7 @@ func TestSignIn(t *testing.T) {
 		}
 		s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) {
 			c.DatabaseHooks.User.BeforeCreate = func(context.Context, *betterauth.User) error { return veto("user") }
-			c.DatabaseHooks.User.BeforeUpdate = func(context.Context, db.Patch) error { return veto("update") }
+			c.DatabaseHooks.User.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.User]) error { return veto("update") }
 			c.DatabaseHooks.Session.BeforeCreate = func(context.Context, *betterauth.Session) error { return veto("session") }
 		})
 		code := s.send(t, "new@example.com", emailotp.SignIn)
@@ -193,9 +194,9 @@ func TestSignIn(t *testing.T) {
 func TestSignInTakesOver(t *testing.T) {
 	t.Parallel()
 	s := newServer(t, emailotp.Config{})
-	squatter := s.SignedIn(t)
+	squatter := s.SignIn(t)
 	id := s.user(t, testUser.Email).ID
-	if err := s.Accounts.Link(t.Context(), &betterauth.Account{UserID: id, ProviderID: "google", AccountID: "attacker"}); err != nil {
+	if err := s.Accounts.Create(t.Context(), &betterauth.Account{UserID: id, ProviderID: "google", AccountID: "attacker"}); err != nil {
 		t.Fatal(err)
 	}
 	u := s.signIn(t, testUser.Email, s.send(t, testUser.Email, emailotp.SignIn)).Want(t, 200).Decode[session](t).User
@@ -257,7 +258,7 @@ func TestOverrideEmailVerification(t *testing.T) {
 	t.Parallel()
 	var after betterauthtest.Recorder[*betterauth.User]
 	s := newServer(t, emailotp.Config{OverrideEmailVerification: true, SendOnSignUp: true}, func(c *betterauth.Config) {
-		c.EmailVerification.SendOnSignUp, c.EmailVerification.AfterVerify = true, after.Record
+		c.EmailVerification.SendOnSignUp, c.EmailVerification.AfterVerify = betterauth.On, after.Record
 	})
 	s.mails.Reset()
 	s.signUp(t, "test-otp-override@email.com")
@@ -278,7 +279,7 @@ func TestOverrideEmailVerification(t *testing.T) {
 			// A function of the application wins.
 			var links betterauthtest.Recorder[betterauth.VerificationMail]
 			s := newServer(t, emailotp.Config{OverrideEmailVerification: override}, func(c *betterauth.Config) {
-				c.EmailVerification.SendOnSignUp, c.EmailVerification.Send = true, links.Record
+				c.EmailVerification.SendOnSignUp, c.EmailVerification.Send = betterauth.On, links.Record
 			})
 			if links.Len() != 1 || s.mails.Len() != 0 {
 				t.Errorf("%d links and %d codes", links.Len(), s.mails.Len())
@@ -316,7 +317,7 @@ func TestSendCode(t *testing.T) {
 		t.Errorf("answers %s and %s", known.Body, unknown.Body)
 	}
 	// A code for an address without a user does not create one.
-	code, err := s.plugin.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: "new@example.com", Purpose: emailotp.SignIn})
+	code, err := s.plugin.API.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: "new@example.com", Purpose: emailotp.SignIn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,11 +335,11 @@ func TestSendCode(t *testing.T) {
 			t.Errorf("message %q", reply.Message())
 		}
 		// Codes that the application delivers itself still work.
-		code, err := p.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: testUser.Email, Purpose: emailotp.SignIn})
+		code, err := p.API.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: testUser.Email, Purpose: emailotp.SignIn})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.SignIn.Call(t.Context(), emailotp.SignInInput{Email: testUser.Email, Code: code}); err != nil {
+		if _, err := p.API.SignIn.Call(t.Context(), emailotp.SignInInput{Email: testUser.Email, Code: code}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -385,7 +386,7 @@ func TestServerCodes(t *testing.T) {
 			s := newServer(t, emailotp.Config{Storage: test.storage})
 			ctx := t.Context()
 			in := emailotp.GetCodeInput{Email: "New@Example.com", Purpose: emailotp.SignIn}
-			if res, err := s.plugin.GetCode.Call(ctx, in); err != nil || res.Code != nil {
+			if res, err := s.plugin.API.GetCode.Call(ctx, in); err != nil || res.Code != nil {
 				t.Errorf("GetCode without a code = %v, %v", res.Code, err)
 			}
 			code := s.send(t, "new@example.com", emailotp.SignIn)
@@ -393,7 +394,7 @@ func TestServerCodes(t *testing.T) {
 			if sealed, attempts, _ := strings.Cut(value, ":"); attempts != "0" || (sealed == code) != (test.name == "plain") {
 				t.Errorf("stored value %q of the code %s", value, code)
 			}
-			res, err := s.plugin.GetCode.Call(ctx, in)
+			res, err := s.plugin.API.GetCode.Call(ctx, in)
 			if test.readable && (err != nil || res.Code == nil || *res.Code != code) {
 				t.Errorf("GetCode = %v, %v, want %s", res.Code, err, code)
 			}
@@ -405,8 +406,8 @@ func TestServerCodes(t *testing.T) {
 			}
 
 			create := emailotp.SendCodeInput{Email: "New@example.com", Purpose: emailotp.SignIn}
-			first, err := s.plugin.CreateCode.Call(ctx, create)
-			second, err2 := s.plugin.CreateCode.Call(ctx, create)
+			first, err := s.plugin.API.CreateCode.Call(ctx, create)
+			second, err2 := s.plugin.API.CreateCode.Call(ctx, create)
 			if err != nil || err2 != nil || len(first) != 6 || len(second) != 6 {
 				t.Fatalf("CreateCode = %q, %v and %q, %v", first, err, second, err2)
 			}
@@ -498,7 +499,7 @@ func TestReuse(t *testing.T) {
 		consume := false
 		var s *server
 		s = newServer(t, emailotp.Config{Reuse: true}, func(c *betterauth.Config) {
-			c.DatabaseHooks.Verification.BeforeUpdate = func(ctx context.Context, _ db.Patch) error {
+			c.DatabaseHooks.Verification.BeforeUpdate = func(ctx context.Context, _ *betterauth.Update[betterauth.Verification]) error {
 				if !consume {
 					return nil
 				}
@@ -530,7 +531,7 @@ func TestRateLimit(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				s := newServer(t, test.config, func(c *betterauth.Config) {
-					c.RateLimit.Mode = betterauth.RateLimitOn
+					c.RateLimit.Enabled = betterauth.On
 					c.Advanced.Development = true // for a client address
 				})
 				for _, path := range []string{

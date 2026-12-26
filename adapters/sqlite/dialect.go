@@ -24,6 +24,10 @@ func (dialect) Syntax() sqldb.Syntax {
 		EmptyInsert:      " DEFAULT VALUES",
 		AddColumn:        " add column ",
 		SharedIndexNames: true,
+		// An expression has no declared type. For a column declared as a date the
+		// drivers would guess the format, each in its own way, which takes longer
+		// than the query.
+		TimeOperator: "+",
 	}
 }
 

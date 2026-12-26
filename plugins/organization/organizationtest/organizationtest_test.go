@@ -35,11 +35,11 @@ func TestOrganization(t *testing.T) {
 	if m := organizationtest.AddMember(t, srv.Auth, org.ID, reader.ID); m.Role != "member" {
 		t.Errorf("%+v", m)
 	}
-	list := srv.SignedInAs(t, admin.ID).Get(t, "/organization/list").Want(t, 200).Decode[[]organization.Organization](t)
+	list := srv.SignInAs(t, admin.ID).Get(t, "/organization/list").Want(t, 200).Decode[[]organization.Organization](t)
 	if len(list) != 1 || list[0].ID != org.ID {
 		t.Errorf("%+v", list)
 	}
-	srv.SignedInAs(t, admin.ID).Post(t, "/organization/invite-member", map[string]any{"organizationId": org.ID, "email": "new@example.com", "role": "member"}).Want(t, 200)
+	srv.SignInAs(t, admin.ID).Post(t, "/organization/invite-member", map[string]any{"organizationId": org.ID, "email": "new@example.com", "role": "member"}).Want(t, 200)
 
 	organizationtest.Delete(t, srv.Auth, org.ID)
 	if _, err := plugin.Member(ctx, org.ID, admin.ID); err == nil {

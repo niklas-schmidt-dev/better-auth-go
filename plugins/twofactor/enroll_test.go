@@ -20,7 +20,7 @@ import (
 func TestSetup(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, twofactor.Config{}, cookieCache)
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	before := c.Cookie("better-auth.session_token")
 
 	res := enableTOTP(t, c)
@@ -76,7 +76,7 @@ func TestURI(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			srv := newServer(t, twofactor.Config{Issuer: tt.configured}, tt.configure)
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			body := object{"password": user.Password}
 			if tt.requested != "" {
 				body["issuer"] = tt.requested
@@ -108,7 +108,7 @@ func TestSetupAgain(t *testing.T) {
 	t.Run("pending", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		first := enableTOTP(t, c)
 		old := srv.factor(t)
 		second := enableTOTP(t, c)
@@ -145,7 +145,7 @@ func TestSetupAgain(t *testing.T) {
 			}
 			return []string{"a", "b"}, nil
 		}}})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		res := enableTOTP(t, c)
 		other := c.Clone()
 		complete = func() { verifyTOTP(t, other, srv.code(t, res.TOTPURI)).Want(t, 200) }
@@ -160,7 +160,7 @@ func TestSetupAgain(t *testing.T) {
 func TestLegacyRow(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, twofactor.Config{})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	res := enableTOTP(t, c)
 	srv.updateFactor(t, db.Patch{"verified": nil})
 	verifyTOTP(t, c, srv.code(t, res.TOTPURI)).Want(t, 200)
@@ -172,7 +172,7 @@ func TestLegacyRow(t *testing.T) {
 func TestSkipVerification(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, twofactor.Config{SkipVerification: true})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	before := c.Cookie("better-auth.session_token")
 	enableTOTP(t, c)
 	if !twofactor.Enabled(srv.user(t)) || !*srv.factor(t).Verified || c.Cookie("better-auth.session_token") == before {
@@ -185,21 +185,21 @@ func TestEnableOTP(t *testing.T) {
 	t.Run("at once", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		if r := enableOTP(t, c); string(r.Body) != `{"method":"otp"}` {
 			t.Errorf("reply %s", r.Body)
 		}
 		if s := current(t, c); s == nil || !twofactor.Enabled(&s.User.User) {
 			t.Errorf("session %+v", s)
 		}
-		if got := srv.challenge(t, srv.Client()).Decode[twofactor.Challenge](t).TwoFactorMethods; !reflect.DeepEqual(got, []twofactor.Method{"otp"}) {
+		if got := srv.challenge(t, srv.Client()).Decode[twofactor.Required](t).Methods; !reflect.DeepEqual(got, []twofactor.Method{"otp"}) {
 			t.Errorf("methods %v", got)
 		}
 	})
 	t.Run("by verifying a code", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		before := c.Cookie("better-auth.session_token")
 		res := verifyOTP(t, c, srv.sendCode(t, c)).Want(t, 200).Decode[twofactor.VerifyResult](t)
 		if !twofactor.Enabled(&res.User.User) || c.Cookie("better-auth.session_token") == before || !strings.HasPrefix(c.Cookie("better-auth.session_token"), res.Token) {
@@ -215,7 +215,7 @@ func TestEnableOTP(t *testing.T) {
 		if f := srv.factor(t); !reflect.DeepEqual(f, old) {
 			t.Errorf("before %+v, after %+v", old, f)
 		}
-		if got := srv.challenge(t, srv.Client()).Decode[twofactor.Challenge](t).TwoFactorMethods; !reflect.DeepEqual(got, []twofactor.Method{"totp", "otp"}) {
+		if got := srv.challenge(t, srv.Client()).Decode[twofactor.Required](t).Methods; !reflect.DeepEqual(got, []twofactor.Method{"totp", "otp"}) {
 			t.Errorf("methods %v", got)
 		}
 	})
@@ -226,7 +226,7 @@ func TestNotConfigured(t *testing.T) {
 	t.Run("otp", func(t *testing.T) {
 		t.Parallel()
 		srv := newServerWithoutOTP(t, twofactor.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		c.Post(t, "/two-factor/enable", object{"password": user.Password, "method": "otp"}).WantError(t, 400, twofactor.ErrOTPNotConfigured)
 		if r := c.Post(t, "/two-factor/send-otp", object{}).WantError(t, 400, twofactor.ErrOTPNotConfigured); r.Message() != "otp isn't configured" {
 			t.Errorf("message %q", r.Message())
@@ -235,23 +235,23 @@ func TestNotConfigured(t *testing.T) {
 	t.Run("totp", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{TOTP: twofactor.TOTP{Disabled: true}})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		c.Post(t, "/two-factor/enable", object{"password": user.Password, "method": "totp"}).WantError(t, 400, twofactor.ErrTOTPNotConfigured)
 		c.Post(t, "/two-factor/get-totp-uri", object{"password": user.Password}).WantError(t, 400, twofactor.ErrTOTPNotConfigured)
 		verifyTOTP(t, c, "000000").WantError(t, 400, twofactor.ErrTOTPNotConfigured)
-		if _, err := srv.plugin.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: "x"}); err == nil {
+		if _, err := srv.plugin.API.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: "x"}); err == nil {
 			t.Error("GenerateTOTP works")
 		}
 	})
 	t.Run("nothing enabled", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{}, cookieCache)
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		c.Post(t, "/two-factor/generate-backup-codes", object{"password": user.Password}).WantError(t, 400, twofactor.ErrNotEnabled)
 		c.Post(t, "/two-factor/get-totp-uri", object{"password": user.Password}).WantError(t, 400, twofactor.ErrTOTPNotEnabled)
 		verifyTOTP(t, c, "000000").WantError(t, 400, twofactor.ErrTOTPNotEnabled)
 		verifyBackup(t, c, "000000").WantError(t, 400, twofactor.ErrBackupCodesNotEnabled)
-		if _, err := srv.plugin.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID}); err == nil {
+		if _, err := srv.plugin.API.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID}); err == nil {
 			t.Error("ViewBackupCodes works")
 		}
 		enableOTP(t, c) // which has no backup codes
@@ -276,7 +276,7 @@ func TestStaleSession(t *testing.T) {
 	t.Run("setup after revocation", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{}, cookieCache)
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		res := enableTOTP(t, c)
 		revoke(t, srv, c)
 		c.Clone().Post(t, "/two-factor/enable", object{"password": user.Password}).Want(t, 401)
@@ -289,7 +289,7 @@ func TestStaleSession(t *testing.T) {
 	t.Run("backup codes", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{}, cookieCache)
-		stale := srv.SignedIn(t)
+		stale := srv.SignIn(t)
 		srv.enrolled(t)
 		if s := stale.Clone().Get(t, "/get-session").Decode[*betterauth.GetSessionResult](t); twofactor.Enabled(&s.User.User) {
 			t.Fatal("the cached user is not stale")
@@ -361,7 +361,7 @@ func TestPasswordless(t *testing.T) {
 	t.Run("users with a password", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{AllowPasswordless: true})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		for _, path := range []string{"/two-factor/enable", "/two-factor/disable"} {
 			c.Post(t, path, object{}).WantError(t, 400, betterauth.ErrInvalidPassword)
 		}
@@ -391,7 +391,7 @@ func TestPasswordless(t *testing.T) {
 func TestPasswordEnumeration(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, twofactor.Config{})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	enableTOTP(t, c)
 	uri := func(password string) *betterauthtest.Reply {
 		return c.Post(t, "/two-factor/get-totp-uri", object{"password": password})
@@ -428,7 +428,7 @@ func TestPasswordLength(t *testing.T) {
 	t.Parallel()
 	calls := &betterauthtest.Recorder[string]{}
 	srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) { c.EmailPassword.Hasher = countingHasher{calls: calls} })
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	long := object{"password": strings.Repeat("x", 129)}
 	calls.Reset()
 	c.Post(t, "/two-factor/enable", long).WantError(t, 400, betterauth.ErrPasswordTooLong)
@@ -473,7 +473,7 @@ func TestSessionRotation(t *testing.T) {
 		{"disable", setup, passwordless, func(t *testing.T, _ *server, c *betterauthtest.Client) {
 			c.Post(t, "/two-factor/disable", object{}).Want(t, 200)
 		}},
-		{"disable with the password", setup, func(t *testing.T, srv *server) *betterauthtest.Client { return srv.SignedIn(t) },
+		{"disable with the password", setup, func(t *testing.T, srv *server) *betterauthtest.Client { return srv.SignIn(t) },
 			func(t *testing.T, _ *server, c *betterauthtest.Client) {
 				c.Post(t, "/two-factor/disable", password).Want(t, 200)
 			}},
@@ -508,7 +508,7 @@ func TestSessionRotationColumns(t *testing.T) {
 			{Name: "theme", Kind: db.KindString, Nullable: true},
 		}
 	})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	c.Post(t, "/update-session", object{"theme": "dark"}).Want(t, 200)
 	old := current(t, c).Session.Extra
 	enableOTP(t, c)
@@ -529,7 +529,7 @@ func TestImportedSecret(t *testing.T) {
 		t.Run(imported, func(t *testing.T) {
 			t.Parallel()
 			srv := newServer(t, twofactor.Config{})
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			enableTOTP(t, c)
 			srv.updateFactor(t, db.Patch{"secret": srv.Keys().Encrypt("base32:" + imported)})
 			uri := c.Post(t, "/two-factor/get-totp-uri", object{"password": user.Password}).Want(t, 200).Decode[twofactor.TOTPURIResult](t).TOTPURI
@@ -553,7 +553,7 @@ func TestImportedSecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := srv.Client()
-		if got := srv.challenge(t, c).Decode[twofactor.Challenge](t).TwoFactorMethods; !reflect.DeepEqual(got, []twofactor.Method{"totp"}) {
+		if got := srv.challenge(t, c).Decode[twofactor.Required](t).Methods; !reflect.DeepEqual(got, []twofactor.Method{"totp"}) {
 			t.Errorf("methods %v", got)
 		}
 		res := verifyTOTP(t, c, srv.code(t, "otpauth://totp/x?secret="+canonical)).Want(t, 200).Decode[twofactor.VerifyResult](t)
@@ -631,7 +631,7 @@ func TestTOTPVectors(t *testing.T) {
 			if time.Now().Unix() != tt.at {
 				continue // the clock of the bubble starts later
 			}
-			res, err := srv.plugin.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: "12345678901234567890"})
+			res, err := srv.plugin.API.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: "12345678901234567890"})
 			if err != nil || res.Code != tt.code {
 				t.Errorf("at %d: %q, %v, want %q", tt.at, res.Code, err, tt.code)
 			}

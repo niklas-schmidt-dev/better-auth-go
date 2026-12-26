@@ -3,7 +3,9 @@ package mongodb_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,6 +245,102 @@ func TestKilledRead(t *testing.T) {
 	}
 }
 
+// TestLostConnections drops connections, after which the client closes all others
+// as well. Statements without a transaction go on, and only a transaction may
+// report that it has to start over.
+func TestLostConnections(t *testing.T) {
+	t.Parallel()
+	w := watch(t, true)
+	w.ready(t)
+	conn, err := db.NewConn(w, w.schema, db.ConnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := &person{Email: "kept"}
+	if err := conn.Insert(t.Context(), kept); err != nil {
+		t.Fatal(err)
+	}
+	// More failures in a row than the client covers by itself.
+	w.fail(&fault{command: "find", times: 2})
+	w.fail(&fault{command: "aggregate", times: 2, reply: serverError(11600)})
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			for range 5 {
+				if _, err := conn.First[person](t.Context(), db.Eq("id", kept.ID)); err != nil {
+					t.Errorf("first: %v", err)
+				}
+				if n, err := conn.Count[person](t.Context(), db.Eq("email", "kept")); err != nil || n != 1 {
+					t.Errorf("count %d, %v", n, err)
+				}
+				if _, err := conn.Update[person](t.Context(), db.Patch{"name": "x"}, db.Eq("id", kept.ID)); err != nil {
+					t.Errorf("update: %v", err)
+				}
+			}
+			// The commit is not in question, since only reads fail.
+			if err := conn.InTx(t.Context(), func(ctx context.Context) error {
+				if _, err := conn.First[person](ctx, db.Eq("id", kept.ID)); err != nil {
+					return err
+				}
+				return conn.Insert(ctx, &person{Email: fmt.Sprint("new", i)})
+			}); err != nil {
+				t.Errorf("transaction: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	w.heal()
+	if n, err := conn.Count[person](t.Context()); err != nil || n != 14 {
+		t.Errorf("%d documents, %v", n, err)
+	}
+
+	// These may have taken effect, so nobody but the client repeats them, which
+	// recognizes a repetition on the server.
+	for command, run := range map[string]func(d db.Driver) error{
+		"insert": func(d db.Driver) error { return insert(t.Context(), d, w.table("user"), "email", "again") },
+		"findAndModify": func(d db.Driver) error {
+			_, _, err := d.Delete(t.Context(), &db.Delete{Table: w.table("user"), One: true, Returning: w.table("user").Columns, Where: []db.Cond{{Column: w.table("user").Column("email"), Op: db.OpEq, Value: "kept"}}})
+			return err
+		},
+		"delete": func(d db.Driver) error {
+			_, _, err := d.Delete(t.Context(), &db.Delete{Table: w.table("user"), Where: []db.Cond{{Column: w.table("user").Column("email"), Op: db.OpEq, Value: "kept"}}})
+			return err
+		},
+	} {
+		before := w.count(command, "")
+		w.fail(&fault{command: command, reply: serverError(11600, retryable)})
+		if err := run(w); !isServerError(err, 11600) || errors.Is(err, db.ErrTxConflict) {
+			t.Errorf("%s: %v", command, err)
+		}
+		if n := w.count(command, "") - before; n > 2 {
+			t.Errorf("%s was sent %d times", command, n)
+		}
+		w.heal()
+	}
+	tx, err := w.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.fail(&fault{command: "find"})
+	if err := insertThenRead(t, tx, w); !errors.Is(err, db.ErrTxConflict) {
+		t.Errorf("lost connection in a transaction: %v", err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+// insertThenRead returns the error of the read.
+func insertThenRead(t *testing.T, tx db.Tx, w *watched) error {
+	t.Helper()
+	user := w.table("user")
+	if err := insert(t.Context(), tx, user, "email", "lost"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tx.Select(t.Context(), &db.Select{Table: user, Columns: user.Columns})
+	return err
+}
+
 type person struct {
 	ID    string `db:"id"`
 	Email string `db:"email"`
@@ -267,7 +365,7 @@ func TestSecondaryReadPreference(t *testing.T) {
 	t.Parallel()
 	database := newDatabase(t, options.Client().SetReadPreference(readpref.SecondaryPreferred()))
 	schema := people(t, db.SchemaOptions{})
-	d := open(t, mongodb.New(database), schema, db.RandomIDs, nil)
+	d := open(t, mongodb.New(database, mongodb.Options{}), schema, db.RandomIDs, nil)
 	tx, err := d.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

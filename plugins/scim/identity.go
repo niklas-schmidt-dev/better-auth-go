@@ -195,7 +195,7 @@ func (p *Plugin) reconcileIdentity(ctx context.Context, s *SubjectRow) error {
 	if active {
 		return nil
 	}
-	return p.auth.Sessions.DeleteByUser(ctx, s.UserID)
+	return p.Auth().Sessions.DeleteByUser(ctx, s.UserID)
 }
 
 // participating returns Users without those of retired connections.

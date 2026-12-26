@@ -71,7 +71,7 @@ func openDatabase(t *testing.T, kind string) db.Opener {
 		config.DBName = name
 		pool := open("mysql", config.FormatDSN())
 		t.Cleanup(func() { check(pool.Close()) })
-		return mysql.New(pool)
+		return mysql.New(pool, mysql.Options{})
 	case "mssql":
 		u, err := url.Parse(dsn)
 		if err != nil {
@@ -83,7 +83,7 @@ func openDatabase(t *testing.T, kind string) db.Opener {
 		u.RawQuery = q.Encode()
 		pool := open("sqlserver", u.String())
 		t.Cleanup(func() { check(pool.Close()) })
-		return mssql.New(pool)
+		return mssql.New(pool, mssql.Options{})
 	}
 	client, err := mongo.Connect(options.Client().ApplyURI(dsn))
 	if err != nil {
@@ -94,7 +94,7 @@ func openDatabase(t *testing.T, kind string) db.Opener {
 		check(database.Drop(ctx))
 		check(client.Disconnect(ctx))
 	})
-	return mongodb.New(database)
+	return mongodb.New(database, mongodb.Options{})
 }
 
 // TestLifecycle sends what directories send over the life of a user, over HTTP and
@@ -110,11 +110,11 @@ func TestLifecycle(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			o := betterauthtest.Options{NoTestUser: true}
+			o := betterauthtest.Options{DisableTestUser: true}
 			var database db.Opener
 			switch c.database {
 			case "sqlite", "memory", "postgres":
-				o.Database = c.database
+				o.Database = betterauthtest.Database(c.database)
 			default:
 				database = openDatabase(t, c.database)
 			}
@@ -215,7 +215,7 @@ func lifecycle(t *testing.T, o betterauthtest.Options, configureAuth func(*bette
 	check("back", manager, 1)
 	f.send(t, "DELETE", path, nil).Want(t, 204)
 	check("without the Group", nil, 0)
-	if res, err := plugin.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"}); err != nil || res.Status != scim.Complete || res.ReconciledUsers != 1 {
+	if res, err := plugin.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"}); err != nil || res.Status != scim.Complete || res.ReconciledUsers != 1 {
 		t.Errorf("retired: %+v, %v", res, err)
 	}
 	f.send(t, "GET", "/Users", nil).Want(t, 401)

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
-	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/bearer"
 )
 
@@ -24,7 +24,7 @@ func TestCallHooks(t *testing.T) {
 	type output struct {
 		From string `json:"from"`
 	}
-	refused := betterauth.NewError("REFUSED", "from the handler").With(http.StatusBadRequest)
+	refused := betterauth.NewError("REFUSED", "from the handler").WithStatus(http.StatusBadRequest)
 	bug := errors.New("a bug")
 	test := betterauth.NewEndpoint(betterauth.Spec{Name: "test", Methods: []string{"GET"}, Path: "/test"},
 		func(_ context.Context, r *betterauth.Request, in *input) (*output, error) {
@@ -44,30 +44,30 @@ func TestCallHooks(t *testing.T) {
 		})
 	pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error {
-			if r.Query["mode"] == "global before" {
+			if r.Query.Get("mode") == "global before" {
 				r.Respond(output{"global before"})
 			}
 			return nil
 		}
 		c.Hooks.After = func(_ context.Context, r *betterauth.Request) error {
-			if r.Query["mode"] == "global after" {
+			if r.Query.Get("mode") == "global after" {
 				r.SetResult(output{"global after"})
 			}
 			return nil
 		}
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(test)
+		reg.Endpoint(test)
 		reg.Before(betterauth.Paths("/test"), func(_ context.Context, r *betterauth.Request) error {
-			switch r.Query["mode"] {
+			switch r.Query.Get("mode") {
 			case "before":
 				r.Respond(output{"before"})
 			case "change":
-				r.Query["message"] = ", changed"
+				r.Query.Set("message", ", changed")
 			}
 			return nil
 		})
 		reg.After(betterauth.Paths("/test"), func(_ context.Context, r *betterauth.Request) error {
-			switch r.Query["mode"] {
+			switch r.Query.Get("mode") {
 			case "after":
 				r.SetResult(output{"after"})
 			case "after cookie":
@@ -76,13 +76,13 @@ func TestCallHooks(t *testing.T) {
 				if !errors.Is(r.Err(), refused) {
 					t.Errorf("the hook sees %v", r.Err())
 				}
-				return betterauth.NewError("AFTER", "from hook 1").With(http.StatusBadRequest)
+				return betterauth.NewError("AFTER", "from hook 1").WithStatus(http.StatusBadRequest)
 			}
 			return nil
 		})
 		reg.After(betterauth.Paths("/test"), func(_ context.Context, r *betterauth.Request) error {
-			if e, ok := errors.AsType[*betterauth.Error](r.Err()); ok && r.Query["mode"] == "refuse in both" {
-				return betterauth.NewError("AFTER", strings.Replace(e.Message, "1", "2", 1)).With(http.StatusBadRequest)
+			if e, ok := errors.AsType[*betterauth.Error](r.Err()); ok && r.Query.Get("mode") == "refuse in both" {
+				return betterauth.NewError("AFTER", strings.Replace(e.Message, "1", "2", 1)).WithStatus(http.StatusBadRequest)
 			}
 			return nil
 		})
@@ -169,12 +169,12 @@ func TestTraceDatabase(t *testing.T) {
 		c.Trace = l.trace
 		c.DatabaseHooks.User = betterauth.Hooks[betterauth.User]{
 			BeforeCreate: forUser, AfterCreate: forUser, AfterUpdate: forUser,
-			BeforeUpdate: func(context.Context, db.Patch) error { return nil },
+			BeforeUpdate: func(context.Context, *betterauth.Update[betterauth.User]) error { return nil },
 		}
 		c.DatabaseHooks.Session = betterauth.Hooks[betterauth.Session]{BeforeDelete: forSession, AfterDelete: forSession}
 	})
-	browser := srv.SignedIn(t)
-	other := srv.SignedIn(t)
+	browser := srv.SignIn(t)
+	other := srv.SignIn(t)
 	hook := func(op, kind, table string) string {
 		return "db " + op + "." + kind + " " + table + " [better_auth.context=user better_auth.hook.type=" + op + "." + kind + " db.collection.name=" + table + "]"
 	}
@@ -233,8 +233,8 @@ func TestTracePerServer(t *testing.T) {
 	silent := betterauthtest.New(t)
 	traced := pipeNoUser.New(t, func(c *betterauth.Config) { c.Trace = l.trace },
 		pipeWith(func(reg *betterauth.Registry) {
-			reg.Endpoints(pipeEndpoint("/both", func(ctx context.Context, _ *betterauth.Request) (any, error) {
-				_, err := silent.API.SignInEmail.Call(ctx, betterauth.SignInEmailInput{Email: betterauthtest.TestUser.Email, Password: betterauthtest.TestUser.Password})
+			reg.Endpoint(pipeEndpoint("/both", func(ctx context.Context, _ *betterauth.Request) (any, error) {
+				_, err := silent.API.SignInEmail.Call(ctx, betterauth.SignInEmailInput{Email: betterauthtest.TestUser().Email, Password: betterauthtest.TestUser().Password})
 				return nil, err
 			}))
 		}))
@@ -243,8 +243,53 @@ func TestTracePerServer(t *testing.T) {
 	if got := l.take(); len(got) != 2 {
 		t.Errorf("traced %s", strings.Join(got, "\n"))
 	}
-	silent.SignedIn(t)
+	silent.SignIn(t)
 	if got := l.take(); len(got) != 0 {
 		t.Errorf("traced %s", strings.Join(got, "\n"))
+	}
+}
+
+// A hook that answers with something else must not look like an empty success.
+func TestReplacedResult(t *testing.T) {
+	t.Parallel()
+	type short struct {
+		OK bool `json:"ok"`
+	}
+	refusal := betterauth.ErrInvalidToken.WithStatus(http.StatusForbidden)
+	for name, tt := range map[string]struct {
+		result   any
+		replaced bool
+		err      error
+	}{
+		"the same type":      {result: betterauth.OKResult{OK: true}},
+		"the same shape":     {result: short{OK: true}},
+		"a map":              {result: map[string]any{"ok": true}},
+		"a response":         {result: &betterauth.Response{Body: []byte(`{"ok":true}`)}},
+		"another shape":      {result: map[string]any{"ok": true, "more": 1}, replaced: true},
+		"no object":          {result: "ok", replaced: true},
+		"nothing":            {result: nil, replaced: true},
+		"an empty response":  {result: &betterauth.Response{Status: 204}, replaced: true},
+		"a page":             {result: betterauth.HTML(200, "<p>"), replaced: true},
+		"an error as result": {result: refusal, err: betterauth.ErrInvalidToken},
+	} {
+		srv := pipeNoUser.New(t, func(c *betterauth.Config) {
+			c.Hooks.After = func(_ context.Context, r *betterauth.Request) error { r.SetResult(tt.result); return nil }
+		})
+		out, err := srv.API.OK.Call(t.Context(), betterauth.None{})
+		got, replaced := errors.AsType[*betterauth.ReplacedError](err)
+		switch {
+		case replaced != tt.replaced, replaced && (got.Endpoint != "ok" || !reflect.DeepEqual(got.Result, tt.result)):
+			t.Errorf("%s: %v", name, err)
+		case tt.err != nil && !errors.Is(err, tt.err):
+			t.Errorf("%s: %v", name, err)
+		case out.OK != (err == nil):
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
+	}
+	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
+		c.Hooks.After = func(_ context.Context, r *betterauth.Request) error { r.SetResult(nil); return nil }
+	})
+	if out, err := srv.API.GetSession.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(http.Header{})); out != nil || err != nil {
+		t.Errorf("null is an answer of get-session: %v, %v", out, err)
 	}
 }

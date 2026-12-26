@@ -103,10 +103,10 @@ var plugins = map[string]setup{
 		},
 	},
 	"generic-oauth": {configurations: map[string]func() betterauth.Plugin{
-		"default": func() betterauth.Plugin { return genericoauth.New() },
+		"default": func() betterauth.Plugin { return genericoauth.New(genericoauth.Config{}) },
 	}},
 	"oauth-popup": {configurations: map[string]func() betterauth.Plugin{
-		"default": func() betterauth.Plugin { return oauthpopup.New() },
+		"default": func() betterauth.Plugin { return oauthpopup.New(oauthpopup.Config{}) },
 	}},
 	"oauth-provider": {
 		requires: func() []betterauth.Plugin { return []betterauth.Plugin{jwt.New(jwt.Config{})} },

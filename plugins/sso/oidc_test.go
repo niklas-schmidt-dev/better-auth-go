@@ -466,7 +466,7 @@ func TestCallbackErrors(t *testing.T) {
 	}
 
 	t.Run("another provider in the path", func(t *testing.T) {
-		s.SignedIn(t).Post(t, "/sso/register", oidc(nil, object{"providerId": "other"})).Want(t, 200)
+		s.SignIn(t).Post(t, "/sso/register", oidc(nil, object{"providerId": "other"})).Want(t, 200)
 		browser := s.Client()
 		u := callback(t, browser)
 		u.Path = strings.Replace(u.Path, "/corp", "/other", 1)
@@ -510,7 +510,7 @@ func TestSharedRedirectURI(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := start(t, sso.Config{RedirectURI: c.config})
-			owner := s.SignedIn(t)
+			owner := s.SignIn(t)
 			if r := owner.Post(t, "/sso/register", oidc(nil, nil)).Want(t, 200).Decode[sso.RegisteredProvider](t); r.RedirectURI != c.want {
 				t.Errorf("redirectURI %q", r.RedirectURI)
 			}

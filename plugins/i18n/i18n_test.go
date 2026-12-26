@@ -127,7 +127,7 @@ func TestFromUser(t *testing.T) {
 		c.User.Table.Extra = []*db.Column{{Name: "language", Kind: db.KindString, Nullable: true}}
 		c.Session.FreshAge = 1
 	})
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	browser.Post(t, "/update-user", map[string]any{"language": "fr"}).Want(t, 200)
 	if got := browser.Get(t, "/list-sessions").WantError(t, 403, betterauth.ErrSessionNotFresh); got.Message() != "Trop vieux" {
 		t.Errorf("%s", got.Body)
@@ -138,7 +138,7 @@ func TestFromUser(t *testing.T) {
 func TestSuccess(t *testing.T) {
 	t.Parallel()
 	srv := serve(t, i18n.Config{Translations: translations("fr")})
-	got := srv.SignedIn(t).Get(t, "/get-session", betterauthtest.WithHeader("Accept-Language", "fr")).Want(t, 200).Decode[map[string]any](t)
+	got := srv.SignIn(t).Get(t, "/get-session", betterauthtest.WithHeader("Accept-Language", "fr")).Want(t, 200).Decode[map[string]any](t)
 	if got["session"] == nil || got["user"] == nil {
 		t.Errorf("%v", got)
 	}
@@ -155,7 +155,7 @@ func TestBuiltin(t *testing.T) {
 	for _, locale := range i18n.Builtin() {
 		for _, e := range []*betterauth.Error{
 			betterauth.ErrUserNotFound, betterauth.ErrInvalidPassword, betterauth.ErrInvalidEmail, betterauth.ErrInvalidEmailOrPassword, betterauth.ErrEmailNotVerified,
-			betterauth.ErrPasswordTooShort, betterauth.ErrPasswordTooLong, betterauth.ErrUserAlreadyExists, betterauth.ErrSessionExpired, betterauth.ErrAccountNotFound,
+			betterauth.ErrPasswordTooShort, betterauth.ErrPasswordTooLong, betterauth.ErrUserAlreadyExistsUseAnotherEmail, betterauth.ErrSessionExpired, betterauth.ErrAccountNotFound,
 		} {
 			if m, ok := p.Translate(locale, e.Code); !ok || m == e.Message && locale != "en" {
 				t.Errorf("%s: %s is %q", locale, e.Code, m)

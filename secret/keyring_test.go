@@ -1,6 +1,7 @@
 package secret
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -263,6 +265,35 @@ func TestVerify(t *testing.T) {
 	}
 	if keys.Verify(message, must(New(secretA)).Sign(message)) {
 		t.Error("signature of a retired secret accepted")
+	}
+}
+
+// The parts of a message may end anywhere, also relative to the buffer they are
+// copied through.
+func TestSignParts(t *testing.T) {
+	t.Parallel()
+	k := testKeyring{Secret: secretA}.build(t)
+	message := []byte(strings.Repeat("0123456789", 200))
+	want := MAC([]byte(secretA), message)
+	var wg sync.WaitGroup
+	for _, at := range []int{0, 1, 511, 512, 513, 1024, len(message)} {
+		wg.Go(func() {
+			for range 50 {
+				if got := k.SignParts(message[:at], nil, message[at:]); !bytes.Equal(got, want) {
+					t.Errorf("split at %d: %x, want %x", at, got, want)
+				}
+				if !k.VerifyParts(want, message[:at], message[at:]) || !k.Verify(message, want) {
+					t.Errorf("split at %d: a valid signature was rejected", at)
+				}
+				if k.VerifyParts(want, message[at:], message[:at], []byte("x")) || k.VerifyParts(want[:31], message) || k.VerifyParts(nil, message) {
+					t.Errorf("split at %d: an invalid signature was accepted", at)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if got := k.SignParts(); !bytes.Equal(got, MAC([]byte(secretA), nil)) {
+		t.Errorf("empty message: %x", got)
 	}
 }
 

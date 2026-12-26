@@ -15,34 +15,56 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // ServeHTTP implements http.Handler. Mount the server on its base path. If it is
 // mounted elsewhere it answers 404.
-func (a *Auth) ServeHTTP(w http.ResponseWriter, req *http.Request) { a.serve(req).writeTo(w) }
-
-func (a *Auth) serve(req *http.Request) *Response {
+func (a *Auth) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r := &Request{auth: a}
 	r.setHTTP(req)
 	ctx := context.WithValue(req.Context(), requestKey{}, r)
-	if res, err := a.admit(ctx, r); err != nil {
-		return a.report(ctx, err)
-	} else if res != nil {
-		return res
+	res, err := a.admit(ctx, r)
+	switch {
+	case err != nil:
+		res = a.report(ctx, err)
+	case res != nil:
+	case a.handler != nil:
+		r.HTTP = req.WithContext(ctx)
+		a.handler.ServeHTTP(w, r.HTTP)
+		return
+	default:
+		res = a.answer(ctx, r)
 	}
+	res.ServeHTTP(w, req)
+}
+
+// setupHandler puts the middleware of the plugins around the endpoints.
+func (a *Auth) setupHandler() {
+	if len(a.wrappers) == 0 {
+		return
+	}
+	a.handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r, ok := RequestFrom(req.Context())
+		if !ok {
+			a.ServeError(w, req, errors.New("the middleware of a plugin has passed on a request without its context"))
+			return
+		}
+		r.setHTTP(req) // the middleware may have changed it
+		a.answer(req.Context(), r).ServeHTTP(w, req)
+	})
+	for _, m := range slices.Backward(a.wrappers) {
+		a.handler = a.traceWrapper(m, a.handler)
+	}
+}
+
+// answer returns the response of an endpoint, or that for its absence or failure.
+func (a *Auth) answer(ctx context.Context, r *Request) *Response {
 	res, err := a.serveEndpoint(ctx, r)
 	if err != nil {
-		res = a.report(ctx, err)
-	}
-	for _, h := range a.onResponse {
-		ctx, end := a.tracePlugin(ctx, "onResponse", h.plugin, "", cmp.Or(res.Status, http.StatusOK))
-		err := h.run(ctx, r.HTTP, res)
-		end(err)
-		if err != nil {
-			return a.report(ctx, err)
-		}
+		return a.report(ctx, err)
 	}
 	return res
 }
@@ -55,34 +77,20 @@ func (r *Request) setHTTP(req *http.Request) {
 	r.jar, r.ownHeader = cookie.FromHeader(r.Header), false
 }
 
-// admit runs the checks that come before routing. A response ends the request
-// without the plugins' response functions.
+// admit runs the checks that come before the plugins and routing. A response ends
+// the request.
 func (a *Auth) admit(ctx context.Context, r *Request) (*Response, error) {
 	if err := a.resolve(ctx, r); err != nil {
 		return nil, err
 	}
 	r.Path = routePath(requestPath(r.HTTP.URL), basePath(r.baseURL))
-	if slices.Contains(a.config.DisabledPaths, r.Path) {
+	if a.disabled.match(r.Path) {
 		return &Response{Status: http.StatusNotFound, Header: http.Header{"Content-Type": {"text/plain;charset=UTF-8"}}, Body: []byte("Not Found")}, nil
 	}
 	if err := a.checkSchema(ctx); err != nil {
 		return nil, err
 	}
-	if res, err := a.rateLimit(ctx, r); res != nil || err != nil {
-		return res, err
-	}
-	for _, h := range a.onRequest {
-		ctx, end := a.tracePlugin(ctx, "onRequest", h.plugin, "", 0)
-		next, res, err := h.run(ctx, r.HTTP)
-		end(err)
-		if res != nil || err != nil {
-			return res, err
-		}
-		if next != nil {
-			r.setHTTP(next)
-		}
-	}
-	return nil, nil
+	return a.rateLimit(ctx, r)
 }
 
 func (a *Auth) checkSchema(ctx context.Context) error {
@@ -107,7 +115,7 @@ func (a *Auth) serveEndpoint(ctx context.Context, r *Request) (*Response, error)
 	if r.endpoint, r.Params = a.routes.find(r.Method, path, a.config.Advanced.IgnoreTrailingSlash); r.endpoint == nil {
 		return notFound(), nil
 	}
-	r.Query = bind.Query(netx.ParseQuery(r.HTTP.URL.RawQuery).Values())
+	r.Query = netx.ParseQuery(r.HTTP.URL.RawQuery).Values()
 	if err := r.readBody(); err != nil {
 		return nil, err
 	}
@@ -115,10 +123,10 @@ func (a *Auth) serveEndpoint(ctx context.Context, r *Request) (*Response, error)
 		return nil, err
 	}
 	for _, m := range a.middleware {
-		if !m.glob.Match(path) {
+		if !m.match(r) {
 			continue
 		}
-		ctx, end := a.tracePlugin(ctx, "middleware", m.plugin, m.pattern, 0)
+		ctx, end := a.tracePlugin(ctx, "middleware", m.plugin, r.endpoint.route(), 0)
 		err := m.run(ctx, r)
 		end(err)
 		if err != nil {
@@ -169,7 +177,11 @@ func (r *Request) readBody() error {
 	if r.HTTP.Body == nil || r.HTTP.Body == http.NoBody || !hasBody(r.Method) {
 		return nil
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.HTTP.Body, r.auth.config.Advanced.MaxBodyBytes))
+	body := r.HTTP.Body
+	if limit := r.auth.config.Advanced.MaxBodyBytes; limit >= 0 {
+		body = http.MaxBytesReader(nil, body, limit)
+	}
+	raw, err := io.ReadAll(body)
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return &Error{Status: http.StatusRequestEntityTooLarge, Code: "PAYLOAD_TOO_LARGE", Message: "Request body is too large", Err: tooLarge}
 	}
@@ -210,10 +222,10 @@ func (r *Request) readBody() error {
 	case media == "multipart/form-data":
 		_, params, err := mime.ParseMediaType(given)
 		if err != nil {
-			return Status(http.StatusBadRequest, "Invalid form data")
+			return StatusError(http.StatusBadRequest, "Invalid form data")
 		}
 		if r.body, err = parseMultipart(raw, params["boundary"]); err != nil {
-			return Status(http.StatusBadRequest, "Invalid form data")
+			return StatusError(http.StatusBadRequest, "Invalid form data")
 		}
 	default:
 		r.body = string(raw)
@@ -406,21 +418,21 @@ func (a *Auth) handle(ctx context.Context, r *Request) (out any, err error) {
 	ctx, end := a.traceEndpoint(ctx, r, "handler")
 	defer func() { end(err) }()
 	s := r.endpoint.spec()
-	in, err := r.endpoint.decode(bind.Source{Body: r.body, HasBody: r.hasBody, Query: r.Query, Path: r.Params})
+	in, err := r.endpoint.decode(bind.Source{Body: r.body, HasBody: r.hasBody, Query: r.typedQuery(), Path: r.Params})
 	if err != nil {
 		if invalid, ok := errors.AsType[*bind.Error](err); ok {
 			if s.OnInvalid != nil {
 				return nil, s.OnInvalid(ctx, r, invalid)
 			}
-			return nil, ErrValidationError.With(http.StatusBadRequest).WithMessage(err.Error())
+			return nil, ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage(err.Error())
 		}
 		return nil, err
 	}
 	if s.NeedsHeader && r.Header == nil {
-		return nil, ErrValidationError.With(http.StatusBadRequest).WithMessage("Headers is required")
+		return nil, ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage("Headers is required")
 	}
 	if s.NeedsRequest && r.HTTP == nil {
-		return nil, ErrValidationError.With(http.StatusBadRequest).WithMessage("Request is required")
+		return nil, ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage("Request is required")
 	}
 	r.input = in
 	if err := r.runMiddleware(ctx, s.Use); err != nil {
@@ -467,7 +479,7 @@ func (r *Request) runMiddleware(ctx context.Context, list []Middleware) error {
 
 // call runs an endpoint for Endpoint.Call.
 func (a *Auth) call(ctx context.Context, e AnyEndpoint, src bind.Source, o *callOptions) (any, error) {
-	ctx, r, err := a.newCall(ctx, e, src, o)
+	ctx, r, err := a.newCall(ctx, e, src, queryOf(src), o)
 	if err != nil {
 		return nil, err
 	}
@@ -478,21 +490,45 @@ func (a *Auth) call(ctx context.Context, e AnyEndpoint, src bind.Source, o *call
 	if o.out != nil {
 		*o.out = r.ResponseHeader()
 	}
-	if o.result != nil {
-		*o.result = out
-	}
 	return out, err
 }
 
+// typedQuery returns the query for decoding. Parameters of a call from Go keep
+// their types unless a hook has changed them.
+func (r *Request) typedQuery() map[string]any {
+	query := bind.Query(r.Query)
+	for name, v := range r.typed {
+		if text, ok := query[name].(string); ok && text == js.String(v) {
+			query[name] = v
+		}
+	}
+	return query
+}
+
+// queryOf returns the parameters that a call from Go was encoded to.
+func queryOf(src bind.Source) url.Values {
+	query := make(url.Values, len(src.Query))
+	for name, v := range src.Query {
+		if list, ok := v.([]any); ok {
+			for _, item := range list {
+				query.Add(name, js.String(item))
+			}
+			continue
+		}
+		query.Set(name, js.String(v))
+	}
+	return query
+}
+
 // newCall returns the request state of a call from Go and its context.
-func (a *Auth) newCall(ctx context.Context, e AnyEndpoint, src bind.Source, o *callOptions) (context.Context, *Request, error) {
+func (a *Auth) newCall(ctx context.Context, e AnyEndpoint, src bind.Source, query url.Values, o *callOptions) (context.Context, *Request, error) {
 	if err := a.checkSchema(ctx); err != nil {
 		return nil, nil, err
 	}
 	s := e.spec()
 	r := &Request{
 		auth: a, endpoint: e, HTTP: o.request, Header: o.header.Clone(), ownHeader: true, Path: s.Path,
-		body: src.Body, hasBody: src.HasBody, Query: src.Query, Params: src.Path,
+		body: src.Body, hasBody: src.HasBody, Query: query, typed: src.Query, Params: src.Path,
 	}
 	switch {
 	case o.request != nil:
@@ -519,7 +555,8 @@ func (a *Auth) redispatch(ctx context.Context, outer *Request, e AnyEndpoint, sr
 		outer.values = r.values
 	}
 	r.endpoint, r.Path = e, e.spec().Path
-	r.body, r.hasBody, r.Query, r.Params = src.Body, src.HasBody, src.Query, src.Path
+	r.body, r.hasBody, r.Query, r.Params = src.Body, src.HasBody, queryOf(src), src.Path
+	r.typed = src.Query
 	r.raw, r.input, r.result, r.err, r.respond = nil, nil, nil, nil, nil
 	r.response, r.status, r.failed, r.halted, r.ownHeader = nil, 0, false, false, false
 	out, err := a.run(context.WithValue(ctx, requestKey{}, &r), &r)
@@ -544,7 +581,7 @@ func (a *Auth) resolveCall(ctx context.Context, r *Request) error {
 		if _, ok := errors.AsType[*Error](err); ok || err == nil {
 			return err
 		}
-		return Status(http.StatusInternalServerError, "Could not resolve the base URL of this call: "+err.Error()).Because(err)
+		return StatusError(http.StatusInternalServerError, "Could not resolve the base URL of this call: "+err.Error()).Because(err)
 	}
 	if r.HTTP != nil || a.staticBaseURL != "" {
 		return unresolved(a.resolve(ctx, r))
@@ -559,7 +596,7 @@ func (a *Auth) resolveCall(ctx context.Context, r *Request) error {
 	} else if d := a.config.DynamicBaseURL; d != nil {
 		u, err := a.base.Static()
 		if err != nil {
-			return Status(http.StatusInternalServerError, "Dynamic baseURL could not be resolved for this call. Pass WithRequest or WithHeader, or set DynamicBaseURL.Fallback.")
+			return StatusError(http.StatusInternalServerError, "Dynamic baseURL could not be resolved for this call. Pass WithRequest or WithHeader, or set DynamicBaseURL.Fallback.")
 		}
 		r.baseURL = u
 	}

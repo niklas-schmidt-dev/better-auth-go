@@ -21,7 +21,7 @@ func (p *Plugin) webhook(ctx context.Context, r *betterauth.Request, _ *betterau
 	var done betterauth.SuccessResult
 	payload, err := p.payload(r)
 	if err != nil {
-		return done, ErrInvalidRequestBody.With(http.StatusBadRequest).Because(err)
+		return done, ErrInvalidRequestBody.WithStatus(http.StatusBadRequest).Because(err)
 	}
 	signature := r.Header.Get(stripeapi.SignatureHeader)
 	switch {
@@ -30,19 +30,19 @@ func (p *Plugin) webhook(ctx context.Context, r *betterauth.Request, _ *betterau
 	case signature == "":
 		return done, badRequest(ErrSignatureNotFound)
 	case p.config.WebhookSecret == "":
-		return done, ErrWebhookSecretNotFound.With(http.StatusInternalServerError)
+		return done, ErrWebhookSecretNotFound.WithStatus(http.StatusInternalServerError)
 	}
 	e, err := stripeapi.ParseEvent(payload, signature, p.config.WebhookSecret)
 	if err != nil {
-		p.auth.Logger().WarnContext(ctx, "refused a request to the Stripe webhook", "error", err)
+		p.Auth().Logger().WarnContext(ctx, "refused a request to the Stripe webhook", "error", err)
 		return done, badRequest(ErrInvalidEvent)
 	}
 	if err := p.handle(ctx, e); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "could not handle a Stripe event", "event", e.ID, "type", e.Type, "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "could not handle a Stripe event", "event", e.ID, "type", e.Type, "error", err)
 	}
 	if f := p.config.OnEvent; f != nil {
 		if err := f(ctx, e); err != nil {
-			p.auth.Logger().ErrorContext(ctx, "OnEvent failed", "event", e.ID, "type", e.Type, "error", err)
+			p.Auth().Logger().ErrorContext(ctx, "OnEvent failed", "event", e.ID, "type", e.Type, "error", err)
 			return done, badRequest(ErrWebhook)
 		}
 	}
@@ -55,7 +55,7 @@ func (p *Plugin) payload(r *betterauth.Request) ([]byte, error) {
 	if raw := r.RawBody(); raw != nil || r.HTTP == nil || r.HTTP.Body == nil {
 		return raw, nil
 	}
-	return io.ReadAll(http.MaxBytesReader(nil, r.HTTP.Body, p.auth.Config().Advanced.MaxBodyBytes))
+	return io.ReadAll(http.MaxBytesReader(nil, r.HTTP.Body, p.Auth().Config().Advanced.MaxBodyBytes))
 }
 
 func (p *Plugin) handle(ctx context.Context, e *stripeapi.Event) error {
@@ -88,7 +88,7 @@ func call(ctx context.Context, f func(context.Context, *SubscriptionEvent) error
 
 // ignore notes that a subscription is none of the plugin's.
 func (p *Plugin) ignore(ctx context.Context, sub *stripeapi.Subscription, reason string) {
-	p.auth.Logger().WarnContext(ctx, "ignored a Stripe subscription: "+reason, "subscription", sub.ID, "customer", string(sub.Customer))
+	p.Auth().Logger().WarnContext(ctx, "ignored a Stripe subscription: "+reason, "subscription", sub.ID, "customer", string(sub.Customer))
 }
 
 const noPlan = "no plan has its prices"
@@ -145,7 +145,7 @@ func (p *Plugin) replace(ctx context.Context, row *Subscription, set db.Patch) (
 		}
 		where = append(where, db.Eq(name, former[name]))
 	}
-	return optional(p.auth.DB().Update[Subscription](ctx, set, where...))
+	return optional(p.Auth().DB().Update[Subscription](ctx, set, where...))
 }
 
 var errContention = errors.New("the subscription keeps changing")
@@ -161,7 +161,7 @@ func (p *Plugin) completed(ctx context.Context, e *stripeapi.Event, session *str
 		referenceID = session.Metadata[metaReference]
 	}
 	for range maxAttempts {
-		row, err := optional(p.auth.DB().First[Subscription](ctx, db.Eq("id", id)))
+		row, err := optional(p.Auth().DB().First[Subscription](ctx, db.Eq("id", id)))
 		if err != nil {
 			return err
 		}
@@ -207,7 +207,7 @@ func (p *Plugin) find(ctx context.Context, sub *stripeapi.Subscription) (*Subscr
 	if id := sub.Metadata[metaSubscription]; id != "" {
 		where = db.Eq("id", id)
 	}
-	return optional(p.auth.DB().First[Subscription](ctx, where))
+	return optional(p.Auth().DB().First[Subscription](ctx, where))
 }
 
 // created handles a subscription that may have begun outside of the application.
@@ -223,7 +223,7 @@ func (p *Plugin) created(ctx context.Context, e *stripeapi.Event) error {
 	if err := call(ctx, p.config.Subscriptions.OnCreate, &SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan}); err != nil {
 		return err
 	}
-	missed, err := optional(p.auth.Verifications.Take(ctx, missedPrefix+sub.ID))
+	missed, err := optional(p.Auth().Verifications.Take(ctx, missedPrefix+sub.ID))
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func (p *Plugin) adopt(ctx context.Context, sub *stripeapi.Subscription) (*Subsc
 // event can reach two servers at once, so the id follows from the subscription.
 // Ids that others choose only leave the lock within this process.
 func (p *Plugin) insertOnce(ctx context.Context, row *Subscription) (bool, error) {
-	conn, ids := p.auth.DB(), p.auth.Config().Advanced.IDs
+	conn, ids := p.Auth().DB(), p.Auth().Config().Advanced.IDs
 	if !ids.Random() && !ids.UUID() {
 		return true, conn.Insert(ctx, row)
 	}
@@ -309,7 +309,7 @@ func (p *Plugin) insertOnce(ctx context.Context, row *Subscription) (bool, error
 
 // owner returns the id of the user or organization with a customer, or "".
 func (p *Plugin) owner(ctx context.Context, customer string) (string, error) {
-	conn, has := p.auth.DB(), db.Eq(customerColumn, customer)
+	conn, has := p.Auth().DB(), db.Eq(customerColumn, customer)
 	var orgs []organization.Organization
 	var err error
 	if p.config.Organizations.Enabled {
@@ -415,7 +415,7 @@ func (p *Plugin) updated(ctx context.Context, e *stripeapi.Event, reload bool) e
 		if reload {
 			current, err := p.loadSubscription(ctx, sub.ID)
 			if err != nil {
-				p.auth.Logger().ErrorContext(ctx, "could not load the current state of a subscription, so an old event may win", "subscription", sub.ID, "error", err)
+				p.Auth().Logger().ErrorContext(ctx, "could not load the current state of a subscription, so an old event may win", "subscription", sub.ID, "error", err)
 			} else {
 				sub = current
 			}
@@ -495,7 +495,7 @@ func (p *Plugin) findUpdated(ctx context.Context, sub *stripeapi.Subscription, p
 		p.ignore(ctx, sub, "it has no customer")
 		return nil, nil
 	}
-	rows, err := p.auth.DB().Find[Subscription](ctx, db.Eq("stripeCustomerId", customer))
+	rows, err := p.Auth().DB().Find[Subscription](ctx, db.Eq("stripeCustomerId", customer))
 	if err != nil {
 		return nil, err
 	}
@@ -521,7 +521,7 @@ func (p *Plugin) findUpdated(ctx context.Context, sub *stripeapi.Subscription, p
 	// Its creation has not been reported yet. When it is, that event is old.
 	p.ignore(ctx, sub, "it has changed before it was known")
 	note := &betterauth.Verification{Identifier: missedPrefix + sub.ID, Value: sub.ID, ExpiresAt: time.Now().Add(missedFor)}
-	if _, err := p.auth.Verifications.CreateOrGet(ctx, note); err != nil {
+	if _, err := p.Auth().Verifications.CreateOrGet(ctx, note); err != nil {
 		return nil, err
 	}
 	return p.find(ctx, sub) // in case that happened while the note was written
@@ -536,7 +536,7 @@ func (p *Plugin) deleted(ctx context.Context, e *stripeapi.Event) error {
 	if err != nil {
 		return err
 	}
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	row, err := optional(conn.First[Subscription](ctx, db.Eq("stripeSubscriptionId", sub.ID)))
 	if err != nil {
 		return err
@@ -554,7 +554,7 @@ func (p *Plugin) deleted(ctx context.Context, e *stripeapi.Event) error {
 	}
 	plan, err := optional(p.Plan(ctx, row.Plan))
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "could not load the plan of a subscription that has ended", "subscription", sub.ID, "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "could not load the plan of a subscription that has ended", "subscription", sub.ID, "error", err)
 	}
 	return call(ctx, p.config.Subscriptions.OnDelete, &SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan})
 }

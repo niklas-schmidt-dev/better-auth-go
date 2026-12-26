@@ -19,12 +19,9 @@ func TestCreateStatements(t *testing.T) {
 		for _, schema := range []string{"", "ba_create_" + name} {
 			t.Run(name+" "+schema, func(t *testing.T) {
 				t.Parallel()
-				var opts []postgres.Option
-				if schema != "" {
-					opts = append(opts, postgres.WithSchema(schema))
-				}
+				opts := postgres.Options{Schema: schema}
 				o := db.OpenOptions{Schema: dbtest.Schema(ids), IDs: ids}
-				driver, err := postgres.New(pool, opts...).Open(t.Context(), o)
+				driver, err := postgres.New(pool, opts).Open(t.Context(), o)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -32,7 +29,7 @@ func TestCreateStatements(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := postgres.New(nil, opts...).(db.SchemaWriter).CreateStatements(o)
+				got, err := postgres.New(nil, opts).CreateStatements(o)
 				if err != nil {
 					t.Fatal(err)
 				}

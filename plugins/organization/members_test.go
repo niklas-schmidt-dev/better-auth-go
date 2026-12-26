@@ -50,22 +50,22 @@ func TestAddMember(t *testing.T) {
 	bob := a.person(t, "bob@example.com")
 	in := organization.AddMemberInput{UserID: bob.ID, OrganizationID: o.ID, Role: []string{"admin", "member"}}
 
-	if m := call(t, a.org.AddMember, nil, in); m.Role != "admin,member" || m.UserID != bob.ID || m.OrganizationID != o.ID {
+	if m := call(t, a.org.API.AddMember, nil, in); m.Role != "admin,member" || m.UserID != bob.ID || m.OrganizationID != o.ID {
 		t.Errorf("added %+v", m)
 	}
-	refused(t, a.org.AddMember, nil, in, http.StatusBadRequest, organization.ErrAlreadyMember)
+	refused(t, a.org.API.AddMember, nil, in, http.StatusBadRequest, organization.ErrAlreadyMember)
 	carol := a.person(t, "carol@example.com")
 	// The session of the caller supplies the organization.
-	if m := call(t, a.org.AddMember, a.owner, organization.AddMemberInput{UserID: carol.ID, Role: []string{"admin"}}); m.OrganizationID != o.ID || m.Role != "admin" {
+	if m := call(t, a.org.API.AddMember, a.owner, organization.AddMemberInput{UserID: carol.ID, Role: []string{"admin"}}); m.OrganizationID != o.ID || m.Role != "admin" {
 		t.Errorf("added %+v", m)
 	}
-	refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, Role: []string{"admin"}}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
-	refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: "unknown", OrganizationID: o.ID, Role: []string{"admin"}}, http.StatusBadRequest, betterauth.ErrUserNotFound)
-	refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, OrganizationID: "unknown", Role: []string{"admin"}}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
-	refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, OrganizationID: o.ID, TeamID: "x", Role: []string{"admin"}}, http.StatusBadRequest, nil)
+	refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, Role: []string{"admin"}}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
+	refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: "unknown", OrganizationID: o.ID, Role: []string{"admin"}}, http.StatusBadRequest, betterauth.ErrUserNotFound)
+	refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, OrganizationID: "unknown", Role: []string{"admin"}}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
+	refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, OrganizationID: o.ID, TeamID: "x", Role: []string{"admin"}}, http.StatusBadRequest, nil)
 
 	a.owner.Post(t, "/organization/add-member", map[string]any{"userId": carol.ID, "organizationId": o.ID, "role": "owner"}).Want(t, http.StatusNotFound)
-	if e, ok := a.Endpoint("addMember"); !ok || e.Info().Path != "" {
+	if e, ok := a.Endpoint("addMember"); !ok || e.Describe().Path != "" {
 		t.Error("addMember has a route")
 	}
 }
@@ -82,18 +82,18 @@ func TestRemoveMember(t *testing.T) {
 		return organization.RemoveMemberInput{MemberIDOrEmail: member}
 	}
 
-	refused(t, a.org.RemoveMember, carol, remove("bob@example.com"), http.StatusUnauthorized, organization.ErrNotAllowedToDeleteMember)
-	refused(t, a.org.RemoveMember, bob, remove(o.Members[0].ID), http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
-	refused(t, a.org.RemoveMember, a.owner, remove("unknown"), http.StatusBadRequest, organization.ErrMemberNotFound)
-	refused(t, a.org.RemoveMember, a.owner, remove("unknown@example.com"), http.StatusBadRequest, organization.ErrMemberNotFound)
-	if got := call(t, a.org.RemoveMember, bob, remove(carolMember.ID)); got.Member.ID != carolMember.ID || got.Member.User != nil {
+	refused(t, a.org.API.RemoveMember, carol, remove("bob@example.com"), http.StatusUnauthorized, organization.ErrNotAllowedToDeleteMember)
+	refused(t, a.org.API.RemoveMember, bob, remove(o.Members[0].ID), http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
+	refused(t, a.org.API.RemoveMember, a.owner, remove("unknown"), http.StatusBadRequest, organization.ErrMemberNotFound)
+	refused(t, a.org.API.RemoveMember, a.owner, remove("unknown@example.com"), http.StatusBadRequest, organization.ErrMemberNotFound)
+	if got := call(t, a.org.API.RemoveMember, bob, remove(carolMember.ID)); got.Member.ID != carolMember.ID || got.Member.User != nil {
 		t.Errorf("removed %+v", got)
 	}
-	if got := call(t, a.org.RemoveMember, a.owner, remove("BOB@example.com")); got.Member.User == nil || got.Member.User.Email != bob.Email {
+	if got := call(t, a.org.API.RemoveMember, a.owner, remove("BOB@example.com")); got.Member.User == nil || got.Member.User.Email != bob.Email {
 		t.Errorf("removed %+v", got)
 	}
-	refused(t, a.org.GetActiveMember, bob, betterauth.None{}, http.StatusBadRequest, organization.ErrMemberNotFound)
-	call(t, a.org.RemoveMember, dave, remove("dave@example.com"))
+	refused(t, a.org.API.GetActiveMember, bob, betterauth.None{}, http.StatusBadRequest, organization.ErrMemberNotFound)
+	call(t, a.org.API.RemoveMember, dave, remove("dave@example.com"))
 	if id, _ := a.active(t, dave); id != "" {
 		t.Error("the organization is still active after removing oneself")
 	}
@@ -102,20 +102,20 @@ func TestRemoveMember(t *testing.T) {
 	}
 
 	t.Run("the last owner", func(t *testing.T) {
-		refused(t, a.org.RemoveMember, a.owner, remove(o.Members[0].ID), http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
-		call(t, a.org.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: o.Members[0].ID, Role: []string{"owner", "admin"}})
-		refused(t, a.org.RemoveMember, a.owner, remove(o.Members[0].ID), http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
-		refused(t, a.org.LeaveOrganization, a.owner, organization.LeaveOrganizationInput{OrganizationID: o.ID}, http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
+		refused(t, a.org.API.RemoveMember, a.owner, remove(o.Members[0].ID), http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
+		call(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: o.Members[0].ID, Role: []string{"owner", "admin"}})
+		refused(t, a.org.API.RemoveMember, a.owner, remove(o.Members[0].ID), http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
+		refused(t, a.org.API.LeaveOrganization, a.owner, organization.LeaveOrganizationInput{OrganizationID: o.ID}, http.StatusBadRequest, organization.ErrOnlyOwnerCannotLeave)
 		second := a.join(t, o.ID, carol, "owner")
-		call(t, a.org.RemoveMember, a.owner, remove(second.ID))
+		call(t, a.org.API.RemoveMember, a.owner, remove(second.ID))
 		a.join(t, o.ID, carol, "owner")
-		call(t, a.org.LeaveOrganization, a.owner, organization.LeaveOrganizationInput{OrganizationID: o.ID})
+		call(t, a.org.API.LeaveOrganization, a.owner, organization.LeaveOrganizationInput{OrganizationID: o.ID})
 	})
 	t.Run("a member of another organization", func(t *testing.T) {
 		other := a.create(t, bob, "other")
 		m := a.join(t, other.ID, dave, "member")
-		refused(t, a.org.RemoveMember, carol, remove(m.ID), http.StatusBadRequest, organization.ErrMemberNotFound)
-		refused(t, a.org.UpdateMemberRole, carol, organization.UpdateMemberRoleInput{MemberID: m.ID, Role: []string{"admin"}}, http.StatusForbidden, organization.ErrNotAllowedToUpdateMember)
+		refused(t, a.org.API.RemoveMember, carol, remove(m.ID), http.StatusBadRequest, organization.ErrMemberNotFound)
+		refused(t, a.org.API.UpdateMemberRole, carol, organization.UpdateMemberRoleInput{MemberID: m.ID, Role: []string{"admin"}}, http.StatusForbidden, organization.ErrNotAllowedToUpdateMember)
 	})
 }
 
@@ -126,13 +126,13 @@ func TestLeaveOrganization(t *testing.T) {
 	bob := a.person(t, "bob@example.com")
 	a.join(t, o.ID, bob, "admin")
 	in := organization.LeaveOrganizationInput{OrganizationID: o.ID}
-	if got := call(t, a.org.LeaveOrganization, bob, in); got.UserID != bob.ID || got.User.Email != bob.Email {
+	if got := call(t, a.org.API.LeaveOrganization, bob, in); got.UserID != bob.ID || got.User.Email != bob.Email {
 		t.Errorf("left %+v", got)
 	}
 	if id, _ := a.active(t, bob); id != "" {
 		t.Error("the organization is still active")
 	}
-	refused(t, a.org.LeaveOrganization, bob, in, http.StatusBadRequest, organization.ErrMemberNotFound)
+	refused(t, a.org.API.LeaveOrganization, bob, in, http.StatusBadRequest, organization.ErrMemberNotFound)
 }
 
 func TestUpdateMemberRole(t *testing.T) {
@@ -174,11 +174,11 @@ func TestUpdateMemberRole(t *testing.T) {
 			a, _, people, members := setup(t)
 			in := organization.UpdateMemberRoleInput{MemberID: members[tt.member], Role: tt.roles}
 			if tt.status == 0 {
-				if got := call(t, a.org.UpdateMemberRole, people[tt.by], in); got.Role != tt.want {
+				if got := call(t, a.org.API.UpdateMemberRole, people[tt.by], in); got.Role != tt.want {
 					t.Errorf("role %q, want %q", got.Role, tt.want)
 				}
 			} else {
-				err := refused(t, a.org.UpdateMemberRole, people[tt.by], in, tt.status, tt.err)
+				err := refused(t, a.org.API.UpdateMemberRole, people[tt.by], in, tt.status, tt.err)
 				if tt.err == organization.ErrRoleNotFound && err.Message != "ROLE_NOT_FOUND: superadmin" {
 					t.Errorf("message %q", err.Message)
 				}
@@ -191,15 +191,15 @@ func TestUpdateMemberRole(t *testing.T) {
 	t.Run("one of two owners", func(t *testing.T) {
 		t.Parallel()
 		a, _, people, members := setup(t)
-		call(t, a.org.UpdateMemberRole, people["owner"], organization.UpdateMemberRoleInput{MemberID: members["admin"], Role: []string{"owner"}})
-		call(t, a.org.UpdateMemberRole, people["owner"], organization.UpdateMemberRoleInput{MemberID: members["owner"], Role: []string{"admin"}})
+		call(t, a.org.API.UpdateMemberRole, people["owner"], organization.UpdateMemberRoleInput{MemberID: members["admin"], Role: []string{"owner"}})
+		call(t, a.org.API.UpdateMemberRole, people["owner"], organization.UpdateMemberRoleInput{MemberID: members["owner"], Role: []string{"admin"}})
 	})
 	t.Run("not found", func(t *testing.T) {
 		t.Parallel()
 		a, _, people, members := setup(t)
-		refused(t, a.org.UpdateMemberRole, people["owner"], organization.UpdateMemberRoleInput{MemberID: "unknown", Role: []string{"admin"}}, 400, organization.ErrMemberNotFound)
+		refused(t, a.org.API.UpdateMemberRole, people["owner"], organization.UpdateMemberRoleInput{MemberID: "unknown", Role: []string{"admin"}}, 400, organization.ErrMemberNotFound)
 		outsider := a.person(t, "outsider@example.com")
-		refused(t, a.org.UpdateMemberRole, outsider, organization.UpdateMemberRoleInput{MemberID: members["member"], Role: []string{"admin"}}, 400, organization.ErrNoActiveOrganization)
+		refused(t, a.org.API.UpdateMemberRole, outsider, organization.UpdateMemberRoleInput{MemberID: members["member"], Role: []string{"admin"}}, 400, organization.ErrNoActiveOrganization)
 	})
 }
 
@@ -216,7 +216,7 @@ func TestCustomRoles(t *testing.T) {
 		t.Errorf("role %q", m.Role)
 	}
 	update := func(member string, roles ...string) string {
-		return call(t, a.org.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: member, Role: roles}).Role
+		return call(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: member, Role: roles}).Role
 	}
 	update(m.ID, "custom", "owner")
 	if !a.can(t, bob, organization.Permissions(custom)) {
@@ -276,9 +276,9 @@ func TestHasPermission(t *testing.T) {
 	}
 	outsider := a.person(t, "outsider@example.com")
 	in := organization.HasPermissionInput{PermissionCheck: organization.Permissions(createProject)}
-	refused(t, a.org.HasPermission, outsider, in, http.StatusBadRequest, organization.ErrNoActiveOrganization)
+	refused(t, a.org.API.HasPermission, outsider, in, http.StatusBadRequest, organization.ErrNoActiveOrganization)
 	in.OrganizationID = o.ID
-	refused(t, a.org.HasPermission, outsider, in, http.StatusUnauthorized, organization.ErrUserNotMember)
+	refused(t, a.org.API.HasPermission, outsider, in, http.StatusUnauthorized, organization.ErrUserNotMember)
 	a.owner.Post(t, "/organization/has-permission", map[string]any{"permissions": map[string]any{}, "permission": map[string]any{}}).WantError(t, 400, betterauth.ErrValidationError)
 }
 
@@ -287,13 +287,13 @@ func TestListMembers(t *testing.T) {
 	for _, d := range []string{"sqlite", "postgres"} {
 		t.Run(d, func(t *testing.T) {
 			t.Parallel()
-			a := startOn(t, betterauthtest.Options{Database: d}, organization.Config{})
+			a := startOn(t, betterauthtest.Options{Database: betterauthtest.Database(d)}, organization.Config{})
 			o := a.create(t, a.owner, "acme")
 			second := a.create(t, a.owner, "second")
-			call(t, a.org.SetActiveOrganization, a.owner, setActive(o.ID))
+			call(t, a.org.API.SetActiveOrganization, a.owner, setActive(o.ID))
 			for i := range 10 {
 				u := a.insert(t, &betterauth.User{Name: "user", Email: "user" + strconv.Itoa(i) + "@example.com"})
-				call(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: u.ID, OrganizationID: o.ID, Role: []string{"member"}})
+				call(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: u.ID, OrganizationID: o.ID, Role: []string{"member"}})
 			}
 			recent := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
 			for _, tt := range []struct {
@@ -318,31 +318,31 @@ func TestListMembers(t *testing.T) {
 				{"nobody", organization.ListMembersInput{FilterField: "role", FilterValue: "admin"}, 0, 0},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
-					got := call(t, a.org.ListMembers, a.owner, tt.in)
+					got := call(t, a.org.API.ListMembers, a.owner, tt.in)
 					if len(got.Members) != tt.page || got.Total != tt.total || slices.ContainsFunc(got.Members, func(m organization.MemberWithUser) bool { return m.User == nil || m.User.ID != m.UserID }) {
 						t.Errorf("%d of %d members, want %d of %d", len(got.Members), got.Total, tt.page, tt.total)
 					}
 				})
 			}
 			t.Run("sorted", func(t *testing.T) {
-				all := call(t, a.org.ListMembers, a.owner, organization.ListMembersInput{}).Members
+				all := call(t, a.org.API.ListMembers, a.owner, organization.ListMembersInput{}).Members
 				oldest, newest := all[1].ID, all[len(all)-2].ID
 				a.set[organization.Member](t, db.Patch{"createdAt": time.Now().Add(-30 * 24 * time.Hour)}, db.Eq("id", oldest))
 				a.set[organization.Member](t, db.Patch{"createdAt": time.Now().Add(30 * 24 * time.Hour)}, db.Eq("id", newest))
-				up := call(t, a.org.ListMembers, a.owner, organization.ListMembersInput{SortBy: "createdAt", SortDirection: "asc"}).Members
-				down := call(t, a.org.ListMembers, a.owner, organization.ListMembersInput{SortBy: "createdAt", SortDirection: "desc"}).Members
+				up := call(t, a.org.API.ListMembers, a.owner, organization.ListMembersInput{SortBy: "createdAt", SortDirection: "asc"}).Members
+				down := call(t, a.org.API.ListMembers, a.owner, organization.ListMembersInput{SortBy: "createdAt", SortDirection: "desc"}).Members
 				if up[0].ID != oldest || up[len(up)-1].ID != newest || down[0].ID != newest || down[len(down)-1].ID != oldest {
 					t.Error("the order is wrong")
 				}
 			})
 			t.Run("refused", func(t *testing.T) {
 				outsider := a.person(t, "outsider@example.com")
-				refused(t, a.org.ListMembers, outsider, organization.ListMembersInput{OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotMember)
-				refused(t, a.org.ListMembers, outsider, organization.ListMembersInput{}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
+				refused(t, a.org.API.ListMembers, outsider, organization.ListMembersInput{OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotMember)
+				refused(t, a.org.API.ListMembers, outsider, organization.ListMembersInput{}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
 				for _, in := range []organization.ListMembersInput{
 					{SortBy: "nope"}, {FilterField: "nope", FilterValue: "x"}, {FilterField: "createdAt", FilterValue: "x"}, {FilterField: "createdAt", FilterOperator: "contains", FilterValue: "x"},
 				} {
-					refused(t, a.org.ListMembers, a.owner, in, http.StatusBadRequest, nil)
+					refused(t, a.org.API.ListMembers, a.owner, in, http.StatusBadRequest, nil)
 				}
 			})
 		})
@@ -357,7 +357,7 @@ func TestManyMembers(t *testing.T) {
 		u := a.insert(t, &betterauth.User{Name: "user", Email: "user" + strconv.Itoa(i) + "@example.com"})
 		a.insert(t, &organization.Member{UserID: u.ID, OrganizationID: o.ID, Role: "member", CreatedAt: time.Now()})
 	}
-	got := call(t, a.org.ListMembers, a.owner, organization.ListMembersInput{})
+	got := call(t, a.org.API.ListMembers, a.owner, organization.ListMembersInput{})
 	if len(got.Members) != 111 || got.Total != 111 {
 		t.Errorf("%d of %d members", len(got.Members), got.Total)
 	}
@@ -366,22 +366,22 @@ func TestManyMembers(t *testing.T) {
 func TestActiveMember(t *testing.T) {
 	t.Parallel()
 	a := start(t, organization.Config{})
-	refused(t, a.org.GetActiveMember, a.owner, betterauth.None{}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
-	refused(t, a.org.GetActiveMemberRole, a.owner, organization.GetActiveMemberRoleInput{}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
+	refused(t, a.org.API.GetActiveMember, a.owner, betterauth.None{}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
+	refused(t, a.org.API.GetActiveMemberRole, a.owner, organization.GetActiveMemberRoleInput{}, http.StatusBadRequest, organization.ErrNoActiveOrganization)
 	o := a.create(t, a.owner, "acme")
 	bob := a.person(t, "bob@example.com")
 	a.join(t, o.ID, bob, "member")
-	if m := call(t, a.org.GetActiveMember, a.owner, betterauth.None{}); m.Role != "owner" || m.User.Email != a.owner.Email {
+	if m := call(t, a.org.API.GetActiveMember, a.owner, betterauth.None{}); m.Role != "owner" || m.User.Email != a.owner.Email {
 		t.Errorf("member %+v", m)
 	}
 	role := func(in organization.GetActiveMemberRoleInput) string {
-		return call(t, a.org.GetActiveMemberRole, a.owner, in).Role
+		return call(t, a.org.API.GetActiveMemberRole, a.owner, in).Role
 	}
 	if role(organization.GetActiveMemberRoleInput{}) != "owner" || role(organization.GetActiveMemberRoleInput{UserID: bob.ID}) != "member" || role(organization.GetActiveMemberRoleInput{OrganizationSlug: "acme"}) != "owner" {
 		t.Error("a role is wrong")
 	}
-	refused(t, a.org.GetActiveMemberRole, a.owner, organization.GetActiveMemberRoleInput{UserID: "unknown"}, http.StatusForbidden, organization.ErrNotMember)
-	refused(t, a.org.GetActiveMemberRole, a.person(t, "outsider@example.com"), organization.GetActiveMemberRoleInput{OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotMember)
+	refused(t, a.org.API.GetActiveMemberRole, a.owner, organization.GetActiveMemberRoleInput{UserID: "unknown"}, http.StatusForbidden, organization.ErrNotMember)
+	refused(t, a.org.API.GetActiveMemberRole, a.person(t, "outsider@example.com"), organization.GetActiveMemberRoleInput{OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotMember)
 }
 
 func TestDeletedUser(t *testing.T) {
@@ -395,7 +395,7 @@ func TestDeletedUser(t *testing.T) {
 			add := func(email string) *person {
 				p := a.person(t, email)
 				a.join(t, o.ID, p, "admin")
-				call(t, a.org.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: p.ID})
+				call(t, a.org.API.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: p.ID})
 				return p
 			}
 			bob := add("bob@example.com")

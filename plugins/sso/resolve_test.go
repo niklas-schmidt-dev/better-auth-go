@@ -42,11 +42,11 @@ func TestResolveUser(t *testing.T) {
 	t.Parallel()
 	var selected string
 	var seen betterauthtest.Recorder[sso.Identity]
-	var actions []string
+	var actions []betterauth.ProvisioningAction
 	s := resolver(t, func(ctx context.Context, id *sso.Identity) (sso.Resolution, error) {
 		return sso.Resolution{UserID: selected}, seen.Record(ctx, *id)
 	}, func(c *betterauth.Config) {
-		c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+		c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 			if src.Method == "sso-oidc" {
 				actions = append(actions, src.Action)
 			}
@@ -78,7 +78,7 @@ func TestResolveUser(t *testing.T) {
 	if seen.Len() != 2 {
 		t.Errorf("%d resolutions", seen.Len())
 	}
-	if !slices.Equal(actions, []string{betterauth.ActionLinkAccount, betterauth.ActionSignIn}) {
+	if !slices.Equal(actions, []betterauth.ProvisioningAction{betterauth.ActionLinkAccount, betterauth.ActionSignIn}) {
 		t.Errorf("actions %v", actions)
 	}
 	got, err := s.Users.Get(t.Context(), u.ID)
@@ -128,7 +128,7 @@ func TestResolveUserConflicts(t *testing.T) {
 	}
 	want(t, "user_not_found")
 	owner, other := s.employee(t, "owner@example.com"), s.employee(t, "other@example.com")
-	if err := s.Accounts.Link(t.Context(), &betterauth.Account{UserID: owner.ID, ProviderID: "corp", AccountID: "42"}); err != nil {
+	if err := s.Accounts.Create(t.Context(), &betterauth.Account{UserID: owner.ID, ProviderID: "corp", AccountID: "42"}); err != nil {
 		t.Fatal(err)
 	}
 	selected = other.ID
@@ -191,7 +191,7 @@ func TestResolveUserRollsBack(t *testing.T) {
 		return sso.Resolution{}, err
 	}, func(c *betterauth.Config) {
 		c.EmailVerification.Send = func(context.Context, betterauth.VerificationMail) error { mails++; return nil }
-		c.EmailVerification.SendOnSignUp = true
+		c.EmailVerification.SendOnSignUp = betterauth.On
 		c.DatabaseHooks.Session.BeforeCreate = func(context.Context, *betterauth.Session) error {
 			if refuse {
 				return betterauth.ErrCancelWrite
@@ -282,7 +282,7 @@ func TestResolveUserNeeds(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = pool.Close() })
-			c.Database = sqlite.New(pool, sqlite.WithoutTransactions())
+			c.Database = sqlite.New(pool, sqlite.Options{DisableTransactions: true})
 		}, code: "SSO_USER_RESOLUTION_REQUIRES_NATIVE_TRANSACTIONS", text: "SSO user resolution requires a database adapter with native transaction support"},
 		"sessions only in secondary storage":  {configure: secondary(false, false), code: "SSO_USER_RESOLUTION_REQUIRES_DATABASE_SESSIONS", text: "SSO user resolution requires database-backed sessions with database fallback"},
 		"ended sessions stay in the database": {configure: secondary(true, true), code: "SSO_USER_RESOLUTION_REQUIRES_DATABASE_SESSIONS", text: "SSO user resolution requires database-backed sessions with database fallback"},

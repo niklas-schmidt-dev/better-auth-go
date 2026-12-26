@@ -80,7 +80,11 @@ func (c *cell) Scan(src any) error {
 	if err != nil {
 		return fmt.Errorf("column %s: %w", c.col.Physical(), err)
 	}
-	return store(c.col, c.dest, &t)
+	if d, ok := c.dest.(*time.Time); ok {
+		*d = t
+		return nil
+	}
+	return store(c.col, c.dest, new(t))
 }
 
 // ScanJSON stores a JSON document in dest. A nil document is NULL.

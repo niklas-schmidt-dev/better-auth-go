@@ -39,16 +39,16 @@ func TestInvite(t *testing.T) {
 				t.Errorf("invited %+v", i)
 			}
 			p := a.person(t, email)
-			refused(t, a.org.AcceptInvitation, p, organization.InvitationInput{InvitationID: "123"}, http.StatusBadRequest, organization.ErrInvitationNotFound)
-			refused(t, a.org.AcceptInvitation, a.owner, answer(i), http.StatusForbidden, organization.ErrNotTheRecipient)
-			got := call(t, a.org.AcceptInvitation, p, answer(i))
+			refused(t, a.org.API.AcceptInvitation, p, organization.InvitationInput{InvitationID: "123"}, http.StatusBadRequest, organization.ErrInvitationNotFound)
+			refused(t, a.org.API.AcceptInvitation, a.owner, answer(i), http.StatusForbidden, organization.ErrNotTheRecipient)
+			got := call(t, a.org.API.AcceptInvitation, p, answer(i))
 			if got.Invitation.Status != organization.Accepted || got.Member.Role != role || got.Member.UserID != p.ID {
 				t.Errorf("accepted %+v, %+v", got.Invitation, got.Member)
 			}
 			if id, _ := a.active(t, p); id != o.ID {
 				t.Error("the organization is not active")
 			}
-			refused(t, a.org.AcceptInvitation, p, answer(i), http.StatusBadRequest, organization.ErrInvitationNotFound)
+			refused(t, a.org.API.AcceptInvitation, p, answer(i), http.StatusBadRequest, organization.ErrInvitationNotFound)
 		})
 	}
 	admin := a.person(t, "second-admin@example.com")
@@ -75,24 +75,24 @@ func TestInvite(t *testing.T) {
 				if tt.err == organization.ErrRoleNotFound {
 					status = http.StatusBadRequest
 				}
-				refused(t, a.org.CreateInvitation, tt.by, inviteInput(email, tt.roles...), status, tt.err)
+				refused(t, a.org.API.CreateInvitation, tt.by, inviteInput(email, tt.roles...), status, tt.err)
 			} else if i := a.invite(t, tt.by, email, nil, tt.roles...); i.Role != tt.want {
 				t.Errorf("%q is stored as %q", tt.roles, i.Role)
 			}
 		}
-		err := refused(t, a.org.CreateInvitation, a.owner, inviteInput("x@example.com", "admin", "king", "queen"), http.StatusBadRequest, nil)
+		err := refused(t, a.org.API.CreateInvitation, a.owner, inviteInput("x@example.com", "admin", "king", "queen"), http.StatusBadRequest, nil)
 		if err.Message != "ROLE_NOT_FOUND: king, queen" {
 			t.Errorf("message %q", err.Message)
 		}
 	})
 	t.Run("an owner with several roles", func(t *testing.T) {
 		second := a.create(t, a.owner, "second")
-		m := call(t, a.org.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: second.Members[0].ID, Role: []string{"owner", "admin"}})
+		m := call(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: second.Members[0].ID, Role: []string{"owner", "admin"}})
 		if m.Role != "owner,admin" {
 			t.Errorf("role %q", m.Role)
 		}
 		a.invite(t, a.owner, "x@example.com", nil, "owner")
-		call(t, a.org.SetActiveOrganization, a.owner, setActive(o.ID))
+		call(t, a.org.API.SetActiveOrganization, a.owner, setActive(o.ID))
 	})
 	t.Run("the same address", func(t *testing.T) {
 		email := "casing@example.com"
@@ -101,28 +101,28 @@ func TestInvite(t *testing.T) {
 			t.Errorf("the address is stored as %q", i.Email)
 		}
 		for _, e := range []string{email, strings.ToUpper(email)} {
-			refused(t, a.org.CreateInvitation, a.owner, inviteInput(e, "member"), http.StatusBadRequest, organization.ErrAlreadyInvited)
+			refused(t, a.org.API.CreateInvitation, a.owner, inviteInput(e, "member"), http.StatusBadRequest, organization.ErrAlreadyInvited)
 		}
 		p := a.verified(t, email)
-		list := call(t, a.org.ListUserInvitations, p, organization.ListUserInvitationsInput{})
+		list := call(t, a.org.API.ListUserInvitations, p, organization.ListUserInvitationsInput{})
 		if len(list) != 1 || list[0].ID != i.ID || list[0].OrganizationName != "acme" {
 			t.Errorf("invitations of the user: %+v", list)
 		}
-		call(t, a.org.AcceptInvitation, p, answer(i))
+		call(t, a.org.API.AcceptInvitation, p, answer(i))
 		for _, e := range []string{email, strings.ToUpper(email)} {
-			refused(t, a.org.CreateInvitation, a.owner, inviteInput(e, "member"), http.StatusBadRequest, organization.ErrAlreadyMember)
+			refused(t, a.org.API.CreateInvitation, a.owner, inviteInput(e, "member"), http.StatusBadRequest, organization.ErrAlreadyMember)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
 		member := a.person(t, "plain@example.com")
 		a.join(t, o.ID, member, "member")
-		refused(t, a.org.CreateInvitation, member, inviteInput("x@example.com", "member"), http.StatusForbidden, organization.ErrNotAllowedToInvite)
-		refused(t, a.org.CreateInvitation, a.owner, inviteInput("no address", "member"), http.StatusBadRequest, betterauth.ErrInvalidEmail)
+		refused(t, a.org.API.CreateInvitation, member, inviteInput("x@example.com", "member"), http.StatusForbidden, organization.ErrNotAllowedToInvite)
+		refused(t, a.org.API.CreateInvitation, a.owner, inviteInput("no address", "member"), http.StatusBadRequest, betterauth.ErrInvalidEmail)
 		outsider := a.person(t, "outsider@example.com")
-		refused(t, a.org.CreateInvitation, outsider, inviteInput("x@example.com", "member"), http.StatusBadRequest, organization.ErrOrganizationNotFound)
+		refused(t, a.org.API.CreateInvitation, outsider, inviteInput("x@example.com", "member"), http.StatusBadRequest, organization.ErrOrganizationNotFound)
 		in := inviteInput("x@example.com", "member")
 		in.OrganizationID = o.ID
-		refused(t, a.org.CreateInvitation, outsider, in, http.StatusBadRequest, organization.ErrMemberNotFound)
+		refused(t, a.org.API.CreateInvitation, outsider, in, http.StatusBadRequest, organization.ErrMemberNotFound)
 	})
 }
 
@@ -138,7 +138,7 @@ func TestInvitationMail(t *testing.T) {
 	}
 	in := inviteInput("bob@example.com", "member")
 	in.Resend = true
-	if again := call(t, a.org.CreateInvitation, a.owner, in); again.ID != i.ID || again.Role != "admin" || again.ExpiresAt.Before(i.ExpiresAt) {
+	if again := call(t, a.org.API.CreateInvitation, a.owner, in); again.ID != i.ID || again.Role != "admin" || again.ExpiresAt.Before(i.ExpiresAt) {
 		t.Errorf("resent %+v", again)
 	}
 	if m := <-mails; m.ID != i.ID {
@@ -156,7 +156,7 @@ func TestReplaceInvitations(t *testing.T) {
 	first := a.invite(t, a.owner, "bob@example.com", nil, "member")
 	in := inviteInput("bob@example.com", "member")
 	in.Resend = true
-	if again := call(t, a.org.CreateInvitation, a.owner, in); again.ID != first.ID {
+	if again := call(t, a.org.API.CreateInvitation, a.owner, in); again.ID != first.ID {
 		t.Error("resending has replaced the invitation")
 	}
 	second := a.invite(t, a.owner, "bob@example.com", nil, "admin")
@@ -164,7 +164,7 @@ func TestReplaceInvitations(t *testing.T) {
 		t.Error("the invitation was not replaced")
 	}
 	status := map[string]organization.InvitationStatus{}
-	for _, i := range call(t, a.org.ListInvitations, a.owner, organization.ListInvitationsInput{}) {
+	for _, i := range call(t, a.org.API.ListInvitations, a.owner, organization.ListInvitationsInput{}) {
 		status[i.ID] = i.Status
 	}
 	if len(status) != 2 || status[first.ID] != organization.Canceled || status[second.ID] != organization.Pending {
@@ -177,7 +177,7 @@ func TestInvitationLimit(t *testing.T) {
 	a := start(t, organization.Config{MaxInvitations: 1})
 	a.create(t, a.owner, "acme")
 	a.invite(t, a.owner, "bob@example.com", nil, "member")
-	refused(t, a.org.CreateInvitation, a.owner, inviteInput("carol@example.com", "member"), http.StatusForbidden, organization.ErrInvitationLimitReached)
+	refused(t, a.org.API.CreateInvitation, a.owner, inviteInput("carol@example.com", "member"), http.StatusForbidden, organization.ErrInvitationLimitReached)
 
 	b := start(t, organization.Config{InvitationLimit: func(_ context.Context, in organization.InvitationLimitInput) (int, error) {
 		if in.Organization.Slug != "acme" || in.Member.UserID != in.User.ID {
@@ -186,7 +186,7 @@ func TestInvitationLimit(t *testing.T) {
 		return 0, nil
 	}})
 	b.create(t, b.owner, "acme")
-	refused(t, b.org.CreateInvitation, b.owner, inviteInput("bob@example.com", "member"), http.StatusForbidden, organization.ErrInvitationLimitReached)
+	refused(t, b.org.API.CreateInvitation, b.owner, inviteInput("bob@example.com", "member"), http.StatusForbidden, organization.ErrInvitationLimitReached)
 }
 
 func TestExpiredInvitation(t *testing.T) {
@@ -197,9 +197,9 @@ func TestExpiredInvitation(t *testing.T) {
 		bob := a.person(t, "bob@example.com")
 		i := a.invite(t, a.owner, bob.Email, nil, "member")
 		time.Sleep(time.Hour + time.Second)
-		refused(t, a.org.AcceptInvitation, bob, answer(i), http.StatusBadRequest, organization.ErrInvitationNotFound)
-		refused(t, a.org.GetInvitation, bob, organization.GetInvitationInput{ID: i.ID}, http.StatusBadRequest, organization.ErrInvitationNotFound)
-		if got := call(t, a.org.RejectInvitation, bob, answer(i)); got.Invitation.Status != organization.Rejected || got.Member != nil {
+		refused(t, a.org.API.AcceptInvitation, bob, answer(i), http.StatusBadRequest, organization.ErrInvitationNotFound)
+		refused(t, a.org.API.GetInvitation, bob, organization.GetInvitationInput{ID: i.ID}, http.StatusBadRequest, organization.ErrInvitationNotFound)
+		if got := call(t, a.org.API.RejectInvitation, bob, answer(i)); got.Invitation.Status != organization.Rejected || got.Member != nil {
 			t.Errorf("rejected %+v", got)
 		}
 		// It neither blocks another one nor counts.
@@ -216,9 +216,9 @@ func TestListUserInvitations(t *testing.T) {
 		a.create(t, a.owner, slug)
 		invitations = append(invitations, a.invite(t, a.owner, bob.Email, nil, "member"))
 	}
-	call(t, a.org.AcceptInvitation, bob, answer(invitations[0]))
-	call(t, a.org.RejectInvitation, bob, answer(invitations[1]))
-	if got := call(t, a.org.CancelInvitation, a.owner, answer(invitations[2])); got.Status != organization.Canceled {
+	call(t, a.org.API.AcceptInvitation, bob, answer(invitations[0]))
+	call(t, a.org.API.RejectInvitation, bob, answer(invitations[1]))
+	if got := call(t, a.org.API.CancelInvitation, a.owner, answer(invitations[2])); got.Status != organization.Canceled {
 		t.Errorf("canceled %+v", got)
 	}
 	check := func(what string, list []organization.UserInvitation) {
@@ -227,11 +227,11 @@ func TestListUserInvitations(t *testing.T) {
 			t.Errorf("%s: %+v", what, list)
 		}
 	}
-	check("own", call(t, a.org.ListUserInvitations, bob, organization.ListUserInvitationsInput{}))
+	check("own", call(t, a.org.API.ListUserInvitations, bob, organization.ListUserInvitationsInput{}))
 	for _, email := range []string{bob.Email, strings.ToUpper(bob.Email)} {
-		check("from the server", call(t, a.org.ListUserInvitations, nil, organization.ListUserInvitationsInput{Email: email}))
+		check("from the server", call(t, a.org.API.ListUserInvitations, nil, organization.ListUserInvitationsInput{Email: email}))
 	}
-	refused(t, a.org.ListUserInvitations, nil, organization.ListUserInvitationsInput{}, http.StatusBadRequest, nil)
+	refused(t, a.org.API.ListUserInvitations, nil, organization.ListUserInvitationsInput{}, http.StatusBadRequest, nil)
 	bob.Get(t, "/organization/list-user-invitations?email=test@test.com").Want(t, http.StatusBadRequest)
 	a.Client().Get(t, "/organization/list-user-invitations?email=bob@example.com").Want(t, http.StatusBadRequest)
 }
@@ -266,24 +266,24 @@ func TestInvitationRecipient(t *testing.T) {
 			p := a.person(t, "victim@example.com")
 			get := organization.GetInvitationInput{ID: i.ID}
 			// The list would reveal the ids, so it always needs a verified address.
-			refused(t, a.org.ListUserInvitations, p, organization.ListUserInvitationsInput{}, http.StatusForbidden, organization.ErrVerifyEmailToView)
+			refused(t, a.org.API.ListUserInvitations, p, organization.ListUserInvitationsInput{}, http.StatusForbidden, organization.ErrVerifyEmailToView)
 			if tt.needed {
-				refused(t, a.org.GetInvitation, p, get, http.StatusForbidden, organization.ErrVerifyEmailToView)
-				refused(t, a.org.AcceptInvitation, p, answer(i), http.StatusForbidden, organization.ErrVerifyEmailToAnswer)
-				refused(t, a.org.RejectInvitation, p, answer(i), http.StatusForbidden, organization.ErrVerifyEmailToAnswer)
+				refused(t, a.org.API.GetInvitation, p, get, http.StatusForbidden, organization.ErrVerifyEmailToView)
+				refused(t, a.org.API.AcceptInvitation, p, answer(i), http.StatusForbidden, organization.ErrVerifyEmailToAnswer)
+				refused(t, a.org.API.RejectInvitation, p, answer(i), http.StatusForbidden, organization.ErrVerifyEmailToAnswer)
 				if _, err := a.Users.Update(t.Context(), p.ID, db.Patch{"emailVerified": true}); err != nil {
 					t.Fatal(err)
 				}
-				if list := call(t, a.org.ListUserInvitations, p, organization.ListUserInvitationsInput{}); len(list) != 1 || list[0].ID != i.ID {
+				if list := call(t, a.org.API.ListUserInvitations, p, organization.ListUserInvitationsInput{}); len(list) != 1 || list[0].ID != i.ID {
 					t.Errorf("invitations %+v", list)
 				}
 			}
-			if got := call(t, a.org.GetInvitation, p, get); got.Email != p.Email || got.OrganizationName != "acme" || got.OrganizationSlug != "acme" || got.InviterEmail != a.owner.Email {
+			if got := call(t, a.org.API.GetInvitation, p, get); got.Email != p.Email || got.OrganizationName != "acme" || got.OrganizationSlug != "acme" || got.InviterEmail != a.owner.Email {
 				t.Errorf("got %+v", got)
 			}
-			refused(t, a.org.GetInvitation, a.owner, get, http.StatusForbidden, organization.ErrNotTheRecipient)
-			call(t, a.org.AcceptInvitation, p, answer(i))
-			full := call(t, a.org.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{})
+			refused(t, a.org.API.GetInvitation, a.owner, get, http.StatusForbidden, organization.ErrNotTheRecipient)
+			call(t, a.org.API.AcceptInvitation, p, answer(i))
+			full := call(t, a.org.API.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{})
 			equal(t, "members", each(full.Members, func(m organization.MemberWithUser) string { return m.User.Email }), []string{a.owner.Email, p.Email})
 			if full.ID != o.ID {
 				t.Errorf("organization %q", full.ID)
@@ -292,7 +292,7 @@ func TestInvitationRecipient(t *testing.T) {
 			if tt.needed {
 				return
 			}
-			if got := call(t, a.org.RejectInvitation, a.person(t, "second@example.com"), answer(second)); got.Invitation.Status != organization.Rejected {
+			if got := call(t, a.org.API.RejectInvitation, a.person(t, "second@example.com"), answer(second)); got.Invitation.Status != organization.Rejected {
 				t.Errorf("rejected %+v", got)
 			}
 		})
@@ -303,15 +303,15 @@ func TestGetInvitation(t *testing.T) {
 	t.Parallel()
 	a := start(t, organization.Config{})
 	o := a.create(t, a.owner, "acme")
-	refused(t, a.org.GetInvitation, a.owner, organization.GetInvitationInput{ID: "missing"}, http.StatusBadRequest, organization.ErrInvitationNotFound)
+	refused(t, a.org.API.GetInvitation, a.owner, organization.GetInvitationInput{ID: "missing"}, http.StatusBadRequest, organization.ErrInvitationNotFound)
 	if r := a.Client().Get(t, "/organization/get-invitation?id=x").Want(t, http.StatusUnauthorized); r.Message() != "Not authenticated" {
 		t.Errorf("message %q", r.Message())
 	}
 	admin := a.person(t, "admin@example.com")
 	m := a.join(t, o.ID, admin, "admin")
 	i := a.invite(t, admin, "bob@example.com", nil, "member")
-	call(t, a.org.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
-	refused(t, a.org.GetInvitation, a.person(t, "bob@example.com"), organization.GetInvitationInput{ID: i.ID}, http.StatusBadRequest, organization.ErrInviterLeft)
+	call(t, a.org.API.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
+	refused(t, a.org.API.GetInvitation, a.person(t, "bob@example.com"), organization.GetInvitationInput{ID: i.ID}, http.StatusBadRequest, organization.ErrInviterLeft)
 }
 
 func TestInvitationID(t *testing.T) {
@@ -335,7 +335,7 @@ func TestInvitationID(t *testing.T) {
 			if !regexp.MustCompile(tt.want).MatchString(i.ID) {
 				t.Errorf("id %q", i.ID)
 			}
-			call(t, a.org.AcceptInvitation, a.person(t, "bob@example.com"), answer(i))
+			call(t, a.org.API.AcceptInvitation, a.person(t, "bob@example.com"), answer(i))
 		})
 	}
 }
@@ -355,31 +355,31 @@ func TestInvitationVisibility(t *testing.T) {
 	} {
 		p := a.person(t, role+"@example.com")
 		a.join(t, o.ID, p, role)
-		full := call(t, a.org.GetFullOrganization, p, organization.GetFullOrganizationInput{})
+		full := call(t, a.org.API.GetFullOrganization, p, organization.GetFullOrganizationInput{})
 		equal(t, role+" in the full organization", ids(full.Invitations), want)
 		if want == nil {
-			refused(t, a.org.ListInvitations, p, organization.ListInvitationsInput{}, http.StatusForbidden, organization.ErrNotAllowedToListInvitations)
+			refused(t, a.org.API.ListInvitations, p, organization.ListInvitationsInput{}, http.StatusForbidden, organization.ErrNotAllowedToListInvitations)
 			continue
 		}
-		equal(t, role, ids(call(t, a.org.ListInvitations, p, organization.ListInvitationsInput{})), want)
+		equal(t, role, ids(call(t, a.org.API.ListInvitations, p, organization.ListInvitationsInput{})), want)
 	}
 	resend := func(email string) organization.CreateInvitationInput {
 		return organization.CreateInvitationInput{Email: email, Role: []string{"member"}, Resend: true}
 	}
 	admin := a.person(t, "second-admin@example.com")
 	a.join(t, o.ID, admin, "admin")
-	refused(t, a.org.CreateInvitation, admin, resend("next-owner@example.com"), http.StatusForbidden, organization.ErrNotAllowedToInviteRole)
-	if got := call(t, a.org.CreateInvitation, admin, resend("next-member@example.com")); got.ID != forMember.ID {
+	refused(t, a.org.API.CreateInvitation, admin, resend("next-owner@example.com"), http.StatusForbidden, organization.ErrNotAllowedToInviteRole)
+	if got := call(t, a.org.API.CreateInvitation, admin, resend("next-member@example.com")); got.ID != forMember.ID {
 		t.Error("another invitation was created")
 	}
-	if got := call(t, a.org.CreateInvitation, a.owner, resend("next-owner@example.com")); got.ID != forOwner.ID {
+	if got := call(t, a.org.API.CreateInvitation, a.owner, resend("next-owner@example.com")); got.ID != forOwner.ID {
 		t.Error("another invitation was created")
 	}
 	outsider := a.person(t, "outsider@example.com")
-	refused(t, a.org.ListInvitations, outsider, organization.ListInvitationsInput{OrganizationID: o.ID}, http.StatusForbidden, nil)
-	refused(t, a.org.ListInvitations, outsider, organization.ListInvitationsInput{}, http.StatusBadRequest, nil)
-	refused(t, a.org.CancelInvitation, outsider, answer(forMember), http.StatusBadRequest, organization.ErrMemberNotFound)
-	refused(t, a.org.CancelInvitation, a.person(t, "x@example.com"), organization.InvitationInput{InvitationID: "unknown"}, http.StatusBadRequest, organization.ErrInvitationNotFound)
+	refused(t, a.org.API.ListInvitations, outsider, organization.ListInvitationsInput{OrganizationID: o.ID}, http.StatusForbidden, nil)
+	refused(t, a.org.API.ListInvitations, outsider, organization.ListInvitationsInput{}, http.StatusBadRequest, nil)
+	refused(t, a.org.API.CancelInvitation, outsider, answer(forMember), http.StatusBadRequest, organization.ErrMemberNotFound)
+	refused(t, a.org.API.CancelInvitation, a.person(t, "x@example.com"), organization.InvitationInput{InvitationID: "unknown"}, http.StatusBadRequest, organization.ErrInvitationNotFound)
 }
 
 // Older versions stored lists of roles as they were typed.
@@ -390,7 +390,7 @@ func TestPaddedRoles(t *testing.T) {
 	i := a.invite(t, a.owner, "bob@example.com", nil, "member")
 	a.set[organization.Invitation](t, db.Patch{"role": "member, admin"}, db.Eq("id", i.ID))
 	bob := a.person(t, "bob@example.com")
-	if got := call(t, a.org.AcceptInvitation, bob, answer(i)); got.Member.Role != "member,admin" {
+	if got := call(t, a.org.API.AcceptInvitation, bob, answer(i)); got.Member.Role != "member,admin" {
 		t.Errorf("the new member has the role %q", got.Member.Role)
 	}
 	invite := organization.Permissions(organization.CanInvite)
@@ -403,7 +403,7 @@ func TestPaddedRoles(t *testing.T) {
 	if !a.can(t, carol, invite) {
 		t.Error("a stored role with a space grants nothing")
 	}
-	refused(t, a.org.CreateInvitation, carol, inviteInput("x@example.com", "owner"), http.StatusForbidden, organization.ErrNotAllowedToInviteRole)
+	refused(t, a.org.API.CreateInvitation, carol, inviteInput("x@example.com", "owner"), http.StatusForbidden, organization.ErrNotAllowedToInviteRole)
 }
 
 func TestMemberLimit(t *testing.T) {
@@ -422,8 +422,8 @@ func TestMemberLimit(t *testing.T) {
 			i := a.invite(t, a.owner, "late@example.com", nil, "member")
 			a.join(t, o.ID, a.person(t, "bob@example.com"), "admin")
 			late := a.person(t, "late@example.com")
-			refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: late.ID, OrganizationID: o.ID, Role: []string{"member"}}, http.StatusForbidden, organization.ErrMemberLimitReached)
-			refused(t, a.org.AcceptInvitation, late, answer(i), http.StatusForbidden, organization.ErrMemberLimitReached)
+			refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: late.ID, OrganizationID: o.ID, Role: []string{"member"}}, http.StatusForbidden, organization.ErrMemberLimitReached)
+			refused(t, a.org.API.AcceptInvitation, late, answer(i), http.StatusForbidden, organization.ErrMemberLimitReached)
 			if n := a.count[organization.Member](t); n != 2 {
 				t.Errorf("%d members", n)
 			}
@@ -443,12 +443,12 @@ func TestAcceptAsMember(t *testing.T) {
 	bob := a.person(t, "bob@example.com")
 	i := a.invite(t, a.owner, bob.Email, nil, "admin")
 	m := a.join(t, o.ID, bob, "member")
-	got := call(t, a.org.AcceptInvitation, bob, answer(i))
+	got := call(t, a.org.API.AcceptInvitation, bob, answer(i))
 	if got.Invitation.Status != organization.Accepted || got.Member.ID != m.ID || got.Member.Role != "member" {
 		t.Errorf("accepted %+v as %+v", got.Invitation, got.Member)
 	}
 	a.insert(t, &organization.Member{OrganizationID: o.ID, UserID: bob.ID, Role: "admin", CreatedAt: time.Now()}) // by another server
-	call(t, a.org.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
+	call(t, a.org.API.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
 	if n := a.count[organization.Member](t, db.Eq("userId", bob.ID)); n != 0 {
 		t.Errorf("%d memberships are left", n)
 	}
@@ -457,5 +457,5 @@ func TestAcceptAsMember(t *testing.T) {
 func TestInvitationsNeedHeaders(t *testing.T) {
 	t.Parallel()
 	a := start(t, organization.Config{})
-	refused(t, a.org.CreateInvitation, nil, inviteInput("x@example.com", "member"), http.StatusBadRequest, betterauth.ErrValidationError)
+	refused(t, a.org.API.CreateInvitation, nil, inviteInput("x@example.com", "member"), http.StatusBadRequest, betterauth.ErrValidationError)
 }

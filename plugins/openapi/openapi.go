@@ -15,6 +15,7 @@
 package openapi
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"html"
@@ -58,45 +59,49 @@ const (
 	ThemeNone       Theme = "none"
 )
 
-// Plugin is the OpenAPI plugin.
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// GenerateSchema returns the document.
 	GenerateSchema *betterauth.Endpoint[betterauth.None, *Document]
 	// Reference returns the page.
 	Reference *betterauth.Endpoint[betterauth.None, *betterauth.Response]
+}
+
+// Plugin is the OpenAPI plugin.
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config   Config
-	auth     *betterauth.Auth
 	document func() (*Document, error) // without servers
 }
 
 // New returns the plugin. A value belongs to one server.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.Path = cmp.Or(c.Path, "/reference")
+	c.Theme = cmp.Or(c.Theme, ThemeDefault)
+	p := &Plugin{config: c}
+	p.API.GenerateSchema = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "generateOpenAPISchema", Methods: []string{http.MethodGet}, Path: "/open-api/generate-schema",
+	}, func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*Document, error) {
+		return p.Document(r.BaseURL())
+	})
+	p.API.Reference = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "openAPIReference", Methods: []string{http.MethodGet}, Path: p.config.Path,
+		Doc: betterauth.Doc{Hidden: true},
+	}, p.reference)
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "open-api" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
-	if p.config.Path == "" {
-		p.config.Path = "/reference"
-	}
-	if p.config.Theme == "" {
-		p.config.Theme = ThemeDefault
-	}
 	// The server does not change after New.
 	p.document = sync.OnceValues(p.build)
-	p.GenerateSchema = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "generateOpenAPISchema", Methods: []string{http.MethodGet}, Path: "/open-api/generate-schema",
-	}, func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*Document, error) {
-		return p.Document(r.BaseURL())
-	})
-	p.Reference = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "openAPIReference", Methods: []string{http.MethodGet}, Path: p.config.Path,
-		Doc: betterauth.Doc{Hidden: true},
-	}, p.reference)
-	reg.Endpoints(p.GenerateSchema, p.Reference)
+	reg.Endpoints(&p.API)
 	return nil
 }
 
@@ -117,7 +122,7 @@ var logo string
 
 func (p *Plugin) reference(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*betterauth.Response, error) {
 	if p.config.DisableReference {
-		return nil, betterauth.Status(http.StatusNotFound, "")
+		return nil, betterauth.StatusError(http.StatusNotFound, "")
 	}
 	d, err := p.Document(r.BaseURL())
 	if err != nil {

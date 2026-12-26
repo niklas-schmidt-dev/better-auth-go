@@ -57,7 +57,7 @@ func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTo
 		}
 	}
 	if c.Logger == nil {
-		c.Logger = p.auth.Logger()
+		c.Logger = p.Auth().Logger()
 	}
 	return oauth.NewAccessTokenVerifier(c)
 }
@@ -114,7 +114,7 @@ type ResourceMetadata struct {
 func (p *Plugin) ResourceMetadata(ctx context.Context, m ResourceMetadata, external ...string) (*ResourceMetadata, error) {
 	issuer := p.issuerIn(ctx)
 	if m.Resource == "" {
-		if m.Resource = p.auth.BaseURL(); m.Resource == "" {
+		if m.Resource = p.Auth().BaseURL(); m.Resource == "" {
 			return nil, errors.New("oauthprovider: Resource is required")
 		}
 	}

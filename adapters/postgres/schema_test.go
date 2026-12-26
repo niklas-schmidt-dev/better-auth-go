@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -82,7 +83,7 @@ func TestSearchPath(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer both.Close()
-		_, m := plan(t, postgres.New(both), schema)
+		_, m := plan(t, postgres.New(both, postgres.Options{}), schema)
 		if !strings.HasPrefix(m.Statements[0], `create table "user"`) {
 			t.Errorf("the table of the other schema was taken for our own: %q", m.Statements[0])
 		}
@@ -108,7 +109,7 @@ func TestSearchPath(t *testing.T) {
 		}
 		defer empty.Close()
 		// Falls back to the public schema instead of failing.
-		_, m := plan(t, postgres.New(empty), db.Schema{{Name: sqldbtest.Name(), Columns: []*db.Column{{Name: "id", Kind: db.KindString}}}})
+		_, m := plan(t, postgres.New(empty, postgres.Options{}), db.Schema{{Name: sqldbtest.Name(), Columns: []*db.Column{{Name: "id", Kind: db.KindString}}}})
 		if len(m.Statements) != 1 {
 			t.Errorf("statements %q", m.Statements)
 		}
@@ -138,7 +139,7 @@ func TestSearchPath(t *testing.T) {
 		exec(t, pool, `CREATE TABLE account (id text PRIMARY KEY, "providerId" text NOT NULL)`,
 			"CREATE TABLE "+fallback+".account (id text PRIMARY KEY, issuer text NOT NULL)",
 			"CREATE TABLE "+fallback+".session (id text PRIMARY KEY, token text NOT NULL)")
-		d, _ := plan(t, postgres.New(pool), db.Schema{
+		d, _ := plan(t, postgres.New(pool, postgres.Options{}), db.Schema{
 			{Key: "account", Name: "account", Columns: []*db.Column{{Name: "id", Kind: db.KindString}, {Name: "providerId", Kind: db.KindString}}},
 			{Key: "session", Name: "session", Columns: []*db.Column{{Name: "id", Kind: db.KindString}, {Name: "token", Kind: db.KindString}}},
 		})
@@ -161,7 +162,7 @@ func TestDroppedSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(t, admin, "DROP SCHEMA "+dropped+" CASCADE")
-	d, m := plan(t, postgres.NewSQL(one), db.Schema{{Key: "session", Name: "session", Columns: []*db.Column{{Name: "id", Kind: db.KindString}}}})
+	d, m := plan(t, postgres.NewSQL(one, postgres.Options{}), db.Schema{{Key: "session", Name: "session", Columns: []*db.Column{{Name: "id", Kind: db.KindString}}}})
 	if len(m.Statements) != 1 {
 		t.Errorf("statements %q", m.Statements)
 	}
@@ -183,7 +184,7 @@ func TestForeignTable(t *testing.T) {
 		}
 	})
 	exec(t, pool, "CREATE SERVER "+name+" FOREIGN DATA WRAPPER "+name, "CREATE FOREIGN TABLE session (id text NOT NULL, token text NOT NULL) SERVER "+name)
-	d, _ := plan(t, postgres.New(pool), db.Schema{{Key: "session", Name: "session", Columns: []*db.Column{{Name: "id", Kind: db.KindString}, {Name: "token", Kind: db.KindString}}}})
+	d, _ := plan(t, postgres.New(pool, postgres.Options{}), db.Schema{{Key: "session", Name: "session", Columns: []*db.Column{{Name: "id", Kind: db.KindString}, {Name: "token", Kind: db.KindString}}}})
 	if found := check(t, d); len(found) > 0 {
 		t.Errorf("findings %v", found)
 	}
@@ -197,7 +198,7 @@ func TestWithSchema(t *testing.T) {
 	// A table of the same name outside the schema does not count.
 	exec(t, pool, `CREATE TABLE "user" (id text)`)
 	schema := sqldbtest.Schema(db.RandomIDs, false)
-	d, m := plan(t, postgres.New(pool, postgres.WithSchema(name)), schema)
+	d, m := plan(t, postgres.New(pool, postgres.Options{Schema: name}), schema)
 	if m.Statements[0] != `create schema if not exists "`+name+`"` || !strings.HasPrefix(m.Statements[1], `create table "`+name+`"."user" (`) {
 		t.Errorf("statements start with %q", m.Statements[:2])
 	}
@@ -222,10 +223,6 @@ func TestWithSchema(t *testing.T) {
 	if again, err := d.(db.Migrator).PlanMigration(t.Context()); err != nil || len(again.Statements) > 0 {
 		t.Errorf("second plan %v, %v", again, err)
 	}
-
-	if _, err := postgres.New(pool, postgres.WithSchema("")).Open(t.Context(), db.OpenOptions{}); err == nil {
-		t.Error("an empty schema name was accepted")
-	}
 }
 
 // TestUUIDsInTextColumns covers an application that switched to UUIDs: its old
@@ -236,7 +233,7 @@ func TestUUIDsInTextColumns(t *testing.T) {
 	exec(t, pool, `CREATE TABLE "user" (id text PRIMARY KEY, authority text, attempts integer NOT NULL)`,
 		`INSERT INTO "user" VALUES ('legacy-id', 'a', 1)`)
 	table := userTable()
-	d := sqldbtest.Open(t, postgres.New(pool), db.Schema{table}, db.UUIDs)
+	d := sqldbtest.Open(t, postgres.New(pool, postgres.Options{}), db.Schema{table}, db.UUIDs)
 	for id, want := range map[string]int64{"legacy-id": 1, "other-id": 0, "0190a0b0-0000-4000-8000-000000000000": 0} {
 		if n, err := d.Count(t.Context(), table, []db.Cond{eq(table, "id", id)}); err != nil || n != want {
 			t.Errorf("%s: %d, %v", id, n, err)
@@ -247,7 +244,7 @@ func TestUUIDsInTextColumns(t *testing.T) {
 func TestOpen(t *testing.T) {
 	t.Parallel()
 	dsn := sqldbtest.DSN(t, "BETTERAUTH_TEST_POSTGRES")
-	database, err := postgres.Open(dsn, postgres.WithoutTransactions())
+	database, err := postgres.Open(dsn, postgres.Options{DisableTransactions: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,8 +255,8 @@ func TestOpen(t *testing.T) {
 	if _, err := d.Begin(t.Context()); err != db.ErrNoTransactions {
 		t.Errorf("Begin = %v", err)
 	}
-	if err := database.Pool().Ping(t.Context()); err != nil {
-		t.Error(err)
+	if err := errors.Join(postgres.New(database.Pool(), postgres.Options{}).Close(), database.Pool().Ping(t.Context())); err != nil {
+		t.Errorf("closing an adapter on the pool of someone else: %v", err)
 	}
 	if err := database.Close(); err != nil {
 		t.Error(err)
@@ -267,13 +264,13 @@ func TestOpen(t *testing.T) {
 	if err := database.Pool().Ping(t.Context()); err == nil {
 		t.Error("the pool is still open")
 	}
-	if _, err := postgres.Open("postgres://%"); err == nil {
+	if _, err := postgres.Open("postgres://%", postgres.Options{}); err == nil {
 		t.Error("an invalid connection string was accepted")
 	}
-	if _, err := postgres.New(nil).Open(t.Context(), db.OpenOptions{}); err == nil {
+	if _, err := postgres.New(nil, postgres.Options{}).Open(t.Context(), db.OpenOptions{}); err == nil {
 		t.Error("a nil pool was accepted")
 	}
-	if _, err := postgres.New(database.Pool(), postgres.WithIsolationLevel(sql.LevelLinearizable)).Open(t.Context(), db.OpenOptions{}); err == nil {
+	if _, err := postgres.New(database.Pool(), postgres.Options{Isolation: sql.LevelLinearizable}).Open(t.Context(), db.OpenOptions{}); err == nil {
 		t.Error("an unsupported isolation level was accepted")
 	}
 }
@@ -283,7 +280,7 @@ func TestJSONFilters(t *testing.T) {
 	t.Parallel()
 	meta := &db.Column{Name: "meta", Kind: db.KindJSON}
 	table := &db.Table{Key: "doc", Name: "doc", Columns: []*db.Column{{Name: "id", Kind: db.KindString}, meta}}
-	d := sqldbtest.Open(t, postgres.New(newPool(t)), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, postgres.New(newPool(t), postgres.Options{}), db.Schema{table}, db.RandomIDs)
 	for id, v := range map[string]any{"1": 1, "2": 2, "s": "text", "a": []any{map[string]any{"type": "payment"}}} {
 		if _, err := d.Insert(t.Context(), &db.Insert{Table: table, Values: []db.Assign{{Column: table.Columns[0], Value: id}, {Column: meta, Value: v}}}); err != nil {
 			t.Fatal(err)

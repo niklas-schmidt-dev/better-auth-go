@@ -28,10 +28,10 @@ import (
 
 // dialects write statements without a connection.
 var dialects = map[string]func() db.SchemaWriter{
-	"postgres": func() db.SchemaWriter { return postgres.New(nil).(db.SchemaWriter) },
-	"mysql":    func() db.SchemaWriter { return mysql.New(nil).(db.SchemaWriter) },
-	"sqlite":   func() db.SchemaWriter { return sqlite.New(nil).(db.SchemaWriter) },
-	"mssql":    func() db.SchemaWriter { return mssql.New(nil).(db.SchemaWriter) },
+	"postgres": func() db.SchemaWriter { return postgres.New(nil, postgres.Options{}) },
+	"mysql":    func() db.SchemaWriter { return mysql.New(nil, mysql.Options{}) },
+	"sqlite":   func() db.SchemaWriter { return sqlite.New(nil, sqlite.Options{}) },
+	"mssql":    func() db.SchemaWriter { return mssql.New(nil, mssql.Options{}) },
 }
 
 // kindOf tells the database from the form of a connection string.
@@ -79,7 +79,7 @@ func connect(dsn, command string) (opener db.Opener, closePool func(), err error
 		if err != nil {
 			return nil, nil, hide(err, dsn, password)
 		}
-		return postgres.New(pool), pool.Close, nil
+		return postgres.New(pool, postgres.Options{}), pool.Close, nil
 	case "mysql":
 		c, err := mysqlConfig(dsn, password)
 		if err != nil {
@@ -91,18 +91,18 @@ func connect(dsn, command string) (opener db.Opener, closePool func(), err error
 			return nil, nil, hide(err, dsn, c.Passwd)
 		}
 		pool := sql.OpenDB(connector)
-		return mysql.New(pool), func() { _ = pool.Close() }, nil
+		return mysql.New(pool, mysql.Options{}), func() { _ = pool.Close() }, nil
 	case "mssql":
 		if rest, ok := strings.CutPrefix(dsn, "mssql:"); ok {
 			dsn = "sqlserver:" + rest
 		}
-		return open("sqlserver", dsn, password, func(p *sql.DB) db.Opener { return mssql.New(p) })
+		return open("sqlserver", dsn, password, func(p *sql.DB) db.Opener { return mssql.New(p, mssql.Options{}) })
 	case "sqlite":
 		file, err := sqliteFile(dsn, command)
 		if err != nil {
 			return nil, nil, err
 		}
-		return open("sqlite", file, "", func(p *sql.DB) db.Opener { return sqlite.New(p) })
+		return open("sqlite", file, "", func(p *sql.DB) db.Opener { return sqlite.New(p, sqlite.Options{}) })
 	case "mongodb":
 		parsed, err := connstring.ParseAndValidate(dsn)
 		if err != nil {
@@ -115,7 +115,7 @@ func connect(dsn, command string) (opener db.Opener, closePool func(), err error
 		if err != nil {
 			return nil, nil, hide(err, dsn, password)
 		}
-		return mongodb.New(client.Database(parsed.Database)), func() { _ = client.Disconnect(context.Background()) }, nil
+		return mongodb.New(client.Database(parsed.Database), mongodb.Options{}), func() { _ = client.Disconnect(context.Background()) }, nil
 	}
 	return nil, nil, cli.Usagef("the connection string names no known database, want a URL that starts with postgres://, mysql://, sqlite:, sqlserver:// or mongodb://")
 }

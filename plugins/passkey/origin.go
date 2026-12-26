@@ -43,7 +43,7 @@ func (p *Plugin) origins(r *betterauth.Request, reported string) ([]string, erro
 		return nil, nil
 	}
 	base := r.BaseURL()
-	if p.auth.BaseURL() == "" && p.auth.Config().DynamicBaseURL == nil {
+	if p.Auth().BaseURL() == "" && p.Auth().Config().DynamicBaseURL == nil {
 		base = r.URL() // which does not follow X-Forwarded-Host
 	}
 	var origins []string
@@ -54,8 +54,8 @@ func (p *Plugin) origins(r *betterauth.Request, reported string) ([]string, erro
 		origins = append(origins, reported)
 	}
 	if len(origins) == 0 {
-		p.auth.Logger().Error("the passkey plugin needs Config.Origins, or a BaseURL of the server")
-		return nil, ErrOriginNotConfigured.With(http.StatusInternalServerError)
+		p.Auth().Logger().Error("the passkey plugin needs Config.Origins, or a BaseURL of the server")
+		return nil, ErrOriginNotConfigured.WithStatus(http.StatusInternalServerError)
 	}
 	return origins, nil
 }
@@ -83,7 +83,7 @@ func decodeBase64URL(s string) ([]byte, error) {
 
 // covers reports whether a wildcard among the allowed hosts admits several hosts
 // that share the RP ID.
-func covers(d *betterauth.DynamicBaseURL, rpID string) bool {
+func covers(d *betterauth.DynamicBaseURLConfig, rpID string) bool {
 	if d == nil || rpID == "" {
 		return false
 	}

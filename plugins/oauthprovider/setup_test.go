@@ -69,7 +69,7 @@ func start(tb testing.TB, configure func(c *config), opts ...options) *env {
 		}
 	})
 	if !o.noUser {
-		e.user = e.SignedIn(tb)
+		e.user = e.SignIn(tb)
 	}
 	e.app = e.Client()
 	return e

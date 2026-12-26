@@ -50,7 +50,7 @@ func TestSignInDuringPasswordReset(t *testing.T) {
 		}
 	}
 	s.signIn(t, number, testUser.Password).WantError(t, 401, phonenumber.ErrInvalidNumberOrPassword)
-	if list, err := s.Sessions.ByUser(t.Context(), u.ID, true); err != nil || len(list) != 0 {
+	if list, err := s.Sessions.ByUser(t.Context(), u.ID); err != nil || len(list) != 0 {
 		t.Errorf("%d sessions, %v", len(list), err)
 	}
 	s.signIn(t, number, "another-password").Want(t, 200)

@@ -28,18 +28,18 @@ type organizations interface {
 
 // authorize checks what a user may do with the keys of an organization.
 func (p *Plugin) authorize(ctx context.Context, organizationID, userID string, permission access.Permission) error {
-	plugin, ok := betterauth.Lookup[organizations](p.auth)
+	plugin, ok := p.Auth().Plugin[organizations]()
 	if !ok {
-		return ErrOrganizationsRequired.With(http.StatusInternalServerError)
+		return ErrOrganizationsRequired.WithStatus(http.StatusInternalServerError)
 	}
 	member, allowed, err := plugin.AuthorizeMember(ctx, organizationID, userID, permission)
 	switch {
 	case err != nil:
 		return err
 	case !member:
-		return ErrNotMember.With(http.StatusForbidden)
+		return ErrNotMember.WithStatus(http.StatusForbidden)
 	case !allowed:
-		return ErrInsufficientPermissions.With(http.StatusForbidden)
+		return ErrInsufficientPermissions.WithStatus(http.StatusForbidden)
 	}
 	return nil
 }

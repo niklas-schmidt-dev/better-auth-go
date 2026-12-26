@@ -332,11 +332,11 @@ func TestSAMLRequestBinding(t *testing.T) {
 		}, code: "invalid_state", description: "invalid_or_expired_relay_state"},
 		"no state": {change: func(_ *testing.T, f *flow, _ *samltest.Answer) { f.relay = "" }},
 		"state of another provider": {change: func(t *testing.T, f *flow, _ *samltest.Answer) {
-			f.s.SignedIn(t).Post(t, "/sso/register", f.s.samlInput(nil, object{"providerId": "other"})).Want(t, 200)
+			f.s.SignIn(t).Post(t, "/sso/register", f.s.samlInput(nil, object{"providerId": "other"})).Want(t, 200)
 			f.relay = f.s.begin(t, object{"providerId": "other"}).relay
 		}, code: "invalid_state", description: "sso_provider_reference_mismatch"},
 		"request to another provider": {change: func(t *testing.T, f *flow, a *samltest.Answer) {
-			f.s.SignedIn(t).Post(t, "/sso/register", f.s.samlInput(nil, object{"providerId": "other"})).Want(t, 200)
+			f.s.SignIn(t).Post(t, "/sso/register", f.s.samlInput(nil, object{"providerId": "other"})).Want(t, 200)
 			a.InResponseTo = f.s.begin(t, object{"providerId": "other"}).received.ID
 		}, code: invalid, description: "Provider mismatch"},
 		"state without a provider": {change: func(t *testing.T, f *flow, _ *samltest.Answer) {
@@ -413,7 +413,7 @@ func TestSAMLReplay(t *testing.T) {
 	t.Run("unsolicited", func(t *testing.T) {
 		t.Parallel()
 		s := withSAML(t, sso.Config{SAML: sso.SAMLOptions{AllowIDPInitiated: true}}, nil)
-		s.SignedIn(t).Post(t, "/sso/register", s.samlInput(nil, object{"providerId": "other"})).Want(t, 200)
+		s.SignIn(t).Post(t, "/sso/register", s.samlInput(nil, object{"providerId": "other"})).Want(t, 200)
 		f := s.unsolicited("saml")
 		a := f.answer()
 		a.AssertionID = "_abc"
@@ -552,7 +552,7 @@ func TestSAMLVisit(t *testing.T) {
 	if got := s.Client().Get(t, path).Want(t, 302).Location(); got != home+"/error?error=invalid_request" {
 		t.Errorf("ended at %s", got)
 	}
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	for relay, want := range map[string]string{
 		"": home, "/dashboard": "/dashboard", "https://app.example.com/x": "https://app.example.com/x",
 		"https://evil.example.org": home, "//evil.example.org": home, "javascript:alert(1)": home, home + "/api/auth" + path: home, "dashboard": home,
@@ -614,7 +614,7 @@ func TestSAMLOrigins(t *testing.T) {
 	s.Client().Post(t, "/sso/saml2/sp/slo/saml", url.Values{"SAMLRequest": {"x"}}, elsewhere).Want(t, 400)
 	s.Client().Get(t, "/sso/saml2/sp/metadata?providerId=saml", elsewhere).Want(t, 200)
 	s.Client().Post(t, "/sign-up/email", object{"name": "x", "email": "x@example.com", "password": "password1234"}, elsewhere).Want(t, 403)
-	s.SignedIn(t).Post(t, "/sso/register", oidc(nil, nil), func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.org") }).Want(t, 403)
+	s.SignIn(t).Post(t, "/sso/register", oidc(nil, nil), func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.org") }).Want(t, 403)
 }
 
 func TestSAMLMetadata(t *testing.T) {
@@ -776,7 +776,7 @@ func TestSAMLAccountTakeover(t *testing.T) {
 func TestUnverifiedDomain(t *testing.T) {
 	t.Parallel()
 	s := withSAML(t, sso.Config{DomainVerification: sso.DomainVerification{Enabled: true}, SAML: sso.SAMLOptions{AllowIDPInitiated: true}}, nil)
-	s.SignedIn(t).Post(t, "/sso/register", oidc(nil, nil)).Want(t, 200)
+	s.SignIn(t).Post(t, "/sso/register", oidc(nil, nil)).Want(t, 200)
 	// A flow that the provider starts gets no further either.
 	c := stored(t, s.provider(t, "corp").OIDCConfig)
 	c["allowIdpInitiated"] = true

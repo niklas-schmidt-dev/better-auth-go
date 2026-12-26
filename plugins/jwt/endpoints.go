@@ -57,28 +57,27 @@ func (c Claims) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return json.MarshalEncode(enc, map[string]any(c))
 }
 
-func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
-	p.GetJWKS = betterauth.NewEndpoint(betterauth.Spec{
+func (p *Plugin) addEndpoints() {
+	p.API.GetJWKS = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getJwks", Methods: []string{http.MethodGet}, Path: p.config.Keys.Path,
 		Doc: betterauth.Doc{OperationID: "getJSONWebKeySet", Description: "Get the JSON Web Key Set"},
 	}, p.getJWKS)
-	p.GetToken = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetToken = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getToken", Methods: []string{http.MethodGet}, Path: "/token",
-		NeedsHeader: true, Use: []betterauth.Middleware{betterauth.RequireSession},
+		NeedsHeader: true, Use: []betterauth.Middleware{betterauth.NeedSession},
 		Doc: betterauth.Doc{OperationID: "getJSONWebToken", Description: "Get a JWT token"},
 	}, p.getToken)
-	p.SignJWT = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SignJWT = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signJWT", Methods: []string{http.MethodPost},
 	}, p.signJWT)
-	p.VerifyJWT = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.VerifyJWT = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyJWT", Methods: []string{http.MethodPost},
 	}, p.verifyJWT)
-	reg.Endpoints(p.GetJWKS, p.GetToken, p.SignJWT, p.VerifyJWT)
 }
 
 func (p *Plugin) getJWKS(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (*jose.KeySet, error) {
 	if p.remote != nil {
-		return nil, betterauth.Status(http.StatusNotFound, "")
+		return nil, betterauth.StatusError(http.StatusNotFound, "")
 	}
 	return p.keys.keySet(ctx)
 }
@@ -93,8 +92,8 @@ func (p *Plugin) getToken(ctx context.Context, r *betterauth.Request, _ *bettera
 
 func (p *Plugin) addSessionHeader(ctx context.Context, r *betterauth.Request) error {
 	s := r.Session()
-	if s == nil {
-		s = r.NewSession()
+	if started := r.NewSession(); s == nil && started != nil {
+		s = &started.SessionUser
 	}
 	if s == nil {
 		return nil

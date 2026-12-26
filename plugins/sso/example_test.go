@@ -21,7 +21,7 @@ func Example() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /settings/sso", func(w http.ResponseWriter, r *http.Request) {
 		secret := r.PostFormValue("secret")
-		p, err := enterprise.RegisterProvider.Call(r.Context(), sso.RegisterInput{
+		p, err := enterprise.API.RegisterProvider.Call(r.Context(), sso.RegisterInput{
 			ProviderID: "acme",
 			Issuer:     "https://login.acme.com",
 			Domain:     "acme.com",

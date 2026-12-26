@@ -112,7 +112,7 @@ func TestIntrospectAfterSession(t *testing.T) {
 		tokens  *tokens
 	}
 	begin := func(t *testing.T, change params) grant {
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		p := params{"scope": allScopes}
 		maps.Copy(p, change)
 		code := e.open(t, b, c, p).Query().Get("code")
@@ -483,7 +483,7 @@ func TestInvalidJWTs(t *testing.T) {
 		first = "B"
 	}
 	tokens["signature"] = parts[0] + "." + parts[1] + "." + first + parts[2][1:]
-	j, _ := betterauth.Lookup[*jwt.Plugin](e.Auth)
+	j, _ := e.Auth.Plugin[*jwt.Plugin]()
 	now := time.Now().Unix()
 	for name, claims := range map[string]map[string]any{
 		"other issuer": {"sub": "x", "azp": c.ClientID, "iss": "https://wrong-issuer.example.com", "aud": api, "iat": now, "exp": now + 60},

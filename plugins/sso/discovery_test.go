@@ -111,7 +111,7 @@ func TestDiscoveryErrors(t *testing.T) {
 			if c.handler != nil {
 				s.idp.Handle(document, c.handler)
 			}
-			r := s.SignedIn(t).Post(t, "/sso/register", oidc(nil, c.in)).Want(t, c.status)
+			r := s.SignIn(t).Post(t, "/sso/register", oidc(nil, c.in)).Want(t, c.status)
 			if r.Code() != c.code || r.Message() != c.message {
 				t.Errorf("code %q, message %q", r.Code(), r.Message())
 			}

@@ -89,7 +89,7 @@ func configure(c scim.Config) scim.Config {
 
 func start(t testing.TB, c scim.Config, change ...func(*betterauth.Config)) *fixture {
 	t.Helper()
-	return startWith(t, betterauthtest.Options{NoTestUser: true}, configure(c), change...)
+	return startWith(t, betterauthtest.Options{DisableTestUser: true}, configure(c), change...)
 }
 
 func startWith(t testing.TB, o betterauthtest.Options, c scim.Config, change ...func(*betterauth.Config)) *fixture {
@@ -199,7 +199,7 @@ func (f *fixture) user(t testing.TB, email string) *betterauth.User {
 
 func (f *fixture) session(t testing.TB, userID string) *betterauth.Session {
 	t.Helper()
-	s, err := f.Sessions.Create(t.Context(), betterauth.CreateSession{UserID: userID})
+	s, err := f.Sessions.Create(t.Context(), betterauth.SessionParams{UserID: userID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,8 @@ func normal(v any) any {
 
 func asSCIM(err error) (*scim.Error, bool) { return errors.AsType[*scim.Error](err) }
 
-func refuseEve(_ context.Context, u *betterauth.User, src betterauth.ProvisioningSource) error {
+func refuseEve(_ context.Context, src betterauth.Provisioning) error {
+	u := src.User
 	if src.Method != "scim" || strings.HasPrefix(u.Email, "eve@") {
 		return &betterauth.Rejection{Reason: "no_eve", Description: "Nobody called Eve"}
 	}

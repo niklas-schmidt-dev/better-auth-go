@@ -54,7 +54,7 @@ type wallet struct {
 func newWallet(t *testing.T) *wallet {
 	w := &wallet{}
 	user := func(ctx context.Context) *betterauth.User {
-		u, _, err := w.Users.ByEmailWithAccounts(ctx, betterauthtest.TestUser.Email)
+		u, _, err := w.Users.ByEmailWithAccounts(ctx, betterauthtest.TestUser().Email)
 		if err != nil {
 			t.Error(err)
 		}

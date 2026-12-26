@@ -43,7 +43,7 @@ func TestConformance(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			open := func(t *testing.T, schema db.Schema, ids db.IDs) db.Driver {
-				return sqldbtest.Open(t, sqlite.New(pool(t)), schema, ids)
+				return sqldbtest.Open(t, sqlite.New(pool(t), sqlite.Options{}), schema, ids)
 			}
 			t.Run("Driver", func(t *testing.T) { dbtest.TestDriver(t, open) })
 			t.Run("Conn", func(t *testing.T) { dbtest.TestConn(t, open) })
@@ -53,14 +53,48 @@ func TestConformance(t *testing.T) {
 
 func TestQueries(t *testing.T) {
 	t.Parallel()
-	sqldbtest.TestQueries(t, sqlite.New(file(t, "")))
+	sqldbtest.TestQueries(t, sqlite.New(file(t, ""), sqlite.Options{}))
+}
+
+func TestPool(t *testing.T) { // not parallel: it counts goroutines
+	for name, dsn := range map[string]string{
+		"memory": ":memory:",
+		"file":   "file:" + filepath.Join(t.TempDir(), "a.db"),
+		"wal":    "file:" + filepath.Join(t.TempDir(), "b.db") + "?_pragma=journal_mode(wal)&_pragma=foreign_keys(1)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			sqldbtest.TestPool(t, func(t *testing.T, conns int) sqldbtest.Pool {
+				pool := open(t, dsn)
+				pool.SetMaxOpenConns(conns)
+				if _, err := pool.ExecContext(t.Context(), "DROP TABLE IF EXISTS badge; DROP TABLE IF EXISTS login; DROP TABLE IF EXISTS app_people"); err != nil {
+					t.Fatal(err)
+				}
+				return sqldbtest.SQLPool(pool, sqlite.New(pool, sqlite.Options{}))
+			})
+		})
+	}
+}
+
+func TestSchemaChange(t *testing.T) {
+	t.Parallel()
+	for name, params := range map[string]string{"foreign keys on": "?_pragma=journal_mode(wal)&_pragma=foreign_keys(1)", "off": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := file(t, params)
+			sqldbtest.TestSchemaChange(t, sqldbtest.Database{Opener: sqlite.New(pool, sqlite.Options{}), Exec: sqldbtest.Exec(pool)},
+				[]string{"ALTER TABLE thing ADD COLUMN extra text"},
+				[]string{"CREATE INDEX thing_label ON thing (label)"},
+				[]string{"DROP TABLE thing", "CREATE TABLE thing (amount text, extra text, label text, id text primary key)"},
+			)
+		})
+	}
 }
 
 func TestMigrations(t *testing.T) {
 	t.Parallel()
 	sqldbtest.TestMigrations(t, "sqlite", func(t *testing.T) sqldbtest.Database {
 		pool := open(t, ":memory:")
-		return sqldbtest.Database{Opener: sqlite.New(pool), Exec: sqldbtest.Exec(pool)}
+		return sqldbtest.Database{Opener: sqlite.New(pool, sqlite.Options{}), Exec: sqldbtest.Exec(pool)}
 	})
 }
 
@@ -91,7 +125,7 @@ func TestForeignKeys(t *testing.T) {
 			t.Parallel()
 			pool := file(t, params)
 			schema := userSession()
-			d := sqldbtest.Open(t, sqlite.New(pool), schema, db.RandomIDs)
+			d := sqldbtest.Open(t, sqlite.New(pool, sqlite.Options{}), schema, db.RandomIDs)
 			user, session := schema[0], schema[1]
 			ctx := t.Context()
 			if err := errors.Join(insert(ctx, d, user, "u", "Ada"), insert(ctx, d, session, "s1", "u")); err != nil {
@@ -142,7 +176,7 @@ func TestInMemory(t *testing.T) {
 	t.Parallel()
 	pool := open(t, ":memory:")
 	schema := userSession()
-	d := sqldbtest.Open(t, sqlite.New(pool), schema, db.RandomIDs)
+	d := sqldbtest.Open(t, sqlite.New(pool, sqlite.Options{}), schema, db.RandomIDs)
 	if n := pool.Stats().MaxOpenConnections; n != 1 {
 		t.Errorf("%d connections", n)
 	}
@@ -192,7 +226,7 @@ func TestGeneratedPrimaryKey(t *testing.T) {
 				t.Fatal(definition, err)
 			}
 		}
-		d, err := sqlite.New(pool).Open(t.Context(), db.OpenOptions{Schema: db.Schema{{Key: "e", Name: "entries", Columns: []*db.Column{text("id")}}}})
+		d, err := sqlite.New(pool, sqlite.Options{}).Open(t.Context(), db.OpenOptions{Schema: db.Schema{{Key: "e", Name: "entries", Columns: []*db.Column{text("id")}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +251,7 @@ func TestStoredValues(t *testing.T) {
 		{Name: "meta", Kind: db.KindJSON},
 	}
 	table := &db.Table{Key: "item", Name: "item", Columns: columns}
-	d := sqldbtest.Open(t, sqlite.New(pool), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, sqlite.New(pool, sqlite.Options{}), db.Schema{table}, db.RandomIDs)
 	at := time.Date(2024, 2, 29, 23, 59, 58, 123_000_000, time.UTC)
 	set := func(active bool, at time.Time, tags []string, steps []int64, meta any) []db.Assign {
 		return []db.Assign{{Column: columns[1], Value: active}, {Column: columns[2], Value: at}, {Column: columns[3], Value: tags}, {Column: columns[4], Value: steps}, {Column: columns[5], Value: meta}}
@@ -278,7 +312,7 @@ func TestForeignValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	table := &db.Table{Key: "item", Name: "item", Columns: columns}
-	d, err := sqlite.New(pool).Open(t.Context(), db.OpenOptions{Schema: db.Schema{table}})
+	d, err := sqlite.New(pool, sqlite.Options{}).Open(t.Context(), db.OpenOptions{Schema: db.Schema{table}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,5 +343,10 @@ func TestForeignValues(t *testing.T) {
 }
 
 func Benchmark(b *testing.B) {
-	sqldbtest.Benchmark(b, sqlite.New(open(b, ":memory:")))
+	const wal = "?_pragma=journal_mode(wal)&_pragma=synchronous(normal)"
+	b.Run("wal", func(b *testing.B) {
+		sqldbtest.Benchmark(b, sqlite.New(file(b, wal+"&_pragma=foreign_keys(1)"), sqlite.Options{}))
+	})
+	b.Run("wal-toggle", func(b *testing.B) { sqldbtest.Benchmark(b, sqlite.New(file(b, wal), sqlite.Options{})) })
+	b.Run("memory", func(b *testing.B) { sqldbtest.Benchmark(b, sqlite.New(open(b, ":memory:"), sqlite.Options{})) })
 }

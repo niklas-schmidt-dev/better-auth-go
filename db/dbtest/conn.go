@@ -405,6 +405,7 @@ func connAll(t *testing.T, s *connSuite) {
 	equal(t, "all", read(t.Context(), 0), "01234")
 	equal(t, "stopped", read(t.Context(), 2), "01")
 	equal(t, "limited", read(t.Context(), 0, db.Limit(3)), "012")
+	equal(t, "limited to one", read(t.Context(), 0, db.Limit(1)), "0")
 	err := s.InTx(t.Context(), func(ctx context.Context) error {
 		equal(t, "in a transaction", read(ctx, 0), "01234")
 		return nil

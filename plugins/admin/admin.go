@@ -31,6 +31,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -75,10 +76,9 @@ type Config struct {
 	BannedMessageFunc func(ctx context.Context, u *betterauth.User) (string, error)
 }
 
-// Plugin is the admin plugin. The fields are its endpoints. They check the
-// permissions of the session that the call carries, see
-// [betterauth.WithRequest].
-type Plugin struct {
+// API holds the endpoints of the plugin. They check the permissions of the session
+// that the call carries, see [betterauth.WithRequest].
+type API struct {
 	// CreateUser may also be called without headers, which skips the check.
 	CreateUser *betterauth.Endpoint[CreateUserInput, *UserResult]
 	GetUser    *betterauth.Endpoint[GetUserInput, *betterauth.PublicUser]
@@ -105,53 +105,57 @@ type Plugin struct {
 	// HasPermission checks the current user or, when called without headers, any
 	// user or role. In Go code [Plugin.Allows] is simpler.
 	HasPermission *betterauth.Endpoint[HasPermissionInput, *HasPermissionResult]
+}
 
-	config  Config
-	auth    *betterauth.Auth
-	anyRole bool         // roles were not configured, so any name is accepted
-	columns []*db.Column // of the user table, all of them writable
+// Plugin is the admin plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
+
+	config    Config
+	anyRole   bool         // roles were not configured, so any name is accepted
+	ownAdmins bool         // AdminRoles were configured
+	columns   []*db.Column // of the user table, all of them writable
 }
 
 // New returns the plugin. A value belongs to one server.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	p := &Plugin{anyRole: c.Roles == nil}
+	if p.anyRole {
+		c.Roles = access.Roles{"admin": AdminRole(), "user": access.NewRole()}
+	}
+	if c.AdminRoles == nil {
+		c.AdminRoles = []string{"admin"}
+	} else {
+		p.ownAdmins = true
+	}
+	c.DefaultRole = cmp.Or(c.DefaultRole, "user")
+	c.ImpersonationDuration = cmp.Or(c.ImpersonationDuration, time.Hour)
+	c.DefaultBanReason = cmp.Or(c.DefaultBanReason, "No reason")
+	c.BannedMessage = cmp.Or(c.BannedMessage, defaultBannedMessage)
+	p.config = c
+	p.addEndpoints()
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "admin" }
-
-// MaxSessionLifetime implements betterauth.SessionLifetimer. Sessions of
-// administrators as another user may outlive regular ones.
-func (p *Plugin) MaxSessionLifetime() time.Duration { return p.config.ImpersonationDuration }
 
 const defaultBannedMessage = "You have been banned from this application. Please contact support if you believe this is an error."
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
 	c := &p.config
-	if c.Roles == nil {
-		c.Roles = access.Roles{"admin": AdminRole(), "user": access.NewRole()}
-		p.anyRole = true
-	}
-	if c.DefaultRole == "" {
-		c.DefaultRole = "user"
-	}
-	if c.AdminRoles == nil {
-		c.AdminRoles = []string{"admin"}
-	} else if err := p.checkAdminRoles(); err != nil {
-		return err
-	}
-	if c.ImpersonationDuration == 0 {
-		c.ImpersonationDuration = time.Hour
+	if p.ownAdmins {
+		if err := p.checkAdminRoles(); err != nil {
+			return err
+		}
 	}
 	if c.ImpersonationDuration < 0 || c.DefaultBanDuration < 0 {
 		return errors.New("durations must not be negative")
 	}
-	if c.DefaultBanReason == "" {
-		c.DefaultBanReason = "No reason"
-	}
-	if c.BannedMessage == "" {
-		c.BannedMessage = defaultBannedMessage
-	}
-	p.auth = reg.Auth()
+	reg.SessionLifetime(c.ImpersonationDuration)
 
 	reg.Tables(
 		&db.Table{Key: "user", Columns: []*db.Column{
@@ -170,9 +174,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	})
 	reg.After(betterauth.Paths("/list-sessions"), hideImpersonations)
 	reg.Errors(errorCodes...)
-	p.endpoints(reg)
+	reg.Endpoints(&p.API)
 	reg.OnInit(func(context.Context) error {
-		for _, column := range p.auth.Schema().Table("user").Columns {
+		for _, column := range p.Auth().Schema().Table("user").Columns {
 			c := *column
 			// Rules for what users may write do not apply to administrators.
 			c.ReadOnly, c.Validate = false, nil
@@ -200,70 +204,68 @@ func (p *Plugin) checkAdminRoles() error {
 	return nil
 }
 
-func (p *Plugin) endpoints(reg *betterauth.Registry) {
+func (p *Plugin) addEndpoints() {
 	get, post := []string{http.MethodGet}, []string{http.MethodPost}
 	protected := []betterauth.Middleware{requireSession}
-	p.SetRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SetRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "setRole", Methods: post, Path: "/admin/set-role", NeedsHeader: true, Use: protected,
 		Doc: betterauth.Doc{OperationID: "setUserRole", Description: "Set the role of a user"},
 	}, p.setRole)
-	p.GetUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getUser", Methods: get, Path: "/admin/get-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Get an existing user"},
 	}, p.getUser)
-	p.CreateUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CreateUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createUser", Methods: post, Path: "/admin/create-user",
 		Doc: betterauth.Doc{Description: "Create a new user"},
 	}, p.createUser)
-	p.UpdateUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.UpdateUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "adminUpdateUser", Methods: post, Path: "/admin/update-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Update a user's details"},
 	}, p.updateUser)
-	p.ListUsers = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListUsers = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listUsers", Methods: get, Path: "/admin/list-users", Use: protected,
 		Doc: betterauth.Doc{Description: "List users"},
 	}, p.listUsers)
-	p.ListUserSessions = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListUserSessions = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listUserSessions", Methods: post, Path: "/admin/list-user-sessions", Use: protected,
 		Doc: betterauth.Doc{OperationID: "adminListUserSessions", Description: "List user sessions"},
 	}, p.listUserSessions)
-	p.UnbanUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.UnbanUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "unbanUser", Methods: post, Path: "/admin/unban-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Unban a user"},
 	}, p.unbanUser)
-	p.BanUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.BanUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "banUser", Methods: post, Path: "/admin/ban-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Ban a user"},
 	}, p.banUser)
-	p.ImpersonateUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ImpersonateUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "impersonateUser", Methods: post, Path: "/admin/impersonate-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Impersonate a user"},
 	}, p.impersonateUser)
-	p.StopImpersonating = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.StopImpersonating = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "stopImpersonating", Methods: post, Path: "/admin/stop-impersonating", NeedsHeader: true,
 	}, p.stopImpersonating)
-	p.RevokeUserSession = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RevokeUserSession = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "revokeUserSession", Methods: post, Path: "/admin/revoke-user-session", Use: protected,
 		Doc: betterauth.Doc{Description: "Revoke a user session"},
 	}, p.revokeUserSession)
-	p.RevokeUserSessions = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RevokeUserSessions = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "revokeUserSessions", Methods: post, Path: "/admin/revoke-user-sessions", Use: protected,
 		Doc: betterauth.Doc{Description: "Revoke all user sessions"},
 	}, p.revokeUserSessions)
-	p.RemoveUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RemoveUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "removeUser", Methods: post, Path: "/admin/remove-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Delete a user and all their sessions and accounts. Cannot be undone."},
 	}, p.removeUser)
-	p.SetUserPassword = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SetUserPassword = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "setUserPassword", Methods: post, Path: "/admin/set-user-password", Use: protected,
 		Doc: betterauth.Doc{Description: "Set a user's password"},
 	}, p.setUserPassword)
-	p.HasPermission = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.HasPermission = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "userHasPermission", Methods: post, Path: "/admin/has-permission",
 		Doc: betterauth.Doc{Description: "Check if the user has permission"},
 	}, p.hasPermission)
-	reg.Endpoints(p.SetRole, p.GetUser, p.CreateUser, p.UpdateUser, p.ListUsers, p.ListUserSessions, p.UnbanUser, p.BanUser,
-		p.ImpersonateUser, p.StopImpersonating, p.RevokeUserSession, p.RevokeUserSessions, p.RemoveUser, p.SetUserPassword, p.HasPermission)
 }
 
 // UserInput names a user.
@@ -280,8 +282,8 @@ type UserResult struct {
 // requireSession asks the store for the session, since a cached one may still
 // have the role of somebody who is no longer an administrator.
 func requireSession(ctx context.Context, r *betterauth.Request) error {
-	if err := betterauth.RequireStoredSession(ctx, r); err != nil {
-		return betterauth.Status(http.StatusUnauthorized, "").Because(err)
+	if err := betterauth.NeedStoredSession(ctx, r); err != nil {
+		return betterauth.StatusError(http.StatusUnauthorized, "").Because(err)
 	}
 	return nil
 }
@@ -289,7 +291,7 @@ func requireSession(ctx context.Context, r *betterauth.Request) error {
 // caller returns the current user, or nil for a call from Go without headers,
 // which is trusted.
 func caller(ctx context.Context, r *betterauth.Request) (*betterauth.User, error) {
-	if r.HTTP == nil && r.Header == nil {
+	if r.Trusted() {
 		return nil, nil
 	}
 	if err := requireSession(ctx, r); err != nil {
@@ -306,32 +308,32 @@ func (p *Plugin) require(r *betterauth.Request, permission access.Permission, re
 
 func (p *Plugin) requireOf(u *betterauth.User, permission access.Permission, refusal *betterauth.Error) error {
 	if !p.Allows(u, permission) {
-		return refusal.With(http.StatusForbidden)
+		return refusal.WithStatus(http.StatusForbidden)
 	}
 	return nil
 }
 
 // user loads the user an operation is about.
 func (p *Plugin) user(ctx context.Context, id string) (*betterauth.User, error) {
-	u, err := p.auth.Users.Get(ctx, id)
+	u, err := p.Auth().Users.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.ErrUserNotFound.With(http.StatusNotFound)
+		return nil, betterauth.ErrUserNotFound.WithStatus(http.StatusNotFound)
 	}
 	return u, err
 }
 
 // change updates a user. It returns nil if a hook cancels the update.
 func (p *Plugin) change(ctx context.Context, id string, set db.Patch) (*betterauth.PublicUser, error) {
-	u, err := p.auth.Users.Update(ctx, id, set)
+	u, err := p.Auth().Users.Update(ctx, id, set)
 	switch {
 	case errors.Is(err, betterauth.ErrCancelWrite):
 		return nil, nil
 	case errors.Is(err, db.ErrNotFound): // removed in the meantime
-		return nil, betterauth.ErrUserNotFound.With(http.StatusNotFound)
+		return nil, betterauth.ErrUserNotFound.WithStatus(http.StatusNotFound)
 	case err != nil:
 		return nil, err
 	}
-	return p.auth.PublicUser(u), nil
+	return p.Auth().PublicUser(u), nil
 }
 
 // assignRole gives new users the default role.
@@ -344,7 +346,7 @@ func (p *Plugin) assignRole(_ context.Context, u *betterauth.User) error {
 
 // refuseBanned keeps banned users from getting a session, however they sign in.
 func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error {
-	u, err := p.auth.Users.Get(ctx, s.UserID)
+	u, err := p.Auth().Users.Get(ctx, s.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
 	}
@@ -356,14 +358,14 @@ func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error 
 	}
 	if ends := BanExpires(u); ends != nil && ends.Before(time.Now()) {
 		// The guard keeps a new ban that arrives at the same time.
-		_, err := p.auth.Users.Update(ctx, u.ID, notBanned(), db.Lt("banExpires", time.Now()))
+		_, err := p.Auth().Users.Update(ctx, u.ID, notBanned(), db.Lt("banExpires", time.Now()))
 		if errors.Is(err, betterauth.ErrCancelWrite) {
 			return nil
 		}
 		if !errors.Is(err, db.ErrNotFound) {
 			return err
 		}
-		if u, err = p.auth.Users.Get(ctx, s.UserID); errors.Is(err, db.ErrNotFound) {
+		if u, err = p.Auth().Users.Get(ctx, s.UserID); errors.Is(err, db.ErrNotFound) {
 			return nil
 		} else if err != nil {
 			return err
@@ -378,7 +380,7 @@ func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error 
 			return err
 		}
 	}
-	return ErrBannedUser.With(http.StatusForbidden).WithMessage(message)
+	return ErrBannedUser.WithStatus(http.StatusForbidden).WithMessage(message)
 }
 
 // hideImpersonations keeps sessions of administrators out of the list a user

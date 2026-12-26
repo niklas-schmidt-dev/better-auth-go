@@ -85,15 +85,21 @@ func Of(u *betterauth.User) string { s, _ := u.Extra[usernameColumn].(string); r
 // Display returns the display username of u, or "".
 func Display(u *betterauth.User) string { s, _ := u.Extra[displayColumn].(string); return s }
 
-// Plugin is the username plugin. Its fields are the endpoints.
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// SignIn is the operation signInUsername.
-	SignIn *betterauth.Endpoint[SignInInput, *betterauth.SignInEmailResult]
+	SignIn *betterauth.Endpoint[SignInInput, betterauth.SignInEmailResult]
 	// IsAvailable is the operation isUsernameAvailable.
 	IsAvailable *betterauth.Endpoint[IsAvailableInput, AvailableResult]
+}
+
+// Plugin is the username plugin.
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 }
 
 // New creates the plugin.
@@ -118,14 +124,14 @@ func New(c Config) *Plugin {
 		c.NormalizeDisplay = same
 	}
 	p := &Plugin{config: c}
-	p.SignIn = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signInUsername", Methods: []string{http.MethodPost}, Path: "/sign-in/username",
 		Doc: betterauth.Doc{
 			Description: "Sign in with username",
 			Errors:      map[int]string{http.StatusUnprocessableEntity: "Unprocessable Entity. Validation error"},
 		},
 	}, p.signIn)
-	p.IsAvailable = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.IsAvailable = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "isUsernameAvailable", Methods: []string{http.MethodPost}, Path: "/is-username-available",
 	}, p.isAvailable)
 	return p
@@ -141,7 +147,6 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.MinLength > p.config.MaxLength {
 		return errors.New("MinLength is greater than MaxLength")
 	}
-	p.auth = reg.Auth()
 	columns := []*db.Column{{
 		Name: usernameColumn, Kind: db.KindString, Nullable: true, Unique: true, Sortable: true,
 		Validate: normalizing(p.config.Normalize),
@@ -152,7 +157,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		})
 	}
 	reg.Tables(&db.Table{Key: "user", Columns: columns})
-	reg.Endpoints(p.SignIn, p.IsAvailable)
+	reg.Endpoints(&p.API)
 	reg.Before(betterauth.Paths(signUpPath, updatePath), p.checkBody)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{
 		User: betterauth.Hooks[betterauth.User]{BeforeCreate: p.beforeCreate, BeforeUpdate: p.beforeUpdate},
@@ -201,12 +206,12 @@ func (p *Plugin) checkDisplay(ctx context.Context, display string) error {
 	if err != nil || ok {
 		return err
 	}
-	return ErrInvalidDisplay.With(http.StatusBadRequest)
+	return ErrInvalidDisplay.WithStatus(http.StatusBadRequest)
 }
 
 // find returns the user with a username in any spelling, or nil.
 func (p *Plugin) find(ctx context.Context, name string) (*betterauth.User, error) {
-	u, err := p.auth.DB().First[betterauth.User](ctx, db.Eq(usernameColumn, p.config.Normalize(name)))
+	u, err := p.Auth().DB().First[betterauth.User](ctx, db.Eq(usernameColumn, p.config.Normalize(name)))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -217,7 +222,7 @@ func (p *Plugin) find(ctx context.Context, name string) (*betterauth.User, error
 func (p *Plugin) checkTaken(ctx context.Context, name, userID string) error {
 	u, err := p.find(ctx, name)
 	if err == nil && u != nil && u.ID != userID {
-		return ErrTaken.With(http.StatusBadRequest)
+		return ErrTaken.WithStatus(http.StatusBadRequest)
 	}
 	return err
 }

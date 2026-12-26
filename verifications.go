@@ -10,7 +10,7 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
-	"github.com/niklas-schmidt-dev/better-auth-go/secret"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/keylock"
 )
 
 // Verifications manages short-lived values. Identifiers are plain here and
@@ -23,7 +23,7 @@ type Verifications struct {
 	columns  []*db.Column
 	stored   bool // in the database
 	cleanAt  atomic.Int64
-	takeLock keyedLock
+	takeLock keylock.Lock
 }
 
 func newVerifications(a *Auth) *Verifications {
@@ -46,7 +46,7 @@ const cleanupInterval = time.Minute
 func verificationKey(stored string) string { return "verification:" + stored }
 
 // storedAs returns the form in which an identifier is stored.
-func (s *Verifications) storedAs(identifier string) (string, error) {
+func (s *Verifications) storedAs(ctx context.Context, identifier string) (string, error) {
 	rules := s.a.config.Verification.Identifiers
 	how, longest := rules[""], 0
 	for prefix, rule := range rules {
@@ -54,19 +54,16 @@ func (s *Verifications) storedAs(identifier string) (string, error) {
 			how, longest = rule, len(prefix)
 		}
 	}
-	switch {
-	case how.Hash != nil:
-		return how.Hash(identifier)
-	case how.Hashed:
-		return secret.HashBase64URL(identifier), nil
+	if how == nil {
+		return identifier, nil
 	}
-	return identifier, nil
+	return how.Seal(ctx, s.a.keys, identifier)
 }
 
 // candidates returns the stored forms to look for. Values from before hashing
 // was turned on have the plain one.
-func (s *Verifications) candidates(identifier string) ([]string, error) {
-	stored, err := s.storedAs(identifier)
+func (s *Verifications) candidates(ctx context.Context, identifier string) ([]string, error) {
+	stored, err := s.storedAs(ctx, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +80,7 @@ func (s *Verifications) Create(ctx context.Context, v *Verification) error {
 
 func (s *Verifications) create(ctx context.Context, v *Verification, id string) error {
 	identifier := v.Identifier
-	stored, err := s.storedAs(identifier)
+	stored, err := s.storedAs(ctx, identifier)
 	if err != nil {
 		return err
 	}
@@ -152,7 +149,7 @@ func (s *Verifications) cached(ctx context.Context, stored string) (*Verificatio
 func (s *Verifications) CreateOrGet(ctx context.Context, v *Verification) (*Verification, error) {
 	id := ""
 	if ids := s.a.config.Advanced.IDs; s.stored && (ids.Random() || ids.UUID()) {
-		stored, err := s.storedAs(v.Identifier)
+		stored, err := s.storedAs(ctx, v.Identifier)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +200,7 @@ func (s *Verifications) Get(ctx context.Context, identifier string) (*Verificati
 // find also reports whether the value has the plain identifier although new
 // ones are hashed.
 func (s *Verifications) find(ctx context.Context, identifier string) (v *Verification, plain bool, err error) {
-	candidates, err := s.candidates(identifier)
+	candidates, err := s.candidates(ctx, identifier)
 	if err != nil {
 		return nil, false, err
 	}
@@ -254,7 +251,7 @@ func (s *Verifications) cleanup(ctx context.Context, found *Verification) {
 // concurrent callers only one receives it, and older values of the identifier
 // are gone as well. Use it for every single-use token.
 func (s *Verifications) Take(ctx context.Context, identifier string) (*Verification, error) {
-	candidates, err := s.candidates(identifier)
+	candidates, err := s.candidates(ctx, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +304,7 @@ func (s *Verifications) takeRow(ctx context.Context, stored string) (*Verificati
 	if s.w.hasDeleteHooks() && !db.InTransaction(ctx) {
 		// Keeps before hooks from running for a caller that loses. Inside a
 		// transaction waiting could deadlock.
-		unlock, err := s.takeLock.lock(ctx, stored)
+		unlock, err := s.takeLock.Acquire(ctx, stored)
 		if err != nil {
 			return nil, err
 		}
@@ -355,7 +352,7 @@ func (s *Verifications) takeRow(ctx context.Context, stored string) (*Verificati
 // It does not join the transaction of ctx: a claim stays when the work around
 // it is rolled back. With db.SerialIDs every claim succeeds.
 func (s *Verifications) Reserve(ctx context.Context, r Reservation) (bool, error) {
-	stored, err := s.storedAs(r.Identifier)
+	stored, err := s.storedAs(ctx, r.Identifier)
 	if err != nil {
 		return false, err
 	}
@@ -424,19 +421,27 @@ func (s *Verifications) waitForRelease(ctx context.Context, identifier string) e
 
 // Update changes the newest value of an identifier.
 func (s *Verifications) Update(ctx context.Context, identifier string, set db.Patch) (*Verification, error) {
-	stored, err := s.storedAs(identifier)
+	stored, err := s.storedAs(ctx, identifier)
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*Verification, error) {
+	latest := func(ctx context.Context) (*Verification, error) {
+		if s.stored {
+			return s.a.conn.First[Verification](ctx, db.Eq("identifier", stored), db.OrderByDesc("createdAt"))
+		}
+		v, err := s.cached(ctx, stored)
+		if v == nil && err == nil {
+			err = db.ErrNotFound
+		}
+		return v, err
+	}
+	v, err := s.w.update(ctx, set, latest, func(ctx context.Context, set db.Patch) (*Verification, error) {
+		row, err := latest(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if !s.stored {
-			v, err := s.cached(ctx, stored)
-			if err != nil {
-				return nil, err
-			}
-			if v == nil {
-				return nil, db.ErrNotFound
-			}
+			v := row
 			if err := v.apply(set, s.columns); err != nil {
 				return nil, err
 			}
@@ -445,11 +450,7 @@ func (s *Verifications) Update(ctx context.Context, identifier string, set db.Pa
 			}
 			return v, nil
 		}
-		latest, err := s.a.conn.First[Verification](ctx, db.Eq("identifier", stored), db.OrderByDesc("createdAt"))
-		if err != nil {
-			return nil, err
-		}
-		v, err := s.a.conn.Update[Verification](ctx, set, db.Eq("id", latest.ID))
+		v, err := s.a.conn.Update[Verification](ctx, set, db.Eq("id", row.ID))
 		if err != nil || s.a.kv == nil {
 			return v, err
 		}
@@ -475,7 +476,7 @@ func (v *Verification) apply(set db.Patch, columns []*db.Column) error {
 
 // Delete removes the values of an identifier.
 func (s *Verifications) Delete(ctx context.Context, identifier string) error {
-	stored, err := s.storedAs(identifier)
+	stored, err := s.storedAs(ctx, identifier)
 	if err != nil {
 		return err
 	}

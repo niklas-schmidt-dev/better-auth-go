@@ -2,7 +2,6 @@ package betterauth
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
@@ -19,48 +18,6 @@ func (a *Auth) logged(what string, f func(ctx context.Context) error) func(ctx c
 			a.log.ErrorContext(ctx, "failed to "+what, "error", err)
 		}
 		return nil
-	}
-}
-
-// keyedLock serializes work per key within this process. Secondary storage has
-// no transactions, so a read followed by a write needs it.
-type keyedLock struct {
-	mu      sync.Mutex
-	holders map[string]*lockHolder
-}
-
-type lockHolder struct {
-	token chan struct{} // holds an element while locked
-	users int
-}
-
-// lock waits for the key and returns the function that releases it.
-func (l *keyedLock) lock(ctx context.Context, key string) (unlock func(), err error) {
-	l.mu.Lock()
-	h := l.holders[key]
-	if h == nil {
-		if l.holders == nil {
-			l.holders = map[string]*lockHolder{}
-		}
-		h = &lockHolder{token: make(chan struct{}, 1)}
-		l.holders[key] = h
-	}
-	h.users++
-	l.mu.Unlock()
-
-	leave := func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if h.users--; h.users == 0 {
-			delete(l.holders, key)
-		}
-	}
-	select {
-	case h.token <- struct{}{}:
-		return func() { <-h.token; leave() }, nil
-	case <-ctx.Done():
-		leave()
-		return nil, context.Cause(ctx)
 	}
 }
 

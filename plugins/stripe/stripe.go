@@ -236,21 +236,24 @@ type API struct {
 
 // Plugin implements betterauth.Plugin. Create it with [New].
 type Plugin struct {
-	API
+	betterauth.Base
+
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
 	client *stripeapi.Client
-	auth   *betterauth.Auth
 	// creating is held per Stripe subscription while its copy is created.
 	creating keylock.Lock
 	columns  []*db.Column // of subscriptions, without a field
 }
 
 // New returns the plugin. It belongs to one server.
-func New(c Config) *Plugin { p := &Plugin{config: c}; p.addEndpoints(); return p }
-
-// Lookup returns the plugin of a server, or false if it has none.
-func Lookup(a *betterauth.Auth) (*Plugin, bool) { return betterauth.Lookup[*Plugin](a) }
+func New(c Config) *Plugin {
+	p := &Plugin{config: c}
+	p.addEndpoints()
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "stripe" }
@@ -261,41 +264,36 @@ func (p *Plugin) Client() *stripeapi.Client { return p.client }
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
 	c := &p.config
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
 	if c.Client == nil {
 		return errors.New("Config.Client is required")
 	}
 	if err := c.Subscriptions.check(); err != nil {
 		return err
 	}
-	p.auth = reg.Auth()
 	client := *c.Client
-	client.HTTPClient = cmp.Or(client.HTTPClient, p.auth.HTTPClient())
+	client.HTTPClient = cmp.Or(client.HTTPClient, p.Auth().HTTPClient())
 	p.client = &client
 
 	reg.Tables(customerIDs("user", c.Tables.UserCustomerID))
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{
 		AfterCreate: p.createCustomer, AfterUpdate: p.syncUser,
 	}})
-	reg.Endpoints(p.StripeWebhook)
+	reg.Endpoints(&p.API)
 	if c.Subscriptions.Enabled {
 		reg.Tables(db.TableOf[Subscription]())
 		reg.TableOptions("subscription", c.Tables.Subscription)
 		reg.OnInit(func(context.Context) (err error) {
-			p.columns, err = p.auth.DB().ExtraColumns[Subscription]()
+			p.columns, err = p.Auth().DB().ExtraColumns[Subscription]()
 			return err
 		})
-		reg.Endpoints(p.UpgradeSubscription, p.CancelSubscription, p.RestoreSubscription, p.ListActiveSubscriptions, p.SubscriptionSuccess, p.CreateBillingPortal)
 	}
 	if c.Organizations.Enabled {
-		i := slices.IndexFunc(reg.Config().Plugins, func(p betterauth.Plugin) bool { _, ok := p.(*organization.Plugin); return ok })
-		if i < 0 {
+		organizations, ok := reg.Plugin[*organization.Plugin]()
+		if !ok {
 			return errors.New("Config.Organizations needs the organization plugin")
 		}
 		reg.Tables(customerIDs("organization", c.Tables.OrganizationCustomerID))
-		reg.Config().Plugins[i].(*organization.Plugin).AddHooks(p.organizationHooks())
+		organizations.AddHooks(p.organizationHooks())
 	} else if c.Subscriptions.Enabled {
 		reg.OnInit(func(ctx context.Context) error { p.warnAboutSeats(ctx); return nil })
 	}
@@ -323,7 +321,7 @@ func (p *Plugin) warnAboutSeats(ctx context.Context) {
 	check := func(ctx context.Context) error {
 		plans, err := p.plans(ctx)
 		if err == nil && slices.ContainsFunc(plans, func(plan Plan) bool { return plan.SeatPriceID != "" }) {
-			p.auth.Logger().ErrorContext(ctx, "a plan has a SeatPriceID, which only applies with Config.Organizations.Enabled")
+			p.Auth().Logger().ErrorContext(ctx, "a plan has a SeatPriceID, which only applies with Config.Organizations.Enabled")
 		}
 		return err
 	}
@@ -331,37 +329,40 @@ func (p *Plugin) warnAboutSeats(ctx context.Context) {
 		_ = check(ctx)
 		return
 	}
-	p.auth.Background(ctx, "check the plans", check)
+	p.Auth().Background(ctx, "check the plans", check)
 }
 
 func (p *Plugin) addEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
-	p.StripeWebhook = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.StripeWebhook = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "stripeWebhook", Methods: post, Path: "/stripe/webhook", IgnoreBody: true,
 		Doc: betterauth.Doc{OperationID: "handleStripeWebhook", Hidden: true},
 	}, p.webhook)
-	p.UpgradeSubscription = betterauth.NewEndpoint(betterauth.Spec{
+	if !p.config.Subscriptions.Enabled {
+		return
+	}
+	p.API.UpgradeSubscription = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "upgradeSubscription", Methods: post, Path: "/subscription/upgrade",
-		Use: []betterauth.Middleware{betterauth.RequireSession, p.authorize(ActionUpgrade), betterauth.CheckRedirects(func(r *betterauth.Request) []string {
+		Use: []betterauth.Middleware{betterauth.NeedSession, p.authorize(ActionUpgrade), betterauth.CheckRedirects(func(r *betterauth.Request) []string {
 			in := r.Input().(*UpgradeSubscriptionInput)
 			return []string{in.SuccessURL, in.CancelURL, in.ReturnURL}
 		})},
 	}, p.upgrade)
-	p.CancelSubscription = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CancelSubscription = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "cancelSubscription", Methods: post, Path: "/subscription/cancel",
-		Use: []betterauth.Middleware{betterauth.RequireSession, p.authorize(ActionCancel), betterauth.CheckRedirects(func(r *betterauth.Request) []string {
+		Use: []betterauth.Middleware{betterauth.NeedSession, p.authorize(ActionCancel), betterauth.CheckRedirects(func(r *betterauth.Request) []string {
 			return []string{r.Input().(*CancelSubscriptionInput).ReturnURL}
 		})},
 	}, p.cancel)
-	p.RestoreSubscription = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RestoreSubscription = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "restoreSubscription", Methods: post, Path: "/subscription/restore",
-		Use: []betterauth.Middleware{betterauth.RequireSession, p.authorize(ActionRestore)},
+		Use: []betterauth.Middleware{betterauth.NeedSession, p.authorize(ActionRestore)},
 	}, p.restore)
-	p.ListActiveSubscriptions = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListActiveSubscriptions = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listActiveSubscriptions", Methods: get, Path: "/subscription/list",
-		Use: []betterauth.Middleware{betterauth.RequireSession, p.authorize(ActionList)},
+		Use: []betterauth.Middleware{betterauth.NeedSession, p.authorize(ActionList)},
 	}, p.list)
-	p.SubscriptionSuccess = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SubscriptionSuccess = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "subscriptionSuccess", Methods: get, Path: "/subscription/success",
 		Use: []betterauth.Middleware{betterauth.CheckRedirects(func(r *betterauth.Request) []string {
 			in := r.Input().(*SubscriptionSuccessInput)
@@ -370,9 +371,9 @@ func (p *Plugin) addEndpoints() {
 		})},
 		Doc: betterauth.Doc{OperationID: "handleSubscriptionSuccess"},
 	}, p.success)
-	p.CreateBillingPortal = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CreateBillingPortal = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createBillingPortal", Methods: post, Path: "/subscription/billing-portal",
-		Use: []betterauth.Middleware{betterauth.RequireSession, p.authorize(ActionBillingPortal), betterauth.CheckRedirects(func(r *betterauth.Request) []string {
+		Use: []betterauth.Middleware{betterauth.NeedSession, p.authorize(ActionBillingPortal), betterauth.CheckRedirects(func(r *betterauth.Request) []string {
 			return []string{r.Input().(*CreateBillingPortalInput).ReturnURL}
 		})},
 	}, p.billingPortal)
@@ -384,7 +385,7 @@ func (p *Plugin) addEndpoints() {
 //	sub, err := billing.Active(ctx, user.ID)
 //	if errors.Is(err, db.ErrNotFound) { ... } // the free plan
 func (p *Plugin) Active(ctx context.Context, referenceID string) (*Subscription, error) {
-	return p.auth.DB().First[Subscription](ctx, db.Eq("referenceId", referenceID), usable)
+	return p.Auth().DB().First[Subscription](ctx, db.Eq("referenceId", referenceID), usable)
 }
 
 var usable = db.In("status", []Status{Active, Trialing})

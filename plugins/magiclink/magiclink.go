@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -40,10 +39,10 @@ type Config struct {
 	DisableSignUp bool
 	// GenerateToken replaces the random token. Whoever guesses it is signed in.
 	GenerateToken func(ctx context.Context, email string) (string, error)
-	// TokenStorage is how tokens are stored, as they are by default. It applies
-	// before VerificationConfig.Identifiers, for which the prefix is
-	// "magic-link:".
-	TokenStorage betterauth.IdentifierStorage
+	// TokenStorage is how tokens are stored: secret.Plain, which is the default,
+	// secret.Hashed or secret.HashedBy. It applies before
+	// VerificationConfig.Identifiers, for which the prefix is "magic-link:".
+	TokenStorage secret.Storage
 	// RateLimitMax requests per RateLimitWindow are allowed for each of the two
 	// endpoints, 5 per minute by default.
 	RateLimitMax    int
@@ -59,18 +58,24 @@ type Mail struct {
 	Metadata map[string]any
 }
 
-// Plugin is the magic link plugin. Its fields are the endpoints.
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// SignIn is the operation signInMagicLink. It sends a link.
 	SignIn *betterauth.Endpoint[SignInInput, betterauth.StatusResult]
 	// Verify is the operation magicLinkVerify, the target of a link.
 	Verify *betterauth.Endpoint[VerifyInput, *VerifyResult]
-
-	config Config
-	auth   *betterauth.Auth
 }
 
-// SignInInput is the input of Plugin.SignIn.
+// Plugin is the magic link plugin.
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
+
+	config Config
+}
+
+// SignInInput is the input of API.SignIn.
 type SignInInput struct {
 	Email string `json:"email" check:"email" doc:"Email address to send the magic link"`
 	// Name is that of a new user.
@@ -84,7 +89,7 @@ type SignInInput struct {
 	Metadata map[string]any `json:"metadata" check:"optional" doc:"Additional metadata to pass to sendMagicLink."`
 }
 
-// VerifyInput is the input of Plugin.Verify.
+// VerifyInput is the input of API.Verify.
 type VerifyInput struct {
 	Token string `query:"token" doc:"Verification token"`
 	// CallbackURL makes the endpoint redirect after success instead of answering
@@ -94,7 +99,7 @@ type VerifyInput struct {
 	NewUserCallbackURL string `query:"newUserCallbackURL" check:"optional" doc:"URL to redirect after new user signup. Only used if the user is registering for the first time."`
 }
 
-// VerifyResult is the output of Plugin.Verify.
+// VerifyResult is the output of API.Verify.
 type VerifyResult struct {
 	Token   string                    `json:"token"`
 	User    *betterauth.PublicUser    `json:"user"`
@@ -106,13 +111,16 @@ func New(c Config) *Plugin {
 	c.ExpiresIn = cmp.Or(c.ExpiresIn, 5*time.Minute)
 	c.RateLimitMax = cmp.Or(c.RateLimitMax, 5)
 	c.RateLimitWindow = cmp.Or(c.RateLimitWindow, time.Minute)
+	if c.TokenStorage == nil {
+		c.TokenStorage = secret.Plain
+	}
 	p := &Plugin{config: c}
-	p.SignIn = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signInMagicLink", Methods: []string{http.MethodPost}, Path: "/sign-in/magic-link",
 		NeedsHeader: true, Use: []betterauth.Middleware{betterauth.CheckFormOrigin},
 		Doc: betterauth.Doc{OperationID: "signInWithMagicLink", Description: "Sign in with magic link"},
 	}, p.signIn)
-	p.Verify = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Verify = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "magicLinkVerify", Methods: []string{http.MethodGet}, Path: "/magic-link/verify",
 		NeedsHeader: true, Use: []betterauth.Middleware{betterauth.CheckRedirects(func(r *betterauth.Request) []string {
 			in := r.Input().(*VerifyInput)
@@ -131,11 +139,12 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.Send == nil {
 		return errors.New("Config.Send is required")
 	}
-	p.auth = reg.Auth()
-	reg.Endpoints(p.SignIn, p.Verify)
-	reg.RateLimit(func(path string) bool {
-		return strings.HasPrefix(path, "/sign-in/magic-link") || strings.HasPrefix(path, "/magic-link/verify")
-	}, p.config.RateLimitWindow, p.config.RateLimitMax)
+	if !secret.Searchable(p.config.TokenStorage) {
+		return errors.New("Config.TokenStorage must be secret.Plain, secret.Hashed or secret.HashedBy, since tokens are looked up")
+	}
+	reg.Endpoints(&p.API)
+	reg.RateLimit(betterauth.PathPrefix("/sign-in/magic-link", "/magic-link/verify"),
+		betterauth.RateLimitRule{Window: p.config.RateLimitWindow, Max: p.config.RateLimitMax})
 	return nil
 }
 
@@ -166,17 +175,9 @@ func parseRecord(v *betterauth.Verification) *record {
 	return rec
 }
 
-func (p *Plugin) identifier(token string) (string, error) {
-	switch s := &p.config.TokenStorage; {
-	case s.Hash != nil:
-		var err error
-		if token, err = s.Hash(token); err != nil {
-			return "", err
-		}
-	case s.Hashed:
-		token = secret.HashBase64URL(token)
-	}
-	return "magic-link:" + token, nil
+func (p *Plugin) identifier(ctx context.Context, token string) (string, error) {
+	stored, err := p.config.TokenStorage.Seal(ctx, p.Auth().Keys(), token)
+	return "magic-link:" + stored, err
 }
 
 func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (betterauth.StatusResult, error) {
@@ -191,7 +192,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 			return none, errors.New("magiclink: GenerateToken returned an empty token")
 		}
 	}
-	identifier, err := p.identifier(token)
+	identifier, err := p.identifier(ctx, token)
 	if err != nil {
 		return none, err
 	}
@@ -199,11 +200,11 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 	if err != nil {
 		return none, err
 	}
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: identifier, Value: string(value), ExpiresAt: time.Now().Add(p.config.ExpiresIn),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return none, betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+		return none, betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return none, err
@@ -244,13 +245,13 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 	done := resolve(cmp.Or(in.CallbackURL, "/"), nil)
 	failed, welcome := resolve(in.ErrorCallbackURL, done), resolve(in.NewUserCallbackURL, done)
 	if err != nil {
-		return nil, betterauth.ErrInvalidCallbackURL.With(http.StatusBadRequest).Because(err)
+		return nil, betterauth.ErrInvalidCallbackURL.WithStatus(http.StatusBadRequest).Because(err)
 	}
 
 	user, created, err := p.redeem(ctx, in.Token)
 	var session *betterauth.Session
 	if err == nil {
-		session, err = r.SignIn(ctx, user, false)
+		session, err = r.SignIn(ctx, user, betterauth.SignInOptions{Method: betterauth.MethodMagicLink})
 		if errors.Is(err, betterauth.ErrFailedToCreateSession) {
 			err = &refused{code: "failed_to_create_session"}
 		}
@@ -267,7 +268,7 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 	case err != nil:
 		return nil, err
 	case in.CallbackURL == "":
-		return &VerifyResult{Token: session.Token, User: p.auth.PublicUser(user), Session: p.auth.PublicSession(session)}, nil
+		return &VerifyResult{Token: session.Token, User: p.Auth().PublicUser(user), Session: p.Auth().PublicSession(session)}, nil
 	case created:
 		return nil, betterauth.Redirect(welcome.String())
 	}
@@ -276,7 +277,7 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 
 // redeem uses a token up and returns its user, who may be new.
 func (p *Plugin) redeem(ctx context.Context, token string) (user *betterauth.User, created bool, err error) {
-	identifier, err := p.identifier(token)
+	identifier, err := p.identifier(ctx, token)
 	if err != nil {
 		return nil, false, err
 	}
@@ -294,15 +295,15 @@ func (p *Plugin) redeem(ctx context.Context, token string) (user *betterauth.Use
 	}
 	// Take deletes the value, so look first whether it is that of a link. Of
 	// concurrent requests only one gets it from Take.
-	if _, err := read(p.auth.Verifications.Get); err != nil {
+	if _, err := read(p.Auth().Verifications.Get); err != nil {
 		return nil, false, err
 	}
-	rec, err := read(p.auth.Verifications.Take)
+	rec, err := read(p.Auth().Verifications.Take)
 	if err != nil {
 		return nil, false, err
 	}
 
-	user, err = p.auth.Users.ByEmail(ctx, rec.Email)
+	user, err = p.Auth().Users.ByEmail(ctx, rec.Email)
 	if errors.Is(err, db.ErrNotFound) {
 		user, err = p.signUp(ctx, rec)
 		return user, true, err
@@ -310,7 +311,7 @@ func (p *Plugin) redeem(ctx context.Context, token string) (user *betterauth.Use
 	if err != nil || user.EmailVerified {
 		return user, false, err
 	}
-	user, err = p.auth.Users.ClaimEmail(ctx, user)
+	user, err = p.Auth().Users.ClaimEmail(ctx, user)
 	if errors.Is(err, db.ErrNotFound) || errors.Is(err, betterauth.ErrCancelWrite) {
 		err = &refused{code: "user_not_found"}
 	}
@@ -325,7 +326,7 @@ func (p *Plugin) signUp(ctx context.Context, rec *record) (*betterauth.User, err
 	if rec.Name != nil {
 		user.Name = *rec.Name
 	}
-	err := p.auth.Users.Create(ctx, user, betterauth.ProvisioningSource{Method: "magic-link"})
+	err := p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodMagicLink})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
 		return nil, &refused{code: "failed_to_create_user"}
 	}

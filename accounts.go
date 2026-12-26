@@ -29,8 +29,8 @@ type AccountKey struct {
 	AccountID  string
 }
 
-// Link stores an account for an existing user.
-func (s *Accounts) Link(ctx context.Context, acc *Account) error {
+// Create stores an account for an existing user.
+func (s *Accounts) Create(ctx context.Context, acc *Account) error {
 	if acc.Extra == nil && len(s.columns) > 0 {
 		acc.Extra = db.Values{} // so that hooks can set columns
 	}
@@ -56,6 +56,12 @@ func credentialOf(userID string) []db.Query {
 // Credential returns the password account of a user.
 func (s *Accounts) Credential(ctx context.Context, userID string) (*Account, error) {
 	return s.a.conn.First[Account](ctx, credentialOf(userID)...)
+}
+
+// HasPassword reports whether a user can sign in with a password.
+func (s *Accounts) HasPassword(ctx context.Context, userID string) (bool, error) {
+	hash, err := s.a.passwordHash(ctx, userID)
+	return hash != "", err
 }
 
 // ByKey returns the account of an external identity. Several accounts with the
@@ -98,7 +104,8 @@ func (s *Accounts) Owner(ctx context.Context, key AccountKey) (*Account, *User, 
 // the write; if they do not hold the error is db.ErrNotFound, as for an unknown
 // id.
 func (s *Accounts) Update(ctx context.Context, id string, set db.Patch, guard ...db.Query) (*Account, error) {
-	return s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*Account, error) {
+	load := func(ctx context.Context) (*Account, error) { return s.a.conn.First[Account](ctx, db.Eq("id", id)) }
+	return s.w.update(ctx, set, load, func(ctx context.Context, set db.Patch) (*Account, error) {
 		return s.a.conn.Update[Account](ctx, set, append([]db.Query{db.Eq("id", id)}, guard...)...)
 	})
 }
@@ -106,7 +113,7 @@ func (s *Accounts) Update(ctx context.Context, id string, set db.Patch, guard ..
 // SetPassword stores the hash in the password account of a user, or returns
 // db.ErrNotFound if there is none.
 func (s *Accounts) SetPassword(ctx context.Context, userID, hash string) error {
-	set, err := s.w.beforeUpdate(ctx, db.Patch{"password": hash})
+	set, err := s.w.beforeUpdate(ctx, db.Patch{"password": hash}, func(ctx context.Context) (*Account, error) { return s.Credential(ctx, userID) })
 	if err != nil {
 		return err
 	}

@@ -227,7 +227,7 @@ func (i *issuing) Register(reg *betterauth.Registry) error {
 		}
 		return i.p.IssueTokens(ctx, r, "urn:example:issue", oauthprovider.Issue{Client: c.Client, Scopes: []string{"read"}, Resources: []string{api}})
 	}
-	reg.Endpoints(
+	reg.Endpoint(
 		betterauth.NewEndpoint(betterauth.Spec{Name: "issue", Methods: []string{"POST"}, Path: "/test/issue"},
 			func(ctx context.Context, r *betterauth.Request, in *oauthprovider.ClientCredentials) (*oauthprovider.TokenResponse, error) {
 				return issue(ctx, r, *in)

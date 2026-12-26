@@ -69,7 +69,7 @@ func (p *Plugin) findCustomer(ctx context.Context, query string, list stripeapi.
 		}
 		return &found.Data[0], nil
 	}
-	p.auth.Logger().WarnContext(ctx, "Stripe cannot search for customers, so the plugin lists them", "error", err)
+	p.Auth().Logger().WarnContext(ctx, "Stripe cannot search for customers, so the plugin lists them", "error", err)
 	list["limit"] = 100
 	for c, err := range p.client.List[stripeapi.Customer](ctx, customers, list) {
 		if err != nil {
@@ -114,7 +114,7 @@ func (p *Plugin) createCustomer(ctx context.Context, u *betterauth.User) error {
 		return nil
 	}
 	if err := p.signUpCustomer(ctx, u); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "the new user has no Stripe customer yet", "user", u.ID, "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "the new user has no Stripe customer yet", "user", u.ID, "error", err)
 	}
 	return nil
 }
@@ -137,7 +137,7 @@ func (p *Plugin) signUpCustomer(ctx context.Context, u *betterauth.User) error {
 			return err
 		}
 	}
-	linked, err := p.auth.Users.Update(ctx, u.ID, db.Patch{customerColumn: c.ID})
+	linked, err := p.Auth().Users.Update(ctx, u.ID, db.Patch{customerColumn: c.ID})
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func (p *Plugin) syncUser(ctx context.Context, u *betterauth.User) error {
 	if _, ok := betterauth.RequestFrom(ctx); !ok || id == "" {
 		return nil
 	}
-	log := p.auth.Logger().With("customer", id)
+	log := p.Auth().Logger().With("customer", id)
 	c, err := p.loadCustomer(ctx, id)
 	switch {
 	case err != nil:
@@ -178,7 +178,7 @@ func (p *Plugin) customerOf(ctx context.Context, u *betterauth.User) (string, er
 	if id := CustomerID(u); id != "" {
 		return id, nil
 	}
-	stored, err := optional(p.auth.Users.Get(ctx, u.ID))
+	stored, err := optional(p.Auth().Users.Get(ctx, u.ID))
 	if err != nil || stored == nil {
 		return "", err
 	}
@@ -204,7 +204,7 @@ func (p *Plugin) ensureCustomer(ctx context.Context, u *betterauth.User, given s
 		}
 	}
 	// Without the hooks: the customer is up to date.
-	_, err = p.auth.DB().Update[betterauth.User](ctx, db.Patch{customerColumn: c.ID}, db.Eq("id", u.ID), noCustomer)
+	_, err = p.Auth().DB().Update[betterauth.User](ctx, db.Patch{customerColumn: c.ID}, db.Eq("id", u.ID), noCustomer)
 	if errors.Is(err, db.ErrNotFound) { // a request at the same time was faster
 		if id, err = p.customerOf(ctx, u); err == nil && id == "" {
 			err = db.ErrNotFound
@@ -250,7 +250,7 @@ func (p *Plugin) ensureOrganizationCustomer(ctx context.Context, o *organization
 			}
 		}
 	}
-	_, err = p.auth.DB().Update[organization.Organization](ctx, db.Patch{customerColumn: c.ID}, db.Eq("id", o.ID), noCustomer)
+	_, err = p.Auth().DB().Update[organization.Organization](ctx, db.Patch{customerColumn: c.ID}, db.Eq("id", o.ID), noCustomer)
 	if errors.Is(err, db.ErrNotFound) {
 		if o, err = p.organization(ctx, o.ID); err == nil && OrganizationCustomerID(o) == "" {
 			err = db.ErrNotFound
@@ -264,5 +264,5 @@ func (p *Plugin) ensureOrganizationCustomer(ctx context.Context, o *organization
 }
 
 func (p *Plugin) organization(ctx context.Context, id string) (*organization.Organization, error) {
-	return p.auth.DB().First[organization.Organization](ctx, db.Eq("id", id))
+	return p.Auth().DB().First[organization.Organization](ctx, db.Eq("id", id))
 }

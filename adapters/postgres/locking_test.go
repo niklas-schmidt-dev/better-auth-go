@@ -73,7 +73,7 @@ func TestGuardChangesWhileWaiting(t *testing.T) {
 				t.Cleanup(func() { dropSchema(t, pool, schema) })
 				// The schema is part of every statement, which makes them
 				// recognizable in waitForLock.
-				d := sqldbtest.Open(t, postgres.New(pool, postgres.WithSchema(schema)), db.Schema{table}, db.RandomIDs)
+				d := sqldbtest.Open(t, postgres.New(pool, postgres.Options{Schema: schema}), db.Schema{table}, db.RandomIDs)
 				insertUser(t, d, table, "user-1")
 
 				blocker, err := pool.Begin(t.Context())
@@ -149,7 +149,7 @@ func TestForeignKeyCheckDoesNotHideRow(t *testing.T) {
 	t.Parallel()
 	pool := newPool(t)
 	table := userTable()
-	d := sqldbtest.Open(t, postgres.New(pool), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, postgres.New(pool, postgres.Options{}), db.Schema{table}, db.RandomIDs)
 	insertUser(t, d, table, "user-1")
 	if _, err := pool.Exec(t.Context(), `CREATE TABLE child (user_id text REFERENCES "user" (id) ON DELETE CASCADE)`); err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestSerializable(t *testing.T) {
 	t.Parallel()
 	pool := newPool(t)
 	table := userTable()
-	d := sqldbtest.Open(t, postgres.New(pool, postgres.WithIsolationLevel(sql.LevelSerializable)), db.Schema{table}, db.RandomIDs)
+	d := sqldbtest.Open(t, postgres.New(pool, postgres.Options{Isolation: sql.LevelSerializable}), db.Schema{table}, db.RandomIDs)
 	insertUser(t, d, table, "user-1")
 	first, err := d.Begin(t.Context())
 	if err != nil {

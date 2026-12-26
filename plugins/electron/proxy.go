@@ -57,7 +57,7 @@ func (p *Plugin) initOAuthProxy(ctx context.Context, r *betterauth.Request, in *
 		req.RemoteAddr, req.TLS, req.Host = r.HTTP.RemoteAddr, r.HTTP.TLS, r.HTTP.Host
 	}
 	res := &recorder{header: http.Header{}}
-	p.auth.ServeHTTP(res, req)
+	p.Auth().ServeHTTP(res, req)
 	if res.status < 200 || res.status > 299 {
 		var failure struct {
 			Message string `json:"message"`
@@ -66,7 +66,7 @@ func (p *Plugin) initOAuthProxy(ctx context.Context, r *betterauth.Request, in *
 		if failure.Message == "" {
 			failure.Message = "An unknown error occurred."
 		}
-		return nil, betterauth.Status(http.StatusInternalServerError, failure.Message)
+		return nil, betterauth.StatusError(http.StatusInternalServerError, failure.Message)
 	}
 	for _, cookie := range res.header["Set-Cookie"] {
 		r.ResponseHeader().Add("Set-Cookie", cookie)

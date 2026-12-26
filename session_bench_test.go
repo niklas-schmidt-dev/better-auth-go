@@ -17,7 +17,7 @@ func BenchmarkSession(b *testing.B) {
 	run := func(b *testing.B, srv *betterauthtest.Instance) {
 		b.Helper()
 		req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/", nil)
-		req.Header.Set("Cookie", srv.SignedIn(b).Header().Get("Cookie"))
+		req.Header.Set("Cookie", srv.SignIn(b).Header().Get("Cookie"))
 		b.ReportAllocs()
 		for b.Loop() {
 			if s, err := srv.Session(req); s == nil || err != nil {
@@ -28,12 +28,14 @@ func BenchmarkSession(b *testing.B) {
 	for _, m := range cacheModes[:3] {
 		b.Run("cache="+m.name, func(b *testing.B) {
 			run(b, betterauthtest.New(b, quiet, func(c *betterauth.Config) {
-				c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: m.strategy}
+				c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: m.strategy}
 			}))
 		})
 	}
 	for _, name := range []string{"sqlite", "memory"} {
-		b.Run("store="+name, func(b *testing.B) { run(b, betterauthtest.Options{Database: name}.New(b, quiet)) })
+		b.Run("store="+name, func(b *testing.B) {
+			run(b, betterauthtest.Options{Database: betterauthtest.Database(name)}.New(b, quiet))
+		})
 	}
 	b.Run("store=secondary", func(b *testing.B) {
 		run(b, betterauthtest.New(b, quiet, func(c *betterauth.Config) { c.SecondaryStorage = newSessionKV() }))
@@ -49,7 +51,7 @@ func BenchmarkGetSession(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			srv := betterauthtest.New(b, quiet, configure)
 			req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, betterauthtest.BaseURL+"/api/auth/get-session", nil)
-			req.Header.Set("Cookie", srv.SignedIn(b).Header().Get("Cookie"))
+			req.Header.Set("Cookie", srv.SignIn(b).Header().Get("Cookie"))
 			b.ReportAllocs()
 			for b.Loop() {
 				w := httptest.NewRecorder()

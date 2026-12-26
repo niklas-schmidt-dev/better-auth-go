@@ -14,6 +14,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/emailotp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func secondary(c *betterauth.Config) { c.SecondaryStorage = db.NewMemoryKV() }
@@ -410,7 +411,7 @@ func TestRows(t *testing.T) {
 		t.Parallel()
 		for name, configure := range map[string]func(*betterauth.Config){"database": func(*betterauth.Config) {}, "mirrored": mirrored} {
 			s := newServer(t, emailotp.Config{}, configure, func(c *betterauth.Config) {
-				c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{"": {Hashed: true}}
+				c.Verification.Identifiers = map[string]secret.Storage{"": secret.Hashed}
 			})
 			now := time.Now()
 			err := s.DB().Insert(t.Context(), &betterauth.Verification{
@@ -443,7 +444,7 @@ func TestVeto(t *testing.T) {
 		}
 	})
 	checked := s.send(t, testUser.Email, emailotp.SignIn)
-	browser := s.SignedIn(t)
+	browser := s.SignIn(t)
 	s.mails.Reset()
 	refuse = true
 
@@ -480,7 +481,7 @@ func TestVeto(t *testing.T) {
 	if s.mails.Len() != 0 {
 		t.Errorf("mails %+v", s.mails.All())
 	}
-	_, err := s.plugin.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: testUser.Email, Purpose: emailotp.SignIn})
+	_, err := s.plugin.API.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: testUser.Email, Purpose: emailotp.SignIn})
 	if !errors.Is(err, betterauth.ErrFailedToCreateVerification) {
 		t.Errorf("CreateCode: %v", err)
 	}
@@ -506,7 +507,9 @@ func TestVeto(t *testing.T) {
 				}
 				return nil
 			}
-			c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, db.Patch) error { return betterauth.ErrCancelWrite }
+			c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Verification]) error {
+				return betterauth.ErrCancelWrite
+			}
 		})
 		s.Client().Post(t, "/email-otp/send-verification-otp", object{"email": testUser.Email, "type": "sign-in"}).
 			WantError(t, 500, betterauth.ErrFailedToCreateVerification)

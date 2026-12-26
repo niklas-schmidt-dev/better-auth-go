@@ -25,7 +25,7 @@ func TestUpdateUser(t *testing.T) {
 	t.Run("changes what is given", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.User.Table.Extra = columns })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		update := func(body map[string]any) *betterauth.User {
 			t.Helper()
 			r := browser.Post(t, "/update-user", body).Want(t, http.StatusOK)
@@ -48,14 +48,14 @@ func TestUpdateUser(t *testing.T) {
 		if _, err := srv.API.UpdateUser.Call(t.Context(), betterauth.UpdateUserInput{Image: opt.Of("i"), Extra: map[string]any{"plan": "team"}}, betterauth.WithHeader(browser.Header())); err != nil {
 			t.Error(err)
 		}
-		if u := signUpUser(t, srv, betterauthtest.TestUser.Email); *u.Image != "i" || u.Extra["plan"] != "team" {
+		if u := signUpUser(t, srv, betterauthtest.TestUser().Email); *u.Image != "i" || u.Extra["plan"] != "team" {
 			t.Errorf("user %+v", u)
 		}
 	})
 	t.Run("refuses", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.User.Table.Extra = columns })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		for name, tt := range map[string]struct {
 			body    any
 			code    string
@@ -80,7 +80,7 @@ func TestUpdateUser(t *testing.T) {
 		t.Parallel()
 		writes := &userWrites{MemoryKV: db.NewMemoryKV(), keys: map[string]int{}}
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.SecondaryStorage = writes })
-		one, two := srv.SignedIn(t), srv.SignedIn(t)
+		one, two := srv.SignIn(t), srv.SignIn(t)
 		token := emailSession(t, one).Session.Token
 		writes.reset()
 		one.Post(t, "/update-user", map[string]any{"name": "updatedName"}).Want(t, http.StatusOK)
@@ -101,12 +101,12 @@ func TestUpdateUser(t *testing.T) {
 			c.Database = nil
 			c.User.Table.Extra = columns
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		if err := srv.Users.Delete(t.Context(), emailSession(t, browser).User.ID); err != nil {
 			t.Fatal(err)
 		}
 		browser.Post(t, "/update-user", map[string]any{"name": "newName", "image": "i", "plan": "pro"}).Want(t, http.StatusOK)
-		if s := emailSession(t, browser); s == nil || s.User.Name != "newName" || s.User.Image == nil || s.User.Extra["plan"] != "pro" || s.User.Email != betterauthtest.TestUser.Email {
+		if s := emailSession(t, browser); s == nil || s.User.Name != "newName" || s.User.Image == nil || s.User.Extra["plan"] != "pro" || s.User.Email != betterauthtest.TestUser().Email {
 			t.Errorf("session %+v", s)
 		}
 	})
@@ -142,7 +142,7 @@ func userVerified(t *testing.T, srv *betterauthtest.Instance, email string) stri
 
 func TestChangeEmail(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	change := func(t *testing.T, c *betterauthtest.Client, email string) *betterauthtest.Reply {
 		t.Helper()
 		return c.Post(t, "/change-email", map[string]any{"newEmail": email, "callbackURL": "/settings?tab=a&from=b"})
@@ -157,7 +157,7 @@ func TestChangeEmail(t *testing.T) {
 			c.User.ChangeEmail.SendConfirmation, c.EmailVerification.AfterVerify = confirmations.Record, after.Record
 		}, configure)
 		id := userVerified(t, srv, user.Email)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		change(t, browser, "New@Test.com").Want(t, http.StatusOK)
 		m := confirmations.Last(t)
 		if m.User.Email != user.Email || m.NewEmail != "new@test.com" || !strings.HasSuffix(m.URL, "&callbackURL=%2Fsettings%3Ftab%3Da%26from%3Db") || mails.Len() != 0 {
@@ -194,7 +194,7 @@ func TestChangeEmail(t *testing.T) {
 		t.Parallel()
 		var after betterauthtest.Recorder[*betterauth.User]
 		srv, mails := emailServer(t, enable, func(c *betterauth.Config) { c.EmailVerification.AfterVerify = after.Record })
-		change(t, srv.SignedIn(t), "new@test.com").Want(t, http.StatusOK)
+		change(t, srv.SignIn(t), "new@test.com").Want(t, http.StatusOK)
 		// Another browser: the change works, but does not sign in.
 		stranger := srv.Client()
 		if r := emailVerify(t, stranger, mails.Last(t).Token).Want(t, http.StatusOK); len(r.Cookies()) > 0 {
@@ -212,7 +212,7 @@ func TestChangeEmail(t *testing.T) {
 		srv, mails := emailServer(t, enable, func(c *betterauth.Config) {
 			c.User.ChangeEmail.UpdateWithoutVerification, c.Session.CookieCache.Enabled = true, true
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		change(t, browser, "new@test.com").Want(t, http.StatusOK)
 		if s := emailSession(t, browser); s.User.Email != "new@test.com" || s.User.EmailVerified {
 			t.Errorf("session %+v", s)
@@ -238,7 +238,7 @@ func TestChangeEmail(t *testing.T) {
 		t.Parallel()
 		srv, mails := emailServer(t, enable)
 		srv.Client().SignUp(t, betterauthtest.Credentials{Name: "Other", Email: "taken@test.com", Password: "password123"})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		taken, free := change(t, browser, "TAKEN@test.com").Want(t, http.StatusOK), change(t, browser, "free@test.com").Want(t, http.StatusOK)
 		if string(taken.Body) != string(free.Body) || mails.Len() != 1 || emailSession(t, browser).User.Email != user.Email {
 			t.Errorf("replies %s and %s, %d mails", taken.Body, free.Body, mails.Len())
@@ -253,7 +253,7 @@ func TestChangeEmail(t *testing.T) {
 			if verified {
 				userVerified(t, srv, user.Email)
 			}
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			for _, email := range []string{"taken@test.com", "free@test.com"} {
 				if r := change(t, browser, email).Want(t, http.StatusBadRequest); r.Message() != "Verification email isn't enabled" {
 					t.Errorf("%s, %s: %s", name, email, r.Body)
@@ -264,13 +264,13 @@ func TestChangeEmail(t *testing.T) {
 	t.Run("refuses", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := emailServer(t, enable)
-		if r := change(t, srv.SignedIn(t), "TEST@test.com").Want(t, http.StatusBadRequest); r.Message() != "Email is the same" {
+		if r := change(t, srv.SignIn(t), "TEST@test.com").Want(t, http.StatusBadRequest); r.Message() != "Email is the same" {
 			t.Errorf("same address: %s", r.Body)
 		}
-		change(t, srv.SignedIn(t), "bad").WantError(t, http.StatusBadRequest, betterauth.ErrValidationError)
+		change(t, srv.SignIn(t), "bad").WantError(t, http.StatusBadRequest, betterauth.ErrValidationError)
 		change(t, srv.Client(), "new@test.com").Want(t, http.StatusUnauthorized)
 		off, _ := emailServer(t)
-		change(t, off.SignedIn(t), "new@test.com").WantError(t, http.StatusBadRequest, betterauth.ErrChangeEmailDisabled)
+		change(t, off.SignIn(t), "new@test.com").WantError(t, http.StatusBadRequest, betterauth.ErrChangeEmailDisabled)
 	})
 }
 
@@ -334,7 +334,7 @@ func TestChangeEmailTokenBinding(t *testing.T) {
 
 func TestDeleteUser(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	type mails = betterauthtest.Recorder[betterauth.DeleteUserMail]
 	enable := func(c *betterauth.Config) { c.User.DeleteUser.Enabled = true }
 	remove := func(t *testing.T, c *betterauthtest.Client, body map[string]any) *betterauthtest.Reply {
@@ -363,7 +363,7 @@ func TestDeleteUser(t *testing.T) {
 		srv := betterauthtest.New(t, enable, func(c *betterauth.Config) {
 			c.User.DeleteUser.BeforeDelete, c.User.DeleteUser.AfterDelete = before.Record, after.Record
 		})
-		browser, other := srv.SignedIn(t), srv.SignedIn(t)
+		browser, other := srv.SignIn(t), srv.SignIn(t)
 		if r := remove(t, browser, nil).Want(t, http.StatusOK); string(r.Body) != deleted {
 			t.Errorf("reply %s", r.Body)
 		}
@@ -391,9 +391,12 @@ func TestDeleteUser(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				srv := betterauthtest.New(t, enable, func(c *betterauth.Config) {
-					c.Session.FreshAge, c.Session.NoFreshAge = time.Second, tt.noFreshAge
+					c.Session.FreshAge = time.Second
+					if tt.noFreshAge {
+						c.Session.FreshAge = -1
+					}
 				})
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				if _, err := srv.DB().UpdateAll[betterauth.Session](t.Context(), db.Patch{"createdAt": time.Now().Add(-5 * time.Second)}, db.Everything()); err != nil {
 					t.Fatal(err)
 				}
@@ -409,7 +412,7 @@ func TestDeleteUser(t *testing.T) {
 		t.Parallel()
 		h := &passwordCounter{}
 		srv := betterauthtest.New(t, enable, func(c *betterauth.Config) { c.EmailPassword.Hasher = h })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		remove(t, browser, map[string]any{"password": "wrong-password"}).WantError(t, http.StatusBadRequest, betterauth.ErrInvalidPassword)
 		remove(t, browser, map[string]any{"token": "x"}).WantError(t, http.StatusNotFound, betterauth.ErrInvalidToken)
 		remove(t, srv.Client(), nil).Want(t, http.StatusUnauthorized)
@@ -423,7 +426,7 @@ func TestDeleteUser(t *testing.T) {
 		}
 
 		off := betterauthtest.New(t)
-		browser = off.SignedIn(t)
+		browser = off.SignIn(t)
 		if r := remove(t, browser, nil).Want(t, http.StatusNotFound); r.Code() != "" {
 			t.Errorf("turned off: %s", r.Body)
 		}
@@ -441,7 +444,7 @@ func TestDeleteUser(t *testing.T) {
 			c.User.DeleteUser.SendVerification = m.Record
 			c.Session.CookieCache.Enabled = true
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		if r := remove(t, browser, map[string]any{"password": user.Password, "callbackURL": "/bye?a=1"}).Want(t, http.StatusOK); string(r.Body) != sent {
 			t.Errorf("reply %s", r.Body)
 		}
@@ -463,7 +466,7 @@ func TestDeleteUser(t *testing.T) {
 		t.Parallel()
 		var m mails
 		srv := betterauthtest.New(t, enable, func(c *betterauth.Config) { c.User.DeleteUser.SendVerification = m.Record })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		remove(t, browser, nil).Want(t, http.StatusOK)
 		srv.Client().Open(t, m.Last(t).URL).WantError(t, http.StatusNotFound, betterauth.ErrFailedToGetUserInfo)
 		browser.Open(t, "/delete-user/callback?token=wrong").WantError(t, http.StatusNotFound, betterauth.ErrInvalidToken)
@@ -477,12 +480,12 @@ func TestDeleteUser(t *testing.T) {
 		t.Parallel()
 		var m mails
 		srv := betterauthtest.New(t, enable, func(c *betterauth.Config) { c.User.DeleteUser.SendVerification = m.Record })
-		remove(t, srv.SignedIn(t), nil).Want(t, http.StatusOK)
+		remove(t, srv.SignIn(t), nil).Want(t, http.StatusOK)
 		other := srv.Client()
 		other.SignUp(t, betterauthtest.Credentials{Name: "Other", Email: "other@test.com", Password: "password123"})
 		remove(t, other, map[string]any{"token": m.Last(t).Token}).WantError(t, http.StatusNotFound, betterauth.ErrInvalidToken)
 		// It is burned.
-		remove(t, srv.SignedIn(t), map[string]any{"token": m.Last(t).Token}).WantError(t, http.StatusNotFound, betterauth.ErrInvalidToken)
+		remove(t, srv.SignIn(t), map[string]any{"token": m.Last(t).Token}).WantError(t, http.StatusNotFound, betterauth.ErrInvalidToken)
 	})
 	t.Run("only once", func(t *testing.T) {
 		t.Parallel()
@@ -492,7 +495,7 @@ func TestDeleteUser(t *testing.T) {
 			c.User.DeleteUser.SendVerification = m.Record
 			c.User.DeleteUser.BeforeDelete, c.User.DeleteUser.AfterDelete = before.Record, after.Record
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		remove(t, browser, nil).Want(t, http.StatusOK)
 		one, two := browser.Clone(), browser.Clone()
 		var replies [2]*betterauthtest.Reply
@@ -517,7 +520,7 @@ func TestDeleteUser(t *testing.T) {
 		srv := betterauthtest.New(t, enable, func(c *betterauth.Config) {
 			c.User.DeleteUser.SendVerification, c.Session.CookieCache.Enabled = m.Record, true
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		remove(t, browser, nil).Want(t, http.StatusOK)
 		if err := srv.Sessions.Delete(t.Context(), emailSession(t, browser).Session.Token); err != nil {
 			t.Fatal(err)
@@ -529,7 +532,7 @@ func TestDeleteUser(t *testing.T) {
 		t.Parallel()
 		kv := db.NewMemoryKV()
 		srv := betterauthtest.New(t, enable, func(c *betterauth.Config) { c.SecondaryStorage = kv })
-		browser, other := srv.SignedIn(t), srv.SignedIn(t)
+		browser, other := srv.SignIn(t), srv.SignIn(t)
 		tokens := []string{emailSession(t, browser).Session.Token, emailSession(t, other).Session.Token}
 		id := emailSession(t, browser).User.ID
 		remove(t, browser, nil).Want(t, http.StatusOK)
@@ -557,7 +560,7 @@ func TestDeleteUser(t *testing.T) {
 			}, http.StatusInternalServerError},
 			"callback refuses": {func(c *betterauth.Config) {
 				c.User.DeleteUser.BeforeDelete = func(context.Context, *betterauth.User) error {
-					return betterauth.Status(http.StatusConflict, "not now")
+					return betterauth.StatusError(http.StatusConflict, "not now")
 				}
 			}, http.StatusConflict},
 			"user lookup fails": {func(c *betterauth.Config) {
@@ -582,7 +585,7 @@ func TestDeleteUser(t *testing.T) {
 				t.Parallel()
 				var after betterauthtest.Recorder[*betterauth.User]
 				srv := betterauthtest.New(t, enable, tt.configure, func(c *betterauth.Config) { c.User.DeleteUser.AfterDelete = after.Record })
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				before := count(t, srv)
 				r := remove(t, browser, nil).Want(t, tt.status)
 				if tt.status == http.StatusBadRequest {

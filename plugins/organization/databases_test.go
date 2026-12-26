@@ -42,10 +42,10 @@ var databases = []database{
 	{name: "sqlite", options: betterauthtest.Options{Database: "sqlite"}, transactions: true},
 	{name: "memory", options: betterauthtest.Options{Database: "memory"}, transactions: true},
 	{name: "postgres", options: betterauthtest.Options{Database: "postgres"}, transactions: true},
-	{name: "mysql", open: func(t *testing.T) db.Opener { return mysql.New(newMySQL(t)) }, transactions: true},
-	{name: "mysql without transactions", open: func(t *testing.T) db.Opener { return mysql.New(newMySQL(t), mysql.WithoutTransactions()) }},
-	{name: "mssql", open: func(t *testing.T) db.Opener { return mssql.New(newMSSQL(t)) }, transactions: true},
-	{name: "mongodb", open: func(t *testing.T) db.Opener { return mongodb.New(newMongo(t)) }, transactions: true},
+	{name: "mysql", open: func(t *testing.T) db.Opener { return mysql.New(newMySQL(t), mysql.Options{}) }, transactions: true},
+	{name: "mysql without transactions", open: func(t *testing.T) db.Opener { return mysql.New(newMySQL(t), mysql.Options{DisableTransactions: true}) }},
+	{name: "mssql", open: func(t *testing.T) db.Opener { return mssql.New(newMSSQL(t), mssql.Options{}) }, transactions: true},
+	{name: "mongodb", open: func(t *testing.T) db.Opener { return mongodb.New(newMongo(t), mongodb.Options{}) }, transactions: true},
 }
 
 func variable(t *testing.T, name string) string {

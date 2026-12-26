@@ -2,23 +2,21 @@ package admin
 
 import (
 	"context"
-	"math"
 	"strings"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
-	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
 // ListUsersInput selects users. Search and Filter apply together.
 type ListUsersInput struct {
 	SearchValue string `query:"searchValue" check:"optional" doc:"The value to search for. Eg: \"some name\""`
 	// SearchField defaults to "email" and SearchOperator to "contains".
-	SearchField    string "query:\"searchField\" check:\"oneof=email name,optional\" doc:\"The field to search in, defaults to email. Can be `email` or `name`. Eg: \\\"name\\\"\""
-	SearchOperator string "query:\"searchOperator\" check:\"oneof=contains starts_with ends_with,optional\" doc:\"The operator to use for the search. Can be `contains`, `starts_with` or `ends_with`. Eg: \\\"contains\\\"\""
-	Limit          Number `query:"limit" check:"type=string|number,optional" doc:"The number of users to return"` // default 100
-	Offset         Number `query:"offset" check:"type=string|number,optional" doc:"The offset to start from"`
+	SearchField    string      "query:\"searchField\" check:\"oneof=email name,optional\" doc:\"The field to search in, defaults to email. Can be `email` or `name`. Eg: \\\"name\\\"\""
+	SearchOperator string      "query:\"searchOperator\" check:\"oneof=contains starts_with ends_with,optional\" doc:\"The operator to use for the search. Can be `contains`, `starts_with` or `ends_with`. Eg: \\\"contains\\\"\""
+	Limit          bind.Number `query:"limit" check:"type=string|number,optional" doc:"The number of users to return"` // default 100
+	Offset         bind.Number `query:"offset" check:"type=string|number,optional" doc:"The offset to start from"`
 	// SortBy is a column of the user and SortDirection "asc" or "desc".
 	SortBy        string `query:"sortBy" check:"optional" doc:"The field to sort by"`
 	SortDirection string `query:"sortDirection" check:"oneof=asc desc,optional" doc:"The direction to sort by"`
@@ -28,24 +26,6 @@ type ListUsersInput struct {
 	FilterValue any    `query:"filterValue" check:"type=string|number|boolean|string[]|number[],optional" doc:"The value to filter by"`
 	// FilterOperator defaults to "eq".
 	FilterOperator string `query:"filterOperator" check:"oneof=eq ne lt lte gt gte in not_in contains starts_with ends_with,optional" doc:"The operator to use for the filter"`
-}
-
-// Number is a number in a query. Text that is no number counts as not given.
-type Number int
-
-// UnmarshalValue implements bind.Unmarshaler.
-func (n *Number) UnmarshalValue(v any) error {
-	f := js.Number(v)
-	if math.IsNaN(f) || math.Abs(f) > math.MaxInt32 {
-		f = 0
-	}
-	*n = Number(f)
-	return nil
-}
-
-// JSONSchema implements bind.Schemaer.
-func (Number) JSONSchema() *bind.Schema {
-	return &bind.Schema{AnyOf: []*bind.Schema{{Type: bind.Types{"string"}}, {Type: bind.Types{"number"}}}}
 }
 
 // ListUsersResult is a page of users. Total counts all that match.
@@ -63,7 +43,7 @@ func (p *Plugin) listUsers(ctx context.Context, r *betterauth.Request, in *ListU
 	res, err := p.findUsers(ctx, in)
 	if err != nil {
 		// Clients expect an empty list, also for a column that does not exist.
-		p.auth.Logger().WarnContext(ctx, "failed to list users", "error", err)
+		p.Auth().Logger().WarnContext(ctx, "failed to list users", "error", err)
 		return &ListUsersResult{Users: []betterauth.PublicUser{}}, nil
 	}
 	return res, nil
@@ -85,7 +65,7 @@ func (p *Plugin) findUsers(ctx context.Context, in *ListUsersInput) (*ListUsersR
 		}
 		where = append(where, q)
 	}
-	total, err := p.auth.DB().Count[betterauth.User](ctx, where...)
+	total, err := p.Auth().DB().Count[betterauth.User](ctx, where...)
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +82,13 @@ func (p *Plugin) findUsers(ctx context.Context, in *ListUsersInput) (*ListUsersR
 	if in.Offset != 0 {
 		where = append(where, db.Offset(int(in.Offset)))
 	}
-	users, err := p.auth.DB().Find[betterauth.User](ctx, where...)
+	users, err := p.Auth().DB().Find[betterauth.User](ctx, where...)
 	if err != nil {
 		return nil, err
 	}
 	res := &ListUsersResult{Users: make([]betterauth.PublicUser, len(users)), Total: total, Limit: int(in.Limit), Offset: int(in.Offset)}
 	for i := range users {
-		res.Users[i] = *p.auth.PublicUser(&users[i])
+		res.Users[i] = *p.Auth().PublicUser(&users[i])
 	}
 	return res, nil
 }

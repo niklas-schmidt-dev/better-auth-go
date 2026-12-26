@@ -52,25 +52,25 @@ func (p *Plugin) rememberSAMLSession(ctx context.Context, providerID string, res
 	value, err := jsonx.Marshal(samlSession{s.ID, s.Token, providerID, res.NameID, res.SessionIndex})
 	if err == nil {
 		err = errors.Join(
-			p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: key, Value: string(value), ExpiresAt: s.ExpiresAt}),
-			p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: samlSessionByID + s.ID, Value: key, ExpiresAt: s.ExpiresAt}),
+			p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: key, Value: string(value), ExpiresAt: s.ExpiresAt}),
+			p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: samlSessionByID + s.ID, Value: key, ExpiresAt: s.ExpiresAt}),
 		)
 	}
 	if err != nil {
-		p.auth.Logger().WarnContext(ctx, "cannot store the record that single logout needs", "error", err)
+		p.Auth().Logger().WarnContext(ctx, "cannot store the record that single logout needs", "error", err)
 	}
 }
 
 // samlSessionOf returns the record of a session and where it is, or nil.
 func (p *Plugin) samlSessionOf(ctx context.Context, sessionID string) (link *betterauth.Verification, record *betterauth.Verification, err error) {
-	link, err = p.auth.Verifications.Get(ctx, samlSessionByID+sessionID)
+	link, err = p.Auth().Verifications.Get(ctx, samlSessionByID+sessionID)
 	if err != nil {
 		if isMissing(err) {
 			err = nil
 		}
 		return nil, nil, err
 	}
-	records, err := p.auth.Verifications.List(ctx, link.Value)
+	records, err := p.Auth().Verifications.List(ctx, link.Value)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -96,20 +96,20 @@ func (p *Plugin) forgetSAMLSession(ctx context.Context, r *betterauth.Request) e
 func (p *Plugin) dropRecords(ctx context.Context, sessionID string) {
 	link, record, err := p.samlSessionOf(ctx, sessionID)
 	if record != nil {
-		err = errors.Join(err, p.auth.Verifications.DeleteOne(ctx, record))
+		err = errors.Join(err, p.Auth().Verifications.DeleteOne(ctx, record))
 	}
 	if link != nil {
-		err = errors.Join(err, p.auth.Verifications.Delete(ctx, link.Identifier))
+		err = errors.Join(err, p.Auth().Verifications.Delete(ctx, link.Identifier))
 	}
 	if err != nil {
-		p.auth.Logger().WarnContext(ctx, "cannot remove the records of single logout", "error", err)
+		p.Auth().Logger().WarnContext(ctx, "cannot remove the records of single logout", "error", err)
 	}
 }
 
 // extendSAMLSession keeps the records of a session as long as the session, which
 // is extended while it is in use.
 func (p *Plugin) extendSAMLSession(ctx context.Context, s *betterauth.Session) error {
-	link, err := p.auth.Verifications.Get(ctx, samlSessionByID+s.ID)
+	link, err := p.Auth().Verifications.Get(ctx, samlSessionByID+s.ID)
 	if isMissing(err) {
 		return nil
 	}
@@ -122,14 +122,14 @@ func (p *Plugin) extendSAMLSession(ctx context.Context, s *betterauth.Session) e
 	}
 	set := db.Patch{"expiresAt": s.ExpiresAt}
 	if err == nil && record != nil {
-		_, err = p.auth.Verifications.UpdateOne(ctx, record, set)
+		_, err = p.Auth().Verifications.UpdateOne(ctx, record, set)
 	}
 	if err == nil && link != nil {
 		// Last, since it decides above whether there is something to do.
-		_, err = p.auth.Verifications.Update(ctx, link.Identifier, set)
+		_, err = p.Auth().Verifications.Update(ctx, link.Identifier, set)
 	}
 	if err != nil && !isMissing(err) {
-		p.auth.Logger().WarnContext(ctx, "cannot extend the records of single logout", "error", err)
+		p.Auth().Logger().WarnContext(ctx, "cannot extend the records of single logout", "error", err)
 	}
 	return nil
 }
@@ -145,9 +145,9 @@ func (p *Plugin) singleLogout(ctx context.Context, r *betterauth.Request, in *SL
 		request, answer, binding = in.QuerySAMLRequest, in.QuerySAMLResponse, saml.BindingRedirect
 	}
 	state := cmp.Or(in.RelayState, in.QueryRelayState)
-	back := safeRedirect(r, origin(r)+"/sso/saml2/sp/slo/"+in.ProviderID, state)
+	back := safeRedirect(r, r.Origin()+"/sso/saml2/sp/slo/"+in.ProviderID, state)
 	if request == "" && answer == "" {
-		return nil, r.RedirectOAuthError(back, flowError("invalid_request", "missing_logout_data"))
+		return nil, r.OAuth().RedirectError(back, flowError("invalid_request", "missing_logout_data"))
 	}
 	_, c, err := p.findSAML(ctx, in.ProviderID)
 	if err != nil {
@@ -164,7 +164,7 @@ func (p *Plugin) singleLogout(ctx context.Context, r *betterauth.Request, in *SL
 	if r.HTTP != nil {
 		received.Query = r.HTTP.URL.RawQuery
 	}
-	log := p.auth.Logger().With("provider", in.ProviderID)
+	log := p.Auth().Logger().With("provider", in.ProviderID)
 
 	if answer != "" {
 		answered, err := sp.ParseLogoutResponse(idp, received, p.config.SAML.RequireSignedLogoutResponses)
@@ -174,10 +174,10 @@ func (p *Plugin) singleLogout(ctx context.Context, r *betterauth.Request, in *SL
 		}
 		if answered != "" {
 			key := logoutRequestPrefix + answered
-			if _, err := p.auth.Verifications.Get(ctx, key); isMissing(err) {
+			if _, err := p.Auth().Verifications.Get(ctx, key); isMissing(err) {
 				log.WarnContext(ctx, "LogoutResponse answers an unknown or expired request")
 			}
-			if err := p.auth.Verifications.Delete(ctx, key); err != nil {
+			if err := p.Auth().Verifications.Delete(ctx, key); err != nil {
 				log.WarnContext(ctx, "cannot remove the logout request", "error", err)
 			}
 		}
@@ -212,8 +212,8 @@ func (p *Plugin) singleLogout(ctx context.Context, r *betterauth.Request, in *SL
 // of its indexes, or all of the user if it has none. The browser that delivers
 // the request is signed out as well.
 func (p *Plugin) endSessions(ctx context.Context, r *betterauth.Request, providerID string, req *saml.LogoutRequest) error {
-	log := p.auth.Logger().With("provider", providerID)
-	records, err := p.auth.Verifications.List(ctx, samlSessionPrefix+providerID+":"+req.NameID)
+	log := p.Auth().Logger().With("provider", providerID)
+	records, err := p.Auth().Verifications.List(ctx, samlSessionPrefix+providerID+":"+req.NameID)
 	if err != nil {
 		return err
 	}
@@ -228,11 +228,11 @@ func (p *Plugin) endSessions(ctx context.Context, r *betterauth.Request, provide
 		}
 		ended++
 		if s.Token != "" {
-			if err := p.auth.Sessions.Delete(ctx, s.Token); err != nil {
+			if err := p.Auth().Sessions.Delete(ctx, s.Token); err != nil {
 				log.WarnContext(ctx, "cannot end a session on a logout request", "error", err)
 			}
 		}
-		err := errors.Join(p.auth.Verifications.Delete(ctx, samlSessionByID+s.SessionID), p.auth.Verifications.DeleteOne(ctx, &records[i]))
+		err := errors.Join(p.Auth().Verifications.Delete(ctx, samlSessionByID+s.SessionID), p.Auth().Verifications.DeleteOne(ctx, &records[i]))
 		if err != nil {
 			log.WarnContext(ctx, "cannot remove the records of single logout", "error", err)
 		}
@@ -245,7 +245,7 @@ func (p *Plugin) endSessions(ctx context.Context, r *betterauth.Request, provide
 		return err
 	}
 	if current != nil {
-		if err := p.auth.Sessions.Delete(ctx, current.Session.Token); err != nil {
+		if err := p.Auth().Sessions.Delete(ctx, current.Session.Token); err != nil {
 			return err
 		}
 	}
@@ -295,14 +295,14 @@ func (p *Plugin) startLogout(ctx context.Context, r *betterauth.Request, in *Log
 	if err != nil {
 		return none, err
 	}
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: logoutRequestPrefix + req.ID, Value: in.ProviderID, ExpiresAt: now.Add(p.config.SAML.LogoutRequestTTL),
 	})
 	if err != nil && !errors.Is(err, betterauth.ErrCancelWrite) {
 		return none, err
 	}
 	p.dropRecords(ctx, session.Session.ID)
-	if err := p.auth.Sessions.Delete(ctx, session.Session.Token); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, session.Session.Token); err != nil {
 		return none, err
 	}
 	if err := r.EndSession(); err != nil {
@@ -324,7 +324,7 @@ func (p *Plugin) principal(ctx context.Context, providerID string, su *betteraut
 		}
 	}
 	// The account has the name of the last sign-in.
-	accounts, err := p.auth.Accounts.ByUser(ctx, su.User.ID)
+	accounts, err := p.Auth().Accounts.ByUser(ctx, su.User.ID)
 	if err != nil {
 		return "", "", err
 	}

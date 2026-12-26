@@ -398,9 +398,12 @@ func (c *Conn) each(ctx context.Context, m *mapping, q []Query, limit int, targe
 	}())
 }
 
-// All iterates over the matching rows without a default limit. The rows are
-// streamed; inside a transaction they are read first, so that the loop may use
-// the transaction. An error ends the iteration.
+// All iterates over the matching rows without a default limit. An error ends the
+// iteration.
+//
+// The rows are streamed, so the loop holds a connection of the pool until it
+// ends, and statements in its body take another one. Inside a transaction the rows
+// are read first, so that the loop may use the transaction.
 func (c *Conn) All[T Model](ctx context.Context, q ...Query) iter.Seq2[*T, error] {
 	return func(yield func(*T, error) bool) {
 		m, err := c.mapping[T]()
@@ -417,7 +420,9 @@ func (c *Conn) All[T Model](ctx context.Context, q ...Query) iter.Seq2[*T, error
 			v = new(T)
 			return reflect.ValueOf(v).Elem()
 		}
-		if c.txFrom(ctx) == nil {
+		// Drivers may keep the connection for a single row, see [Driver].
+		single := slices.ContainsFunc(q, func(q Query) bool { return q.kind == queryLimit && q.n == 1 })
+		if c.txFrom(ctx) == nil && !single {
 			err = c.each(ctx, m, q, 0, target, func() bool {
 				stopped = !yield(v, nil)
 				return !stopped

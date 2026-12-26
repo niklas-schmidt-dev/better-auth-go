@@ -2,8 +2,8 @@
 // provider.
 //
 //	auth, err := betterauth.New(ctx, betterauth.Config{
-//		Plugins: []betterauth.Plugin{genericoauth.New(
-//			genericoauth.ProviderConfig{
+//		Plugins: []betterauth.Plugin{genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{
+//			{
 //				ID:           "acme",
 //				DiscoveryURL: "https://id.acme.com/.well-known/openid-configuration",
 //				ClientID:     id,
@@ -11,7 +11,7 @@
 //				Scopes:       []string{"openid", "email", "profile"},
 //			},
 //			genericoauth.Okta("https://dev-1.okta.com/oauth2/default", genericoauth.ProviderConfig{ClientID: id, ClientSecret: secret}),
-//		)},
+//		}})},
 //		...
 //	})
 //
@@ -144,15 +144,21 @@ type ProviderConfig struct {
 
 // Plugin adds the providers to a server.
 type Plugin struct {
+	betterauth.Base
+
 	providers []*provider
-	auth      *betterauth.Auth
 }
 
-// New returns the plugin. Mistakes in the configurations are reported by
+// Config configures the plugin.
+type Config struct {
+	Providers []ProviderConfig
+}
+
+// New returns the plugin. Mistakes in the configuration are reported by
 // betterauth.New.
-func New(providers ...ProviderConfig) *Plugin {
+func New(c Config) *Plugin {
 	p := &Plugin{}
-	for _, c := range providers {
+	for _, c := range c.Providers {
 		p.providers = append(p.providers, &provider{cfg: c})
 	}
 	return p
@@ -163,7 +169,6 @@ func (*Plugin) ID() string { return "generic-oauth" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	reg.Errors(ErrInvalidConfiguration, ErrTokenURLNotFound)
 	var ids, twice []string
 	list := make([]oauth.Provider, len(p.providers))
@@ -176,17 +181,17 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 			twice = append(twice, c.ID)
 		}
 		ids = append(ids, c.ID)
-		if _, shadows := p.auth.Provider(c.ID); shadows {
-			p.auth.Logger().Warn("a generic OAuth provider shadows a social provider with the same id", "provider", c.ID)
+		if _, shadows := p.Auth().Provider(c.ID); shadows {
+			p.Auth().Logger().Warn("a generic OAuth provider shadows a social provider with the same id", "provider", c.ID)
 		}
-		provider.log = p.auth.Logger().With("provider", c.ID)
+		provider.log = p.Auth().Logger().With("provider", c.ID)
 		if c.DiscoveryURL == "" {
 			provider.state.Store(provider.fixed())
 		}
 		list[i] = provider
 	}
 	if len(twice) > 0 {
-		p.auth.Logger().Warn("duplicate provider ids found, the first one wins: " + strings.Join(twice, ", "))
+		p.Auth().Logger().Warn("duplicate provider ids found, the first one wins: " + strings.Join(twice, ", "))
 	}
 	reg.Providers(list...)
 
@@ -215,7 +220,10 @@ func (p *Plugin) pending(r *betterauth.Request) *provider {
 		return nil
 	}
 	body := r.Body()
-	named := []any{body["provider"], body["providerId"], r.Query["provider"]}
+	named := []any{body["provider"], body["providerId"]}
+	if r.Query.Has("provider") {
+		named = append(named, r.Query.Get("provider"))
+	}
 	if id, ok := r.Params["id"]; ok {
 		named = append(named, id)
 	}

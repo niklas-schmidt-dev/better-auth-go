@@ -1,13 +1,15 @@
 // Package mysql stores Better Auth data in MySQL 8.
 //
 //	database, err := sql.Open("mysql", "user:password@tcp(localhost:3306)/app?parseTime=true&interpolateParams=true")
-//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database, mysql.Options{})})
 //
 // Keep the loc parameter of the driver at its default, UTC, unless parseTime is
 // set. A TypeScript server writes times in the time zone of its process: if it
 // shares the database and does not run in UTC, set loc to its zone and
-// parseTime=true. With interpolateParams the driver needs one round trip per
-// query instead of three.
+// parseTime=true.
+//
+// Queries that run repeatedly are prepared, so that each needs one round trip.
+// With interpolateParams=true the others do as well.
 //
 // MySQL has no RETURNING. Writes that return a row lock it, write it and read
 // it back in one transaction.
@@ -25,57 +27,73 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// Option configures the adapter.
-type Option func(*options)
-
-type options struct {
-	sqldb.Options
-	isolation sql.IsolationLevel
+// Options configures a [Database]. The zero value is ready to use.
+type Options struct {
+	// Isolation is the isolation level of transactions. The default is that of
+	// the server.
+	Isolation sql.IsolationLevel
+	// DisableTransactions runs the steps of an operation one after another. A
+	// failure then leaves the completed steps in place. Single writes that return
+	// a row still use a transaction of their own.
+	DisableTransactions bool
+	// FoundRows states that the connection string sets clientFoundRows=true. Bulk
+	// updates then take the number of matching rows from the server instead of
+	// counting them first.
+	FoundRows bool
+	// PreparedStatements is how many statements are kept prepared on each
+	// connection. The default is 128, and a negative number turns it off. Do that
+	// for proxies that pin a connection to its client because of them, together
+	// with interpolateParams=true.
+	PreparedStatements int
 }
 
-// WithoutTransactions runs the steps of an operation one after another instead
-// of in a transaction. A failure then leaves the completed steps in place.
-// Single writes that return a row still use a transaction of their own.
-func WithoutTransactions() Option { return func(o *options) { o.NoTransactions = true } }
-
-// WithIsolationLevel sets the isolation level of transactions. The default is
-// that of the server.
-func WithIsolationLevel(level sql.IsolationLevel) Option {
-	return func(o *options) { o.isolation = level }
+func (o Options) shared() sqldb.Options {
+	return sqldb.Options{NoTransactions: o.DisableTransactions, MatchedRows: o.FoundRows}
 }
 
-// WithFoundRows states that the connection string sets clientFoundRows=true.
-// Bulk updates then take the number of matching rows from the server instead of
-// counting them first.
-func WithFoundRows() Option { return func(o *options) { o.MatchedRows = true } }
+// Database is the adapter. It implements [db.SchemaWriter].
+type Database struct {
+	pool    *sql.DB
+	options Options
+}
+
+var _ db.SchemaWriter = (*Database)(nil)
 
 // New returns an adapter that uses the pool. The caller closes the pool.
-func New(database *sql.DB, opts ...Option) db.Opener {
-	o := &opener{db: database}
-	for _, opt := range opts {
-		opt(&o.options)
-	}
-	return o
-}
+func New(pool *sql.DB, o Options) *Database { return &Database{pool, o} }
 
-type opener struct {
-	db *sql.DB
-	options
-}
-
-func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
+// Open implements [db.Opener].
+func (d *Database) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
 	return sqldb.New(dialect{}, &sqldb.SQLPool{
-		DB:        o.db,
-		Isolation: o.isolation,
+		DB:        d.pool,
+		Isolation: d.options.Isolation,
 		// The locking reads of a single write would also lock gaps under
 		// REPEATABLE READ, the default, and deadlock with inserts.
 		SingleIsolation: sql.LevelReadCommitted,
-	}, opts, o.Options), nil
+		Statements:      sqldb.NewStatements(d.pool, d.options.PreparedStatements),
+		Refused:         refused,
+	}, opts, d.options.shared()), nil
+}
+
+// refused recognizes the errors of prepared statements that did not run.
+func refused(err error) bool {
+	e, ok := errors.AsType[*mysql.MySQLError](err)
+	if !ok {
+		return false
+	}
+	switch e.Number {
+	case 1243, // ER_UNKNOWN_STMT_HANDLER, behind a proxy that changed the server
+		1295, // ER_UNSUPPORTED_PS
+		1461, // ER_MAX_PREPARED_STMT_COUNT_REACHED
+		1615: // ER_NEED_REPREPARE
+		return true
+	}
+	return false
 }
 
 // CreateStatements implements [db.SchemaWriter]. The pool may be nil.
-func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
-	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+func (d *Database) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, d.options.shared())
 }
 
 type dialect struct{}

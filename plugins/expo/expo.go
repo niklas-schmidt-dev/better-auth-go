@@ -38,56 +38,63 @@ type Config struct {
 	DisableOriginOverride bool
 }
 
-// Plugin is the Expo plugin.
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// AuthorizationProxy is where the app opens the system browser. It gives the
 	// browser the state cookie and sends it on to the provider.
 	AuthorizationProxy *betterauth.Endpoint[AuthorizationProxyInput, betterauth.None]
+}
+
+// Plugin is the Expo plugin.
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 
 	mu      sync.Mutex
 	origins map[oauth.Provider]providerOrigin
 }
 
 // New returns the plugin. A value belongs to one server.
-func New(c Config) *Plugin { return &Plugin{config: c, origins: map[oauth.Provider]providerOrigin{}} }
+func New(c Config) *Plugin {
+	p := &Plugin{config: c, origins: map[oauth.Provider]providerOrigin{}}
+	p.API.AuthorizationProxy = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "expoAuthorizationProxy", Methods: []string{http.MethodGet}, Path: "/expo-authorization-proxy",
+		Doc: betterauth.Doc{Hidden: true},
+	}, p.authorizationProxy)
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "expo" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	if reg.Config().Advanced.Development {
-		reg.TrustedOrigins(func(context.Context, *http.Request) ([]string, error) { return []string{"exp://"}, nil })
+		reg.TrustedOrigins(func(context.Context) ([]string, error) { return []string{"exp://"}, nil })
 	}
 	if !p.config.DisableOriginOverride {
-		reg.OnRequest(adoptOrigin)
+		reg.Wrap(adoptOrigin)
 	}
 	reg.After(betterauth.Paths("/sign-in/sso"), p.rememberIssuer)
 	reg.After(leavesForApp, passCookies)
-	p.AuthorizationProxy = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "expoAuthorizationProxy", Methods: []string{http.MethodGet}, Path: "/expo-authorization-proxy",
-		Doc: betterauth.Doc{Hidden: true},
-	}, p.authorizationProxy)
-	reg.Endpoints(p.AuthorizationProxy)
+	reg.Endpoints(&p.API)
 	return nil
 }
 
 // adoptOrigin takes the origin of an app from the header its client sends. A
 // website cannot use that to pass for an app: browsers set Origin themselves, and
 // ask before they send a header like this to another site.
-func adoptOrigin(ctx context.Context, req *http.Request) (*http.Request, *betterauth.Response, error) {
-	origin := req.Header.Get("Expo-Origin")
-	if origin == "" || req.Header.Get("Origin") != "" {
-		return nil, nil, nil
-	}
-	c := req.WithContext(ctx)
-	c.Header = req.Header.Clone()
-	c.Header.Set("Origin", origin)
-	return c, nil, nil
+func adoptOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if origin := req.Header.Get("Expo-Origin"); origin != "" && req.Header.Get("Origin") == "" {
+			req = req.Clone(req.Context())
+			req.Header.Set("Origin", origin)
+		}
+		next.ServeHTTP(w, req)
+	})
 }
 
 func leavesForApp(r *betterauth.Request) bool {
@@ -143,7 +150,7 @@ func (p *Plugin) rememberIssuer(ctx context.Context, r *betterauth.Request) erro
 	if u.Scheme != "https" || state == "" || !r.TrustsURL(u.String()) {
 		return nil
 	}
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: issuerIdentifier(state), Value: u.Origin(), ExpiresAt: time.Now().Add(issuerTTL),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
@@ -166,7 +173,7 @@ type AuthorizationProxyInput struct {
 	OAuthState string `query:"oauthState" check:"optional"`
 }
 
-var errInvalidURL = betterauth.Status(http.StatusBadRequest, "Invalid authorizationURL")
+var errInvalidURL = betterauth.StatusError(http.StatusBadRequest, "Invalid authorizationURL")
 
 func (p *Plugin) authorizationProxy(ctx context.Context, r *betterauth.Request, in *AuthorizationProxyInput) (none betterauth.None, err error) {
 	// This sets a state cookie, so it must only lead to a provider. If it led back
@@ -218,7 +225,7 @@ func (p *Plugin) authorizationProxy(ctx context.Context, r *betterauth.Request, 
 
 // valid returns a verification value that has not expired, or nil.
 func (p *Plugin) valid(ctx context.Context, identifier string) (*betterauth.Verification, error) {
-	v, err := p.auth.Verifications.Get(ctx, identifier)
+	v, err := p.Auth().Verifications.Get(ctx, identifier)
 	if errors.Is(err, db.ErrNotFound) || err == nil && v.ExpiresAt.Before(time.Now()) {
 		return nil, nil
 	}
@@ -227,7 +234,7 @@ func (p *Plugin) valid(ctx context.Context, identifier string) (*betterauth.Veri
 
 // isProvider reports whether users may be sent to an origin to sign in.
 func (p *Plugin) isProvider(ctx context.Context, r *betterauth.Request, origin, state string) (bool, error) {
-	for _, provider := range p.auth.Providers() {
+	for _, provider := range p.Auth().Providers() {
 		if p.originOf(ctx, r, provider) == origin {
 			return true, nil
 		}
@@ -257,10 +264,10 @@ func (p *Plugin) originOf(ctx context.Context, r *betterauth.Request, provider o
 	found := providerOrigin{at: time.Now()}
 	// The answer is for later requests, too, so it must not depend on this one.
 	u, err := provider.AuthorizationURL(context.WithoutCancel(ctx), oauth.AuthorizationRequest{
-		State: "state", CodeVerifier: "code-verifier", RedirectURI: r.OAuthRedirectURI(provider),
+		State: "state", CodeVerifier: "code-verifier", RedirectURI: r.OAuth().RedirectURI(provider),
 	})
 	if err != nil {
-		p.auth.Logger().WarnContext(ctx, "a provider has no authorization URL", "provider", provider.ID(), "error", err)
+		p.Auth().Logger().WarnContext(ctx, "a provider has no authorization URL", "provider", provider.ID(), "error", err)
 	} else if parsed, err := netx.ParseURL(u.String()); err == nil {
 		found.origin = parsed.Origin()
 	}

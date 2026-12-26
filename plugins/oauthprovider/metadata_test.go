@@ -212,7 +212,7 @@ func TestMetadataPaths(t *testing.T) {
 	t.Run("URL of the request", func(t *testing.T) {
 		t.Parallel()
 		e := start(t, nil, options{noUser: true, server: func(c *betterauth.Config) {
-			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"*.example.com"}, Protocol: "https"}
+			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"*.example.com"}, Protocol: "https"}
 		}})
 		for _, h := range []http.Handler{e.p.MetadataHandler(), e.p.OpenIDHandler(), e.Auth} {
 			w := httptest.NewRecorder()
@@ -272,7 +272,7 @@ func TestBaseURLWithSlash(t *testing.T) {
 				t.Errorf("iss is %v", claims["iss"])
 			}
 			claims["iss"] = "https://other.example.test/api/auth/"
-			j, _ := betterauth.Lookup[*jwt.Plugin](e.Auth)
+			j, _ := e.Auth.Plugin[*jwt.Plugin]()
 			foreign, err := j.Sign(t.Context(), claims, jwt.SignOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -319,7 +319,7 @@ func TestRateLimits(t *testing.T) {
 	t.Parallel()
 	limited := func(t *testing.T, change func(c *config)) *env {
 		return start(t, change, options{noUser: true, server: func(c *betterauth.Config) {
-			c.RateLimit = betterauth.RateLimit{Mode: betterauth.RateLimitOn}
+			c.RateLimit = betterauth.RateLimitConfig{Enabled: betterauth.On}
 		}})
 	}
 	requests := map[string]func(t *testing.T, e *env) reply{
@@ -349,7 +349,7 @@ func TestRateLimits(t *testing.T) {
 		t.Parallel()
 		e := limited(t, func(c *config) {
 			c.RateLimits.Token = betterauth.RateLimitRule{Max: 2, Window: 60e9}
-			c.RateLimits.Register = betterauth.RateLimitRule{Disabled: true}
+			c.RateLimits.Register = betterauth.RateLimitRule{Max: -1}
 		})
 		for range 2 {
 			if r := requests["token"](t, e); r.Status == 429 {

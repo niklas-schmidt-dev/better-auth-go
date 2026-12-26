@@ -181,7 +181,7 @@ func TestSearchEscapes(t *testing.T) {
 			t.Parallel()
 			a := start(t, stripe.Config{Subscriptions: subscriptions(starter)})
 			u := betterauthtest.AddUser(t, a.Auth, func(u *betterauth.User) { u.Email = test.email })
-			p := &person{Client: a.SignedInAs(t, u.ID)}
+			p := &person{Client: a.SignInAs(t, u.ID)}
 			p.upgrade(t, object{"plan": "starter"})
 			if got := a.stripe.call(t, "GET", "customers/search").Get("query"); !strings.HasPrefix(got, `email:"`+test.want+`" AND `) {
 				t.Errorf("the query is %s", got)

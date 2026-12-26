@@ -3,11 +3,13 @@ package betterauth
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // Request is the state of one call to an endpoint, over HTTP or from Go. It is
@@ -20,19 +22,20 @@ type Request struct {
 	// none, which some operations treat as a trusted caller.
 	Header http.Header
 	// Path is the route of the endpoint below the base path, as in Spec.Path:
-	// "/sign-in/email" or "/callback/{id}". For interceptors and middleware,
+	// "/sign-in/email" or "/callback/{id}". For [Registry.Wrap] and middleware,
 	// which run before the endpoint is called, it is the path of the request
 	// without trailing slashes.
 	Path string
 	// Method is the HTTP method, or the endpoint's first one.
 	Method string
-	// Query holds the query parameters. A repeated one is a []any.
-	Query map[string]any
+	// Query holds the query parameters. Before hooks may change them.
+	Query url.Values
 	// Params holds the path parameters.
 	Params map[string]string
 
 	auth     *Auth
 	endpoint AnyEndpoint
+	typed    map[string]any // the query of a call from Go, where values have types
 	body     any
 	hasBody  bool
 	raw      []byte
@@ -53,9 +56,10 @@ type Request struct {
 
 	ownHeader bool // Header is a copy that may be changed
 
-	session *SessionUser
-	fresh   *SessionUser // new session created by this request
-	values  map[any]any
+	session   *SessionUser
+	fresh     *NewSession
+	temporary Switch // set by SetTemporary
+	values    map[any]any
 }
 
 // Auth returns the server the request belongs to.
@@ -65,12 +69,27 @@ func (r *Request) Auth() *Auth { return r.auth }
 // resolved for this request.
 func (r *Request) BaseURL() string { return r.baseURL }
 
-// Endpoint returns the endpoint being called, or nil in an interceptor.
-func (r *Request) Endpoint() *Spec {
-	if r.endpoint == nil {
-		return nil
+// Trusted reports whether this is a call from Go without headers. The caller then
+// is the application itself, and some operations act for the user in their input
+// instead of the one of the session.
+func (r *Request) Trusted() bool { return r.HTTP == nil && r.Header == nil }
+
+// Origin returns the scheme and host of [Request.BaseURL], or "".
+func (r *Request) Origin() string {
+	u, err := netx.ParseURL(r.baseURL)
+	if err != nil {
+		return ""
 	}
-	return r.endpoint.spec()
+	return u.Origin()
+}
+
+// Endpoint returns the endpoint being called. It is the zero Spec as long as
+// that is not known, see [Registry.Wrap].
+func (r *Request) Endpoint() Spec {
+	if r.endpoint == nil {
+		return Spec{}
+	}
+	return *r.endpoint.spec()
 }
 
 // Body returns the undecoded JSON object or form of the request. Before hooks
@@ -132,13 +151,22 @@ func (r *Request) Session() *SessionUser { return r.session }
 // SetSession replaces the current session of the request.
 func (r *Request) SetSession(s *SessionUser) { r.session = s }
 
-// NewSession returns the session this request created, or nil. After hooks use
-// it to react to a sign-in, whichever endpoint performed it.
-func (r *Request) NewSession() *SessionUser { return r.fresh }
+// NewSession returns the session this request has given to the browser, or nil.
+// After hooks use it to react to a sign-in, whichever endpoint performed it:
+//
+//	if s := r.NewSession(); s != nil && s.Method != "" { ... }
+func (r *Request) NewSession() *NewSession { return r.fresh }
 
-// SetNewSession records or, with nil, withdraws a session created by this
-// request.
-func (r *Request) SetNewSession(s *SessionUser) { r.fresh = s }
+// SetNewSession records a session that reaches the client in another way than by
+// [Request.StartSession], or, with nil, withdraws the one this request has
+// created.
+func (r *Request) SetNewSession(s *SessionUser) {
+	if s == nil {
+		r.fresh = nil
+		return
+	}
+	r.fresh = &NewSession{*s, r.signInOf(s.Session.Token)}
+}
 
 // Cookie returns the value of a request cookie, or "".
 func (r *Request) Cookie(name string) string { return r.jar.Get(name) }
@@ -211,7 +239,7 @@ func (r *Request) SetValue(key, value any) {
 
 type requestKey struct{}
 
-// RequestFrom returns the request that ctx belongs to. Callbacks, interceptors and
+// RequestFrom returns the request that ctx belongs to. Callbacks, middleware and
 // database hooks use it; it reports false for work outside a request.
 func RequestFrom(ctx context.Context) (*Request, bool) {
 	r, ok := ctx.Value(requestKey{}).(*Request)
@@ -241,7 +269,8 @@ func HTML(status int, page string) *Response {
 	return &Response{Status: status, Body: []byte(page), Header: http.Header{"Content-Type": {"text/html"}}}
 }
 
-func (res *Response) writeTo(w http.ResponseWriter) {
+// ServeHTTP writes the response to w. It implements http.Handler.
+func (res *Response) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	h := w.Header()
 	for name, values := range res.Header {
 		if name = http.CanonicalHeaderKey(name); name == "Vary" {

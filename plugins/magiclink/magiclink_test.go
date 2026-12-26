@@ -24,7 +24,7 @@ import (
 
 type object = map[string]any
 
-var testUser = betterauthtest.TestUser
+var testUser = betterauthtest.TestUser()
 
 type server struct {
 	*betterauthtest.Instance
@@ -124,15 +124,15 @@ func TestSignIn(t *testing.T) {
 	})
 	t.Run("from Go", func(t *testing.T) {
 		header := betterauth.WithHeader(http.Header{})
-		if _, err := s.plugin.SignIn.Call(t.Context(), magiclink.SignInInput{Email: testUser.Email}, header); err != nil {
+		if _, err := s.plugin.API.SignIn.Call(t.Context(), magiclink.SignInInput{Email: testUser.Email}, header); err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.plugin.Verify.Call(t.Context(), magiclink.VerifyInput{Token: s.mails.Last(t).Token}, header)
+		res, err := s.plugin.API.Verify.Call(t.Context(), magiclink.VerifyInput{Token: s.mails.Last(t).Token}, header)
 		if err != nil || res.User.Email != testUser.Email {
 			t.Errorf("Verify = %+v, %v", res, err)
 		}
 		// Without headers there is nobody to sign in.
-		if _, err := s.plugin.Verify.Call(t.Context(), magiclink.VerifyInput{Token: "x"}); !errors.Is(err, betterauth.ErrValidationError) {
+		if _, err := s.plugin.API.Verify.Call(t.Context(), magiclink.VerifyInput{Token: "x"}); !errors.Is(err, betterauth.ErrValidationError) {
 			t.Errorf("Verify without headers: %v", err)
 		}
 	})
@@ -204,7 +204,7 @@ func TestSignUp(t *testing.T) {
 	})
 	t.Run("policy", func(t *testing.T) {
 		s := newServer(t, magiclink.Config{}, func(c *betterauth.Config) {
-			c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 				if src.Method != "magic-link" {
 					return nil
 				}
@@ -232,7 +232,7 @@ func TestHooks(t *testing.T) {
 	s := newServer(t, magiclink.Config{}, func(c *betterauth.Config) {
 		h := &c.DatabaseHooks
 		h.User.BeforeCreate = func(context.Context, *betterauth.User) error { return veto("user") }
-		h.User.BeforeUpdate = func(context.Context, db.Patch) error { return veto("update") }
+		h.User.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.User]) error { return veto("update") }
 		h.Session.BeforeCreate = func(context.Context, *betterauth.Session) error { return veto("session") }
 		h.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error { return veto("verification") }
 	})
@@ -262,9 +262,9 @@ func TestUnverifiedUser(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newServer(t, magiclink.Config{}, func(c *betterauth.Config) { c.Advanced.IDs = ids })
-			squatter := s.SignedIn(t)
+			squatter := s.SignIn(t)
 			id := signedIn(t, squatter).User.ID
-			err := s.Accounts.Link(t.Context(), &betterauth.Account{UserID: id, ProviderID: "google", AccountID: "attacker"})
+			err := s.Accounts.Create(t.Context(), &betterauth.Account{UserID: id, ProviderID: "google", AccountID: "attacker"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -292,7 +292,7 @@ func TestSingleUse(t *testing.T) {
 	for _, name := range []string{"memory", "sqlite", "postgres", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			o := betterauthtest.Options{Database: name}
+			o := betterauthtest.Options{Database: betterauthtest.Database(name)}
 			var configure func(*betterauth.Config)
 			if name == "secondary" {
 				o.Database, configure = "", func(c *betterauth.Config) { c.SecondaryStorage = db.NewMemoryKV() }
@@ -351,15 +351,15 @@ func TestSecondaryStorage(t *testing.T) {
 
 func TestToken(t *testing.T) {
 	t.Parallel()
-	hash := func(token string) (string, error) { return token + "hashed", nil }
+	hash := func(_ context.Context, token string) (string, error) { return token + "hashed", nil }
 	for _, test := range []struct {
 		name   string
 		config magiclink.Config
 		stored func(token string) string
 	}{
 		{"plain", magiclink.Config{}, func(s string) string { return s }},
-		{"hashed", magiclink.Config{TokenStorage: betterauth.IdentifierStorage{Hashed: true}}, secret.HashBase64URL},
-		{"custom hash", magiclink.Config{TokenStorage: betterauth.IdentifierStorage{Hash: hash}}, func(s string) string { return s + "hashed" }},
+		{"hashed", magiclink.Config{TokenStorage: secret.Hashed}, secret.HashBase64URL},
+		{"custom hash", magiclink.Config{TokenStorage: secret.HashedBy(hash)}, func(s string) string { return s + "hashed" }},
 		{"generated", magiclink.Config{GenerateToken: func(_ context.Context, email string) (string, error) { return "custom&" + email, nil }},
 			func(string) string { return "custom&" + testUser.Email }},
 	} {
@@ -368,7 +368,7 @@ func TestToken(t *testing.T) {
 				t.Parallel()
 				s := newServer(t, test.config, func(c *betterauth.Config) {
 					if hashed {
-						c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{"": {Hashed: true}}
+						c.Verification.Identifiers = map[string]secret.Storage{"": secret.Hashed}
 					}
 				})
 				mail := s.send(t, testUser.Email)
@@ -448,8 +448,8 @@ func TestForeignValues(t *testing.T) {
 	})
 	t.Run("identifier without the prefix", func(t *testing.T) {
 		t.Parallel()
-		for name, identifiers := range map[string]map[string]betterauth.IdentifierStorage{
-			"plain": nil, "hashed": {"": {Hashed: true}}, "hashed by prefix": {"magic-link:": {Hashed: true}},
+		for name, identifiers := range map[string]map[string]secret.Storage{
+			"plain": nil, "hashed": {"": secret.Hashed}, "hashed by prefix": {"magic-link:": secret.Hashed},
 		} {
 			s := newServer(t, magiclink.Config{}, func(c *betterauth.Config) { c.Verification.Identifiers = identifiers })
 			err := s.Verifications.Create(t.Context(), &betterauth.Verification{
@@ -466,12 +466,12 @@ func TestForeignValues(t *testing.T) {
 	})
 	t.Run("OAuth state", func(t *testing.T) {
 		t.Parallel()
-		collapse := func(id string) (string, error) {
+		collapse := func(_ context.Context, id string) (string, error) {
 			return strings.TrimPrefix(strings.TrimPrefix(id, "magic-link:"), "auth-state:"), nil
 		}
-		for name, storage := range map[string]map[string]betterauth.IdentifierStorage{
-			"plain": nil, "hashed": {"": {Hashed: true}}, "hashed by prefix": {"magic-link:": {Hashed: true}, "auth-state:": {Hashed: true}},
-			"prefixes removed": {"": {Hash: collapse}},
+		for name, storage := range map[string]map[string]secret.Storage{
+			"plain": nil, "hashed": {"": secret.Hashed}, "hashed by prefix": {"magic-link:": secret.Hashed, "auth-state:": secret.Hashed},
+			"prefixes removed": {"": secret.HashedBy(collapse)},
 		} {
 			for _, kv := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s, secondary storage %v", name, kv), func(t *testing.T) {
@@ -482,7 +482,7 @@ func TestForeignValues(t *testing.T) {
 							c.SecondaryStorage = db.NewMemoryKV()
 						}
 					})
-					browser := s.SignedIn(t)
+					browser := s.SignIn(t)
 					for _, path := range []string{"/sign-in/social", "/link-social"} {
 						reply := browser.Post(t, path, object{
 							"provider": "github", "disableRedirect": true, "callbackURL": "/x",
@@ -511,7 +511,7 @@ func TestForeignValues(t *testing.T) {
 // A popup starts its flow at another endpoint, but stores the same kind of state.
 func TestPopupState(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, magiclink.Config{}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, oauthpopup.New()) })
+	s := newServer(t, magiclink.Config{}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, oauthpopup.New(oauthpopup.Config{})) })
 	reply := s.Client().Open(t, "/oauth-popup/start?provider=github&popupOrigin="+url.QueryEscape(betterauthtest.BaseURL)).Want(t, 302)
 	u, err := url.Parse(reply.Location())
 	if err != nil {
@@ -605,7 +605,7 @@ func TestRateLimit(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				s := newServer(t, test.config, func(c *betterauth.Config) {
-					c.RateLimit.Mode = betterauth.RateLimitOn
+					c.RateLimit.Enabled = betterauth.On
 					c.Advanced.Development = true // for a client address
 				})
 				browser := s.Client()

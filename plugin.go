@@ -5,39 +5,77 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
-	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
-// Plugin extends a server. A plugin value belongs to one Auth.
+// Plugin extends a server. This one has an endpoint and a hook:
 //
-//	type Plugin struct{ auth *betterauth.Auth }
+//	type Plugin struct {
+//		betterauth.Base
+//		API API
+//	}
 //
-//	func (p *Plugin) ID() string { return "audit" }
+//	type API struct {
+//		List *betterauth.Endpoint[ListInput, ListResult]
+//	}
+//
+//	func New() *Plugin {
+//		p := &Plugin{}
+//		p.API.List = betterauth.NewEndpoint(betterauth.Spec{...}, p.list)
+//		return p
+//	}
+//
+//	func (*Plugin) ID() string { return "audit" }
 //
 //	func (p *Plugin) Register(reg *betterauth.Registry) error {
-//		p.auth = reg.Auth()
 //		reg.Tables(db.TableOf[Entry]())
+//		reg.Endpoints(&p.API)
 //		reg.After(betterauth.Always, p.record)
 //		return nil
 //	}
+//
+// Its New copies the configuration, fills in defaults and builds the endpoints.
+// Register checks the configuration and connects the parts with the server. See
+// docs/writing-plugins.md.
 type Plugin interface {
 	// ID is unique among the plugins of a server and equals the id of the
 	// TypeScript plugin with the same function.
 	ID() string
-	// Register adds the plugin's parts. It runs once during New, before the
+	// Register adds the plugin's parts. It runs once during [New], before the
 	// database is opened; see [Registry.OnInit] for work that needs it.
 	Register(reg *Registry) error
 }
 
-// Lookup returns the plugin with the given type.
+// Base gives a plugin access to its server. Plugins embed it. A plugin value with
+// a Base belongs to one server, and [New] refuses to register it with a second
+// one.
+type Base struct{ auth *Auth }
+
+// Auth returns the server. It is nil until [New] registers the plugin.
+func (b *Base) Auth() *Auth { return b.auth }
+
+func (b *Base) attach(a *Auth) error {
+	if b.auth != nil && b.auth != a {
+		return errors.New("the plugin value already belongs to another server; create one per server")
+	}
+	b.auth = a
+	return nil
+}
+
+// Plugin returns the plugin with the given type.
 //
-//	if p, ok := betterauth.Lookup[*jwt.Plugin](auth); ok { ... }
-func Lookup[P Plugin](a *Auth) (P, bool) {
-	for _, p := range a.plugins {
+//	if tokens, ok := auth.Plugin[*jwt.Plugin](); ok { ... }
+//
+// The type may be an interface. Of several plugins the first one counts. A plugin
+// that needs another one during Register asks [Registry.Plugin].
+func (a *Auth) Plugin[P Plugin]() (P, bool) { return pluginOf[P](a.plugins) }
+
+func pluginOf[P Plugin](list []Plugin) (P, bool) {
+	for _, p := range list {
 		if t, ok := p.(P); ok {
 			return t, true
 		}
@@ -60,9 +98,26 @@ func (reg *Registry) Auth() *Auth { return reg.auth }
 // in values the application left empty.
 func (reg *Registry) Config() *Config { return &reg.auth.config }
 
-// Endpoints adds endpoints. One with the name of an existing endpoint replaces
-// it.
-func (reg *Registry) Endpoints(endpoints ...AnyEndpoint) {
+// Plugin returns the configured plugin with the given type, like [Auth.Plugin]. One
+// that comes later in the configuration is not registered yet, so its Auth is nil
+// until OnInit functions run.
+func (reg *Registry) Plugin[P Plugin]() (P, bool) { return pluginOf[P](reg.auth.config.Plugins) }
+
+// Endpoints adds the endpoints in the fields of the struct that api points to,
+// usually the API of the plugin. A field that is nil stands for an endpoint that
+// the configuration turns off. An endpoint with the name of an existing one
+// replaces it.
+func (reg *Registry) Endpoints(api any) {
+	v := reflect.ValueOf(api)
+	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
+		reg.auth.fail(fmt.Errorf("plugin %s: Endpoints needs a pointer to a struct, not a %T", reg.plugin, api))
+		return
+	}
+	reg.Endpoint(endpointsOf(v.Elem())...)
+}
+
+// Endpoint adds endpoints that are not the fields of a struct.
+func (reg *Registry) Endpoint(endpoints ...AnyEndpoint) {
 	for _, e := range endpoints {
 		if err := e.attach(reg.auth, reg.plugin); err != nil {
 			reg.auth.fail(fmt.Errorf("plugin %s: endpoint %s: %w", reg.plugin, e.spec().Name, err))
@@ -98,39 +153,51 @@ func (reg *Registry) After(match Matcher, h HookFunc) {
 	reg.auth.after = append(reg.auth.after, hook{"plugin:" + reg.plugin, match, h})
 }
 
-// Middleware runs m for HTTP requests to paths that match the pattern, before
-// all hooks and in the order of registration. The pattern may contain the
-// wildcards of netx.Glob.
-func (reg *Registry) Middleware(pattern string, m Middleware) {
-	reg.auth.middleware = append(reg.auth.middleware, pathMiddleware{reg.plugin, pattern, netx.ParseGlob(pattern), m})
+// Middleware runs m for matching HTTP requests, before all hooks and in the order
+// of registration. Request.Path is that of the request, such as
+// "/callback/google".
+func (reg *Registry) Middleware(match Matcher, m Middleware) {
+	reg.auth.middleware = append(reg.auth.middleware, pathMiddleware{reg.plugin, match, m})
 }
 
-// Interceptor sees an HTTP request before it is routed. It may return another
-// request, or a response to answer right away. Both may be nil. Its context leads
-// to a [Request] with the base URL and the path; see [RequestFrom]. The body of
-// the request is not read yet: an interceptor that reads it has to return a
-// request with an equal one.
-type Interceptor func(ctx context.Context, r *http.Request) (*http.Request, *Response, error)
-
-// OnRequest adds an interceptor for requests.
-func (reg *Registry) OnRequest(f Interceptor) {
-	reg.auth.onRequest = append(reg.auth.onRequest, requestFunc{reg.plugin, f})
+// Wrap adds net/http middleware around everything below the base path, whether an
+// endpoint exists or not. The middleware of the first plugin is the outermost. It
+// runs after the checks for disabled paths and rate limits, whose answers it does
+// not see. [RequestFrom] returns the state of the request with the base URL and
+// the path.
+//
+// It may answer itself, for which there are [Auth.ServeError] and
+// [Response.ServeHTTP], change the request it passes on, or change the response
+// with a ResponseWriter of its own. The request it passes on has to keep the
+// context, and a body that was read has to be replaced.
+//
+//	reg.Wrap(func(next http.Handler) http.Handler {
+//		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+//			w.Header().Set("X-Frame-Options", "DENY")
+//			next.ServeHTTP(w, req)
+//		})
+//	})
+func (reg *Registry) Wrap(middleware func(next http.Handler) http.Handler) {
+	reg.auth.wrappers = append(reg.auth.wrappers, wrapper{reg.plugin, middleware})
 }
 
-// OnResponse adds a function that may change every HTTP response, except those of
-// disabled paths, rate limits and interceptors.
-func (reg *Registry) OnResponse(f func(ctx context.Context, r *http.Request, res *Response) error) {
-	reg.auth.onResponse = append(reg.auth.onResponse, responseFunc{reg.plugin, f})
-}
-
-// RateLimit limits the paths for which match returns true.
-func (reg *Registry) RateLimit(match func(path string) bool, window time.Duration, limit int) {
-	reg.auth.limits = append(reg.auth.limits, pathLimit{match, RateLimitRule{Window: window, Max: limit}})
+// RateLimit limits matching HTTP requests per client and path. Of several rules
+// for a request the first one counts, and RateLimit.Rules of the configuration
+// changes it. Request.Path is that of the request, such as "/callback/google".
+func (reg *Registry) RateLimit(match Matcher, rule RateLimitRule) {
+	reg.auth.limits = append(reg.auth.limits, pathLimit{match, rule})
 }
 
 // DatabaseHooks adds hooks around writes to the core tables.
 func (reg *Registry) DatabaseHooks(h DatabaseHooks) {
 	reg.auth.dbHooks = append(reg.auth.dbHooks, sourcedHooks{"plugin:" + reg.plugin, h})
+}
+
+// SessionLifetime announces that the plugin creates sessions that live for d. It
+// is needed if that is longer than SessionConfig.ExpiresIn, since secondary
+// storage remembers for that long which sessions were revoked.
+func (reg *Registry) SessionLifetime(d time.Duration) {
+	reg.auth.longestSession = max(reg.auth.longestSession, d)
 }
 
 // Providers adds identity providers for social sign-in. They take precedence
@@ -142,8 +209,9 @@ func (reg *Registry) Providers(providers ...oauth.Provider) {
 	reg.auth.providers = append(reg.auth.providers, earlier...)
 }
 
-// TrustedOrigins adds origins that may call the server.
-func (reg *Registry) TrustedOrigins(f func(ctx context.Context, r *http.Request) ([]string, error)) {
+// TrustedOrigins adds origins that may call the server, like
+// Config.TrustedOriginsFunc.
+func (reg *Registry) TrustedOrigins(f func(ctx context.Context) ([]string, error)) {
 	reg.auth.originFuncs = append(reg.auth.originFuncs, f)
 }
 
@@ -186,28 +254,22 @@ type hook struct {
 }
 
 type pathMiddleware struct {
-	plugin  string
-	pattern string
-	glob    *netx.Glob
-	run     Middleware
+	plugin string
+	match  Matcher
+	run    Middleware
 }
 
-type requestFunc struct {
+type wrapper struct {
 	plugin string
-	run    Interceptor
-}
-
-type responseFunc struct {
-	plugin string
-	run    func(ctx context.Context, r *http.Request, res *Response) error
+	wrap   func(next http.Handler) http.Handler
 }
 
 type pathLimit struct {
-	match func(string) bool
+	match Matcher
 	rule  RateLimitRule
 }
 
 var (
 	errAttached = errors.New("endpoint already belongs to another server; create one plugin value per server")
-	errDetached = errors.New("betterauth: endpoint is not registered with a server")
+	errDetached = errors.New("betterauth: the endpoint is not part of a server, or its configuration turns it off")
 )

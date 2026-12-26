@@ -261,7 +261,7 @@ func TestErrors(t *testing.T) {
 	t.Run("from Go", func(t *testing.T) {
 		t.Parallel()
 		in := scim.CreateUserInput{UserBody: scim.UserBody{Schemas: []string{scim.UserSchema}, UserName: "ada@example.com"}}
-		_, err := f.scim.CreateUser.Call(t.Context(), in, credentials(token))
+		_, err := f.scim.API.CreateUser.Call(t.Context(), in, credentials(token))
 		if e, ok := asSCIM(err); !ok || e.Type != scim.Uniqueness || e.Status != 409 {
 			t.Errorf("got %v", err)
 		}
@@ -370,7 +370,7 @@ func TestOpenAPI(t *testing.T) {
 	t.Parallel()
 	docs := openapi.New(openapi.Config{})
 	start(t, scim.Config{}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, docs) })
-	document, err := docs.GenerateSchema.Call(t.Context(), betterauth.None{})
+	document, err := docs.API.GenerateSchema.Call(t.Context(), betterauth.None{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -100,7 +100,7 @@ unsafe change then keeps the service from starting.
 
 Before the first request the server compares the tables with the configuration.
 If a table or column is missing, all requests fail with an error in the log that
-names it. `Advanced.SkipSchemaCheck` turns that off.
+names it. `Advanced.DisableSchemaCheck` turns that off.
 
 ## PostgreSQL
 
@@ -110,24 +110,32 @@ if err != nil {
 	return err
 }
 defer pool.Close()
-auth, err := betterauth.New(ctx, betterauth.Config{Database: postgres.New(pool)})
+auth, err := betterauth.New(ctx, betterauth.Config{Database: postgres.New(pool, postgres.Options{})})
 ```
 
 - Share the pool with the rest of the application.
-- Tables are found through the `search_path`. `postgres.WithSchema("auth")`
-  puts them into a schema of their own, which the migration creates.
-- `postgres.NewSQL(db)` takes a `*sql.DB`, for example from lib/pq.
-- PgBouncer works in transaction mode. Versions before 1.21 also need
-  `default_query_exec_mode=exec` in the connection string.
-- `postgres.WithoutTransactions()` is for proxies without transactions.
+- Tables are found through the `search_path`. The option `Schema: "auth"` puts
+  them into a schema of their own, which the migration creates.
+- `postgres.NewSQL(db, postgres.Options{})` takes a `*sql.DB`, for example from
+  lib/pq.
+- PgBouncer works in transaction mode, with the statement cache of pgx. Versions
+  before 1.21 need `default_query_exec_mode=exec` in the connection string, and so
+  do other poolers without support for prepared statements. Set `Schema` there:
+  the `search_path` of a connection does not last. The mode `describe_exec` does
+  not work behind a pooler.
+- `DisableTransactions` is for proxies without transactions.
 
 ## MySQL
 
 ```go
 database, err := sql.Open("mysql", "user:password@tcp(localhost:3306)/app?parseTime=true&interpolateParams=true")
-auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database)})
+auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database, mysql.Options{})})
 ```
 
+- Statements that run repeatedly are prepared once per connection, up to 128 of
+  them. `PreparedStatements` changes the number. `-1` turns it off, for proxies
+  that keep a connection to themselves because of prepared statements, such as
+  RDS Proxy; `interpolateParams=true` then still needs one round trip per query.
 - Keep the time zone of the connection (`loc`) at UTC. If a TypeScript server
   with another time zone shares the database, set `loc` to that zone.
 - MySQL commits after every statement that changes the schema. If a migration
@@ -142,11 +150,15 @@ auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database)
 
 ```go
 database, err := sql.Open("sqlite", "file:auth.db?_pragma=journal_mode(wal)&_pragma=foreign_keys(1)")
-auth, err := betterauth.New(ctx, betterauth.Config{Database: sqlite.New(database)})
+auth, err := betterauth.New(ctx, betterauth.Config{Database: sqlite.New(database, sqlite.Options{})})
 ```
 
 - Any `database/sql` driver works. The parameters above are those of
   `modernc.org/sqlite`.
+- Keep `foreign_keys(1)`, or `_foreign_keys=on` for `mattn/go-sqlite3`. Foreign
+  keys are enforced without it as well, but a write then takes about two thirds
+  longer, because SQLite compiles its statements again after every change of the
+  setting.
 - An in-memory database lives on one connection, so the adapter limits the pool
   to one.
 
@@ -154,7 +166,7 @@ auth, err := betterauth.New(ctx, betterauth.Config{Database: sqlite.New(database
 
 ```go
 database, err := sql.Open("sqlserver", "sqlserver://user:password@localhost:1433?database=app")
-auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database)})
+auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database, mssql.Options{})})
 ```
 
 - Text columns are `varchar`. Create the database with a UTF-8 collation, such
@@ -172,7 +184,7 @@ if err != nil {
 	return err
 }
 defer client.Disconnect(ctx)
-auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"))})
+auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"), mongodb.Options{})})
 if err != nil {
 	return err
 }
@@ -183,12 +195,15 @@ defer auth.Close(ctx) // before the client disconnects
   not supported.
 - Transactions are used if the deployment is a replica set or a sharded cluster.
   A standalone server has none: when an operation fails halfway, the completed
-  steps stay. `mongodb.WithoutTransactions()` forces that behavior.
+  steps stay. The option `DisableTransactions` forces that behavior.
 - Collections need no migration, but unique values depend on indexes. The first
   statement creates missing ones. On a collection that holds documents this
   happens in the background, and a failure, for example because of existing
   duplicates, is only logged. Run the migration in the deployment to find out
   earlier.
+- While the primary changes or a server restarts, reads are repeated for up to
+  five seconds. A write is repeated if it was not sent, and otherwise once, by the
+  client, unless `retryWrites` is off.
 - There are no foreign keys. The server deletes the sessions and accounts of a
   user itself; plugins of your own have to do the same.
 
@@ -199,8 +214,8 @@ Redis is not a database adapter but the secondary storage:
 ```go
 client := goredis.NewClient(&goredis.Options{Addr: "localhost:6379"})
 auth, err := betterauth.New(ctx, betterauth.Config{
-	Database:         postgres.New(pool),
-	SecondaryStorage: redis.New(client),
+	Database:         postgres.New(pool, postgres.Options{}),
+	SecondaryStorage: redis.New(client, redis.Options{}),
 })
 ```
 
@@ -211,7 +226,7 @@ auth, err := betterauth.New(ctx, betterauth.Config{
   instance counts for itself, unless `RateLimit.Storage` is
   `betterauth.RateLimitDatabase`.
 - Keys start with `better-auth:`. Applications that share a server need
-  different prefixes: `redis.WithPrefix("shop:auth:")`.
+  different prefixes: `redis.Options{Prefix: "shop:auth:"}`.
 - Clusters, rings and Sentinel work, since every operation touches one key.
 - Do not let Redis evict keys (`maxmemory-policy noeviction`), or users are
   signed out at random.

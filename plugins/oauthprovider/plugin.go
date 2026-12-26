@@ -27,6 +27,7 @@
 package oauthprovider
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -57,11 +58,11 @@ const (
 
 // Plugin is the OAuth provider. Create it with [New].
 type Plugin struct {
+	betterauth.Base
 	// API holds the endpoints, for calls from Go.
-	API *API
+	API API
 
 	config     Config
-	auth       *betterauth.Auth
 	jwt        *jwt.Plugin // nil with Config.OpaqueTokens
 	extensions []*Extension
 
@@ -135,6 +136,7 @@ type API struct {
 func New(c Config) *Plugin {
 	p := &Plugin{config: c}
 	p.resources.p = p
+	p.addEndpoints()
 	return p
 }
 
@@ -152,10 +154,10 @@ func (p *Plugin) OAuthProvider() *Plugin { return p }
 // Find returns the provider of a server, also if another plugin such as mcp
 // contains it.
 func Find(a *betterauth.Auth) (*Plugin, bool) {
-	p, ok := betterauth.Lookup[interface {
+	p, ok := a.Plugin[interface {
 		betterauth.Plugin
 		OAuthProvider() *Plugin
-	}](a)
+	}]()
 	if !ok {
 		return nil, false
 	}
@@ -164,7 +166,6 @@ func Find(a *betterauth.Auth) (*Plugin, bool) {
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	c := reg.Config()
 	if err := p.config.complete(); err != nil {
 		return err
@@ -184,9 +185,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	for key, o := range p.config.Tables {
 		reg.TableOptions(key, o)
 	}
-	p.addEndpoints(reg)
+	reg.Endpoints(&p.API)
 	p.addLimits(reg)
-	reg.OnRequest(p.serveMetadata)
+	reg.Wrap(p.serveMetadata)
 	reg.Before(carriesQuery, p.receiveQuery)
 	reg.After(p.signedIn, p.continueAfterSignIn)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{Session: betterauth.Hooks[betterauth.Session]{
@@ -199,7 +200,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 func (p *Plugin) start(ctx context.Context) error {
 	if !p.config.OpaqueTokens {
 		var ok bool
-		if p.jwt, ok = betterauth.Lookup[*jwt.Plugin](p.auth); !ok {
+		if p.jwt, ok = p.Auth().Plugin[*jwt.Plugin](); !ok {
 			return errors.New("oauthprovider: the jwt plugin is required, or set OpaqueTokens")
 		}
 		if issuer := p.jwt.Config().Issuer; issuer != "" {
@@ -208,13 +209,13 @@ func (p *Plugin) start(ctx context.Context) error {
 			}
 		}
 	}
-	p.auth.Logger().DebugContext(ctx, "OAuth clients are restricted to the resources they are linked to", "restricted", !p.config.AnyClientResource)
+	p.Auth().Logger().DebugContext(ctx, "OAuth clients are restricted to the resources they are linked to", "restricted", !p.config.AnyClientResource)
 	// Not fatal: the tables may not exist yet, and the first lookup tries again.
 	if err := p.resources.seed(ctx); err != nil {
 		if missingTable.MatchString(err.Error()) {
-			p.auth.Logger().DebugContext(ctx, "the OAuth resources are created once the tables exist")
+			p.Auth().Logger().DebugContext(ctx, "the OAuth resources are created once the tables exist")
 		} else {
-			p.auth.Logger().ErrorContext(ctx, "failed to create the configured OAuth resources, which is tried again on their first use", "error", err)
+			p.Auth().Logger().ErrorContext(ctx, "failed to create the configured OAuth resources, which is tried again on their first use", "error", err)
 		}
 	}
 	return nil
@@ -224,15 +225,15 @@ var missingTable = regexp.MustCompile(`(?i)no such table|does not exist|doesn't 
 
 var formOnly = []string{"application/x-www-form-urlencoded"}
 
-func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
+func (p *Plugin) addEndpoints() {
 	get, post := []string{http.MethodGet}, []string{http.MethodPost}
 	both := []string{http.MethodGet, http.MethodPost}
-	signedIn := []betterauth.Middleware{betterauth.RequireSession}
+	signedIn := []betterauth.Middleware{betterauth.NeedSession}
 	doc := func(text string) betterauth.Doc { return betterauth.Doc{Description: text} }
 	type spec = betterauth.Spec
 	requestErrors := fieldCodes{}.answer
 
-	a := &API{
+	p.API = API{
 		GetServerConfig: betterauth.NewEndpoint(spec{Name: "getOAuthServerConfig", Methods: get, Path: pathServerMetadata, ServerOnly: true}, p.serverConfig),
 		GetOpenIDConfig: betterauth.NewEndpoint(spec{Name: "getOpenIdConfig", Methods: get, Path: pathOpenIDConfig, ServerOnly: true}, p.openIDConfig),
 
@@ -331,14 +332,6 @@ func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
 		LinkResource:   betterauth.NewEndpoint(spec{Name: "adminLinkClientResource", Methods: post, Path: pathResourceClient, ServerOnly: true}, p.linkResource),
 		UnlinkResource: betterauth.NewEndpoint(spec{Name: "adminUnlinkClientResource", Methods: []string{http.MethodDelete}, Path: pathResourceClient, ServerOnly: true}, p.unlinkResource),
 	}
-	p.API = a
-	reg.Endpoints(
-		a.GetServerConfig, a.GetOpenIDConfig, a.Authorize, a.Consent, a.Continue, a.Token, a.Introspect, a.Revoke, a.UserInfo,
-		a.EndSession, a.ConfirmEndSession, a.Register, a.AdminCreateClient, a.CreateClient, a.GetClient, a.GetPublicClient,
-		a.GetClientPrelogin, a.ListClients, a.AdminUpdateClient, a.UpdateClient, a.RotateSecret, a.RotateKeys, a.DeleteClient,
-		a.GetConsent, a.ListConsents, a.UpdateConsent, a.DeleteConsent, a.CreateResource, a.ListResources, a.GetResource,
-		a.UpdateResource, a.DeleteResource, a.LinkResource, a.UnlinkResource,
-	)
 }
 
 const (
@@ -356,16 +349,11 @@ func (p *Plugin) addLimits(reg *betterauth.Registry) {
 		pathToken: {l.Token, 20}, pathAuthorize: {l.Authorize, 30}, pathIntrospect: {l.Introspect, 100}, pathRevoke: {l.Revoke, 30},
 		pathRegister: {l.Register, 5}, pathRotateKeys: {l.RotateKeys, 5}, pathUserInfo: {l.UserInfo, 60},
 	} {
-		if limit.rule.Disabled {
-			continue
+		if limit.rule.Max < 0 {
+			continue // the limit of the server is left
 		}
-		if limit.rule.Window == 0 {
-			limit.rule.Window = time.Minute
-		}
-		if limit.rule.Max == 0 {
-			limit.rule.Max = limit.max
-		}
-		reg.RateLimit(func(p string) bool { return p == path }, limit.rule.Window, limit.rule.Max)
+		limit.rule.Window, limit.rule.Max = cmp.Or(limit.rule.Window, time.Minute), cmp.Or(limit.rule.Max, limit.max)
+		reg.RateLimit(betterauth.Paths(path), limit.rule)
 	}
 }
 

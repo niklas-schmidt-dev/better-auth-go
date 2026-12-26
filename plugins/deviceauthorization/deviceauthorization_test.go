@@ -145,7 +145,7 @@ func TestFlow(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		_, srv := newServer(t, device.Config{})
-		tv, phone := srv.Client(), srv.SignedIn(t)
+		tv, phone := srv.Client(), srv.SignIn(t)
 		codes := requestCode(t, tv, map[string]any{"scope": "read write"})
 
 		refused(t, poll(t, tv, codes.DeviceCode), 400, "authorization_pending", device.ErrAuthorizationPending)
@@ -164,7 +164,7 @@ func TestFlow(t *testing.T) {
 			t.Errorf("the device got cookies: %v", r.Cookies())
 		}
 		tv.SetHeader("Authorization", "Bearer "+res.AccessToken)
-		if s := tv.Get(t, "/get-session").Want(t, 200).Decode[*betterauth.SessionUser](t); s == nil || s.User.Email != betterauthtest.TestUser.Email {
+		if s := tv.Get(t, "/get-session").Want(t, 200).Decode[*betterauth.SessionUser](t); s == nil || s.User.Email != betterauthtest.TestUser().Email {
 			t.Errorf("session %+v", s)
 		}
 		refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "invalid_grant", device.ErrInvalidDeviceCode)
@@ -174,7 +174,7 @@ func TestFlow(t *testing.T) {
 func TestDenied(t *testing.T) {
 	t.Parallel()
 	_, srv := newServer(t, device.Config{})
-	phone := srv.SignedIn(t)
+	phone := srv.SignIn(t)
 	codes := requestCode(t, srv.Client(), nil)
 	lookup(t, phone, codes.UserCode).Want(t, 200)
 	decide(t, phone, "deny", codes.UserCode).Want(t, 200)
@@ -189,7 +189,7 @@ func TestExpired(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		_, srv := newServer(t, device.Config{ExpiresIn: time.Minute})
-		phone := srv.SignedIn(t)
+		phone := srv.SignIn(t)
 		first, second := requestCode(t, srv.Client(), nil), requestCode(t, srv.Client(), nil)
 		approve(t, phone, first.UserCode)
 		time.Sleep(time.Minute + time.Second)
@@ -217,7 +217,7 @@ func TestClients(t *testing.T) {
 		OnRequest: func(_ context.Context, id, scope string) error {
 			got = append(got, id+":"+scope)
 			if scope == "admin" {
-				return betterauth.Status(403, "no")
+				return betterauth.StatusError(403, "no")
 			}
 			return nil
 		},
@@ -268,7 +268,7 @@ func TestInvalidRequests(t *testing.T) {
 func TestForm(t *testing.T) {
 	t.Parallel()
 	_, srv := newServer(t, device.Config{})
-	owner, other := srv.SignedIn(t), eve(t, srv)
+	owner, other := srv.SignIn(t), eve(t, srv)
 	id := owner.Get(t, "/get-session").Decode[betterauth.SessionUser](t).User.ID
 	for _, form := range []url.Values{
 		{"client_id": {"", "tv"}, "scope": {"", "read write"}, "user_id": {"", id}},
@@ -285,7 +285,7 @@ func TestForm(t *testing.T) {
 func TestVerify(t *testing.T) {
 	t.Parallel()
 	_, srv := newServer(t, device.Config{})
-	owner, other := srv.SignedIn(t), eve(t, srv)
+	owner, other := srv.SignIn(t), eve(t, srv)
 	codes := requestCode(t, srv.Client(), map[string]any{"scope": "read"})
 	public := map[string]any{"user_code": codes.UserCode, "status": "pending"}
 	view := func(c *betterauthtest.Client) map[string]any {
@@ -323,7 +323,7 @@ func TestVerify(t *testing.T) {
 func TestDecisions(t *testing.T) {
 	t.Parallel()
 	_, srv := newServer(t, device.Config{})
-	owner, other := srv.SignedIn(t), eve(t, srv)
+	owner, other := srv.SignIn(t), eve(t, srv)
 	id := owner.Get(t, "/get-session").Decode[betterauth.SessionUser](t).User.ID
 	for _, verb := range []string{"approve", "deny"} {
 		t.Run(verb, func(t *testing.T) {
@@ -361,7 +361,7 @@ func TestRevokedSession(t *testing.T) {
 	t.Parallel()
 	_, srv := newServer(t, device.Config{}, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = true })
 	for _, claimFirst := range []bool{false, true} {
-		phone := srv.SignedIn(t)
+		phone := srv.SignIn(t)
 		codes := requestCode(t, srv.Client(), nil)
 		if claimFirst {
 			lookup(t, phone, codes.UserCode).Want(t, 200)
@@ -400,7 +400,7 @@ func TestUserCodes(t *testing.T) {
 		if got := requestCode(t, srv.Client(), nil).UserCode; got != test.code {
 			t.Errorf("user code %q", got)
 		}
-		phone := srv.SignedIn(t)
+		phone := srv.SignIn(t)
 		r := lookup(t, phone, test.typed)
 		if !test.found {
 			refused(t, r, 400, "invalid_request", device.ErrInvalidUserCode)
@@ -475,7 +475,7 @@ func TestGeneratedCodes(t *testing.T) {
 func TestConcurrent(t *testing.T) {
 	t.Parallel()
 	_, srv := newServer(t, device.Config{})
-	phone := srv.SignedIn(t)
+	phone := srv.SignIn(t)
 	codes := requestCode(t, srv.Client(), nil)
 
 	// Two windows of one user look the code up at once.
@@ -516,7 +516,7 @@ func TestLastLookups(t *testing.T) {
 	t.Run("the user is gone", func(t *testing.T) {
 		t.Parallel()
 		_, srv := newServer(t, device.Config{Interval: time.Nanosecond})
-		phone := srv.SignedIn(t)
+		phone := srv.SignIn(t)
 		codes := requestCode(t, srv.Client(), nil)
 		approve(t, phone, codes.UserCode)
 		if _, err := srv.DB().Update[device.DeviceCode](t.Context(), db.Patch{"userId": "nobody"}, db.Eq("deviceCode", codes.DeviceCode)); err != nil {
@@ -538,7 +538,7 @@ func TestLastLookups(t *testing.T) {
 				return nil
 			}
 		})
-		phone := srv.SignedIn(t)
+		phone := srv.SignIn(t)
 		codes := requestCode(t, srv.Client(), nil)
 		approve(t, phone, codes.UserCode)
 		refuse = true
@@ -583,15 +583,15 @@ func TestRaceForClaim(t *testing.T) {
 			var act func()
 			// Loading the session comes after the code is read.
 			_, srv = newServer(t, device.Config{}, func(c *betterauth.Config) {
-				c.Session.AlwaysUpdate = true
-				c.DatabaseHooks.Session.BeforeUpdate = func(context.Context, db.Patch) error {
+				c.Session.UpdateAge = -1
+				c.DatabaseHooks.Session.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Session]) error {
 					if act != nil {
 						act()
 					}
 					return nil
 				}
 			})
-			phone := srv.SignedIn(t)
+			phone := srv.SignIn(t)
 			eve(t, srv)
 			codes := requestCode(t, srv.Client(), nil)
 			act = func() { act = nil; test.change(t, srv) }
@@ -610,7 +610,7 @@ func TestRaceForClaim(t *testing.T) {
 
 func TestRateLimit(t *testing.T) {
 	t.Parallel()
-	_, srv := newServer(t, device.Config{}, func(c *betterauth.Config) { c.RateLimit.Mode = betterauth.RateLimitOn })
+	_, srv := newServer(t, device.Config{}, func(c *betterauth.Config) { c.RateLimit.Enabled = betterauth.On })
 	codes := requestCode(t, srv.Client(), nil)
 	for i := range 6 {
 		want := 400
@@ -710,8 +710,8 @@ func TestGrant(t *testing.T) {
 		ValidateClient: func(_ context.Context, id string) (bool, error) { return id != "radio", nil },
 		OnRequest:      func(context.Context, string, string) error { requests++; return nil },
 	})
-	c, phone := srv.Client(), srv.SignedIn(t)
-	if errs := p.Code.Info().Doc.Errors; errs[400] == "" || errs[401] == "" || errs[500] == "" {
+	c, phone := srv.Client(), srv.SignIn(t)
+	if errs := p.API.Code.Describe().Doc.Errors; errs[400] == "" || errs[401] == "" || errs[500] == "" {
 		t.Errorf("documented errors %v", errs)
 	}
 
@@ -751,7 +751,7 @@ func TestGrant(t *testing.T) {
 	}
 	time.Sleep(2 * time.Millisecond)
 	res, err := redeem("app-1", nil)
-	if err != nil || res.User.Email != betterauthtest.TestUser.Email || fmt.Sprint(res.Code.Extra["resources"]) != "[https://api.example.com]" {
+	if err != nil || res.User.Email != betterauthtest.TestUser().Email || fmt.Sprint(res.Code.Extra["resources"]) != "[https://api.example.com]" {
 		t.Fatalf("Redeem = %+v, %v", res, err)
 	}
 	if _, err := redeem("app-1", nil); !hasError(err, "invalid_grant") {

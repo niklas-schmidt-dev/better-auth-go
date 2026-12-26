@@ -71,9 +71,9 @@ func TestOrganizationKeys(t *testing.T) {
 	}
 	tm.post(t, body{"configId": "org-internal", "organizationId": tm.id}).Want(t, 200)
 	tm.post(t, body{"configId": "org-keys"}).WantError(t, 400, apikey.ErrOrganizationIDRequired)
-	_, err := tm.keys.CreateKey.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.id})
+	_, err := tm.keys.API.CreateKey.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.id})
 	wantError(t, err, 401, apikey.ErrUnauthorizedSession)
-	if _, err := tm.keys.CreateKey.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.found(t, "other"), UserID: tm.userID}); err != nil {
+	if _, err := tm.keys.API.CreateKey.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.found(t, "other"), UserID: tm.userID}); err != nil {
 		t.Error(err)
 	}
 

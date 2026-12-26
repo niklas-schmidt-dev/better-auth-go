@@ -60,8 +60,11 @@ func (c *config) supportsTransactions(ctx context.Context) (bool, error) {
 	if known := c.transactions.Load(); known != nil {
 		return *known, nil
 	}
-	hello, err := c.db.RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Raw()
-	if err != nil {
+	var hello bson.Raw
+	if err := retry(ctx, reading, func() (err error) {
+		hello, err = c.db.RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Raw()
+		return err
+	}); err != nil {
 		return false, err
 	}
 	set, _ := hello.Lookup("setName").StringValueOK()
@@ -108,11 +111,15 @@ func (t *tx) Commit(ctx context.Context) error {
 		}
 		break
 	}
-	if !hasLabel(err, transientLabel) && !t.tx.session.TransactionRunning() {
+	again := hasLabel(err, transientLabel)
+	if !again && !t.tx.session.TransactionRunning() {
 		t.abandon(ctx)
 	}
 	t.end(ctx)
-	return translate(ctx, err)
+	if err = translate(ctx, err); again && ctx.Err() == nil {
+		err = conflict(err)
+	}
+	return err
 }
 
 // Rollback implements [db.Tx].

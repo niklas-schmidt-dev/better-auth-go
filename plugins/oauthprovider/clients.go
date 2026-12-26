@@ -49,7 +49,7 @@ func (p *Plugin) Client(ctx context.Context, clientID string) (*Client, error) {
 			return c.clone(), nil
 		}
 	}
-	c, err := p.auth.DB().First[Client](ctx, db.Eq("clientId", clientID))
+	c, err := p.Auth().DB().First[Client](ctx, db.Eq("clientId", clientID))
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (p *Plugin) storeSecret(ctx context.Context, plain string) (string, error) 
 	case s.Encrypt != nil:
 		return s.Encrypt(ctx, plain)
 	case p.config.OpaqueTokens:
-		return p.auth.Keys().Encrypt(plain), nil
+		return p.Auth().Keys().Encrypt(plain), nil
 	}
 	return secret.HashBase64URL(plain), nil
 }
@@ -109,7 +109,7 @@ func (p *Plugin) openSecret(ctx context.Context, stored string) (string, error) 
 	if s := &p.config.Secrets; s.Decrypt != nil {
 		return s.Decrypt(ctx, stored)
 	}
-	return p.auth.Keys().Decrypt(stored)
+	return p.Auth().Keys().Decrypt(stored)
 }
 
 // checkSecret compares a presented secret with the stored one.

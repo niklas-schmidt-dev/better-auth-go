@@ -84,7 +84,7 @@ func NewIdentityProvider(issuer string) *IdentityProvider {
 			UserInfo: issuer + "/userinfo", Keys: issuer + "/jwks",
 		},
 		user: map[string]any{
-			"sub": "idp-user-1", "name": TestUser.Name, "email": TestUser.Email, "email_verified": true,
+			"sub": "idp-user-1", "name": TestUser().Name, "email": TestUser().Email, "email_verified": true,
 			"picture": "https://images.example.com/idp-user-1.png",
 		},
 	}

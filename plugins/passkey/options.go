@@ -93,7 +93,7 @@ func extensions(ctx context.Context, fixed Extensions, f func(context.Context) (
 	return fixed, nil
 }
 
-// RegistrationOptionsInput is the input of Plugin.RegistrationOptions.
+// RegistrationOptionsInput is the input of API.RegistrationOptions.
 type RegistrationOptionsInput struct {
 	Attachment Attachment `query:"authenticatorAttachment" check:"optional,oneof=platform cross-platform" doc:"Type of authenticator to use for registration. \"platform\" for device-specific authenticators, \"cross-platform\" for authenticators that can be used across devices."`
 	// Name is how the authenticator shows the account, by default the name of the
@@ -153,7 +153,7 @@ func (p *Plugin) registrationOptions(ctx context.Context, r *betterauth.Request,
 		ExcludeCredentials: descriptors(existing), AuthenticatorSelection: selection, Extensions: all, Hints: []string{},
 	}
 	stored := &challenge{Type: registering, Expected: options.Challenge, User: *user, Context: &in.Context}
-	if c.AllowSignedOut && !p.auth.Stateless() {
+	if c.AllowSignedOut && !p.Auth().Stateless() {
 		stored.Source = sourceOf(session)
 	}
 	return options, p.store(ctx, r, stored)
@@ -177,10 +177,10 @@ func (p *Plugin) registrant(ctx context.Context, r *betterauth.Request, context 
 		return &User{ID: s.User.ID, Name: name, DisplayName: name}, s, nil
 	}
 	if !c.AllowSignedOut {
-		return nil, nil, ErrSessionRequired.With(http.StatusUnauthorized)
+		return nil, nil, ErrSessionRequired.WithStatus(http.StatusUnauthorized)
 	}
 	if c.ResolveUser == nil {
-		return nil, nil, ErrResolveUserRequired.With(http.StatusBadRequest)
+		return nil, nil, ErrResolveUserRequired.WithStatus(http.StatusBadRequest)
 	}
 	passed := ""
 	if context != nil {
@@ -191,7 +191,7 @@ func (p *Plugin) registrant(ctx context.Context, r *betterauth.Request, context 
 		return nil, nil, err
 	}
 	if u.ID == "" || u.Name == "" {
-		return nil, nil, ErrResolvedUserInvalid.With(http.StatusBadRequest)
+		return nil, nil, ErrResolvedUserInvalid.WithStatus(http.StatusBadRequest)
 	}
 	return &u, nil, nil
 }

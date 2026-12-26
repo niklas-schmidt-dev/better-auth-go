@@ -129,21 +129,40 @@ const (
 // The nonce is part of an indexed column with 255 characters.
 var noncePattern = regexp.MustCompile(`^[a-zA-Z0-9]{8,250}$`)
 
-// Plugin is the siwe plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// Nonce returns a nonce for a message. NonceAlias is the same under another
 	// path.
 	Nonce      *betterauth.Endpoint[NonceInput, NonceResult]
 	NonceAlias *betterauth.Endpoint[NonceInput, NonceResult]
 	// Verify signs a user in.
 	Verify *betterauth.Endpoint[VerifyInput, *VerifyResult]
+}
+
+// Plugin is the siwe plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 }
 
 // New returns the plugin.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	if c.Nonce == nil {
+		c.Nonce = func(context.Context) (string, error) { return secret.RandomStringFrom(17, secret.Alphanumeric), nil }
+	}
+	p := &Plugin{config: c}
+	nonce := func(name, path string) *betterauth.Endpoint[NonceInput, NonceResult] {
+		return betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{http.MethodPost}, Path: path}, p.nonce)
+	}
+	p.API.Nonce, p.API.NonceAlias = nonce("getSiweNonce", "/siwe/nonce"), nonce("getNonce", "/siwe/get-nonce")
+	p.API.Verify = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "verifySiweMessage", Methods: []string{http.MethodPost}, Path: "/siwe/verify", NeedsRequest: true,
+	}, p.verify)
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "siwe" }
@@ -183,33 +202,24 @@ type WalletUser struct {
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	switch {
 	case p.config.Domain == "":
 		return errors.New("Domain is required")
 	case p.config.VerifyMessage == nil:
 		return errors.New("VerifyMessage is required")
 	}
-	if p.config.Nonce == nil {
-		// 17 characters have 96 bits of entropy.
-		p.config.Nonce = func(context.Context) (string, error) { return secret.RandomStringFrom(17, secret.Alphanumeric), nil }
-	}
-	nonce := func(name, path string) *betterauth.Endpoint[NonceInput, NonceResult] {
-		return betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{http.MethodPost}, Path: path}, p.nonce)
-	}
-	p.Nonce, p.NonceAlias = nonce("getSiweNonce", "/siwe/nonce"), nonce("getNonce", "/siwe/get-nonce")
-	p.Verify = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "verifySiweMessage", Methods: []string{http.MethodPost}, Path: "/siwe/verify", NeedsRequest: true,
-	}, p.verify)
-	reg.Endpoints(p.Nonce, p.NonceAlias, p.Verify)
+	reg.Endpoints(&p.API)
 	reg.Tables(db.TableOf[WalletAddress]())
+	reg.Errors(ErrInvalidNonce, ErrMessageMismatch, ErrNonceExpired, ErrMessageExpired, ErrMessageTooEarly)
 	reg.TableOptions(WalletAddress{}.TableKey(), p.config.Table)
 	return nil
 }
 
 // refuse returns an error whose body also has the status, as clients of this
 // plugin know it.
-func refuse(e *betterauth.Error, status int) error { return e.With(status).WithExtra("status", status) }
+func refuse(e *betterauth.Error, status int) error {
+	return e.WithStatus(status).WithExtra("status", status)
+}
 
 func unauthorized(e *betterauth.Error) error { return refuse(e, http.StatusUnauthorized) }
 
@@ -221,11 +231,11 @@ func (p *Plugin) nonce(ctx context.Context, _ *betterauth.Request, _ *NonceInput
 	if !noncePattern.MatchString(nonce) {
 		return NonceResult{}, refuse(ErrInvalidNonce, http.StatusInternalServerError)
 	}
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: noncePrefix + nonce, Value: nonce, ExpiresAt: time.Now().Add(nonceTTL),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return NonceResult{}, betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+		return NonceResult{}, betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 	}
 	return NonceResult{Nonce: nonce}, err
 }
@@ -244,7 +254,7 @@ func (p *Plugin) checkEmail(in *VerifyInput) error {
 	if text == "" {
 		return nil
 	}
-	return betterauth.ErrValidationError.With(http.StatusBadRequest).WithMessage(text)
+	return betterauth.ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage(text)
 }
 
 func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyInput) (*VerifyResult, error) {
@@ -258,7 +268,7 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 	if _, public := errors.AsType[*betterauth.Error](err); public {
 		return nil, err
 	}
-	p.auth.Logger().ErrorContext(ctx, "failed to verify a SIWE message", "error", err)
+	p.Auth().Logger().ErrorContext(ctx, "failed to verify a SIWE message", "error", err)
 	return nil, refuse(&betterauth.Error{Message: failureText, Err: err}, http.StatusUnauthorized)
 }
 
@@ -271,7 +281,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *VerifyIn
 	if err != nil {
 		return nil, err
 	}
-	s, err := p.auth.Sessions.Create(ctx, betterauth.CreateSession{UserID: user.ID})
+	s, err := p.Auth().Sessions.Create(ctx, betterauth.SessionParams{UserID: user.ID, Method: betterauth.MethodSIWE})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
 		return nil, refuse(&betterauth.Error{Message: "Internal Server Error"}, http.StatusInternalServerError)
 	}
@@ -292,7 +302,7 @@ func (p *Plugin) check(ctx context.Context, in *VerifyInput) (*message, error) {
 		return nil, unauthorized(ErrMessageMismatch)
 	}
 	// Of concurrent requests with one nonce a single one gets past this.
-	_, err := p.auth.Verifications.Take(ctx, noncePrefix+m.nonce)
+	_, err := p.Auth().Verifications.Take(ctx, noncePrefix+m.nonce)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, unauthorized(ErrNonceExpired)
 	}
@@ -337,7 +347,7 @@ func (p *Plugin) check(ctx context.Context, in *VerifyInput) (*message, error) {
 // user returns the user of the wallet and creates it if necessary. An address
 // belongs to the same user on all chains.
 func (p *Plugin) user(ctx context.Context, m *message, email *string) (*betterauth.User, error) {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	wallet, err := conn.First[WalletAddress](ctx, db.Eq("address", m.address), db.Eq("chainId", m.chainID))
 	known := err == nil
 	if errors.Is(err, db.ErrNotFound) {
@@ -349,7 +359,7 @@ func (p *Plugin) user(ctx context.Context, m *message, email *string) (*betterau
 	if err != nil {
 		return nil, err
 	}
-	user, err := p.auth.Users.Get(ctx, wallet.UserID)
+	user, err := p.Auth().Users.Get(ctx, wallet.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return p.createUser(ctx, m, email)
 	}
@@ -361,11 +371,11 @@ func (p *Plugin) user(ctx context.Context, m *message, email *string) (*betterau
 
 func (p *Plugin) addWallet(ctx context.Context, userID string, m *message, primary bool) error {
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	err := p.auth.DB().Insert(ctx, &WalletAddress{UserID: userID, Address: m.address, ChainID: m.chainID, Primary: primary, CreatedAt: now})
+	err := p.Auth().DB().Insert(ctx, &WalletAddress{UserID: userID, Address: m.address, ChainID: m.chainID, Primary: primary, CreatedAt: now})
 	if err != nil {
 		return err
 	}
-	err = p.auth.Accounts.Link(ctx, &betterauth.Account{
+	err = p.Auth().Accounts.Create(ctx, &betterauth.Account{
 		UserID: userID, ProviderID: providerID, AccountID: m.address + ":" + strconv.FormatInt(m.chainID, 10),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
@@ -402,9 +412,9 @@ func (p *Plugin) createUser(ctx context.Context, m *message, email *string) (*be
 	}
 	create := func(email string) (*betterauth.User, error) {
 		var user *betterauth.User
-		err := p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+		err := p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 			user = &betterauth.User{Name: name, Email: email, Image: &avatar}
-			if err := p.auth.Users.Create(ctx, user, betterauth.ProvisioningSource{Method: "siwe"}); err != nil {
+			if err := p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodSIWE}); err != nil {
 				return err
 			}
 			return p.addWallet(ctx, user.ID, m, true)
@@ -416,10 +426,10 @@ func (p *Plugin) createUser(ctx context.Context, m *message, email *string) (*be
 		return user, err
 	}
 	// Somebody may have taken the address in the meantime.
-	if _, taken := p.auth.Users.ByEmail(ctx, address); taken != nil {
+	if _, taken := p.Auth().Users.ByEmail(ctx, address); taken != nil {
 		return nil, err
 	}
-	if n, countErr := p.auth.DB().Count[WalletAddress](ctx, db.Eq("address", m.address), db.Eq("chainId", m.chainID)); countErr != nil || n > 0 {
+	if n, countErr := p.Auth().DB().Count[WalletAddress](ctx, db.Eq("address", m.address), db.Eq("chainId", m.chainID)); countErr != nil || n > 0 {
 		return nil, err // it was this sign-up, and only a hook failed after it
 	}
 	return create(own)
@@ -435,7 +445,7 @@ func (p *Plugin) walletEmail(m *message) (string, error) {
 // claimEmail reports whether a new user may have the address. The client is not
 // told if it may not, since that would show who has an account.
 func (p *Plugin) claimEmail(ctx context.Context, m *message, email string) (ok bool, release func()) {
-	store, log := p.auth.Verifications, p.auth.Logger()
+	store, log := p.Auth().Verifications, p.Auth().Logger()
 	identifier := emailClaim + js.ToLower(email)
 	reserved, err := store.Reserve(ctx, betterauth.Reservation{Identifier: identifier, Value: m.address, ExpiresAt: time.Now().Add(claimTTL)})
 	if err != nil || !reserved {
@@ -447,6 +457,6 @@ func (p *Plugin) claimEmail(ctx context.Context, m *message, email string) (ok b
 			log.WarnContext(ctx, "failed to release a reserved address", "error", err)
 		}
 	}
-	_, err = p.auth.Users.ByEmail(ctx, email)
+	_, err = p.Auth().Users.ByEmail(ctx, email)
 	return errors.Is(err, db.ErrNotFound), release
 }

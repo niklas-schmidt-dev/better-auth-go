@@ -21,7 +21,7 @@ import (
 // oauthGoogle replaces the providers with a differently configured Google.
 func oauthGoogle(edit func(c *social.GoogleConfig)) func(*betterauth.Config) {
 	return func(c *betterauth.Config) {
-		g := social.GoogleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test", HTTPClient: c.HTTPClient}}
+		g := social.GoogleConfig{ClientID: "test", ClientSecret: "test", HTTPClient: c.HTTPClient}
 		if edit != nil {
 			edit(&g)
 		}
@@ -155,7 +155,7 @@ func oauthSharedDB(t *testing.T) db.Opener {
 	}
 	pool.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = pool.Close() })
-	return sqlite.New(pool)
+	return sqlite.New(pool, sqlite.Options{})
 }
 
 // oauthText returns a nullable text for comparisons.

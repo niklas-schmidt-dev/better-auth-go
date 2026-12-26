@@ -43,7 +43,7 @@ var errorCodes = []*betterauth.Error{
 	ErrReferenceRequired,
 }
 
-func badRequest(e *betterauth.Error) error { return e.With(http.StatusBadRequest) }
+func badRequest(e *betterauth.Error) error { return e.WithStatus(http.StatusBadRequest) }
 
 // refusal passes Stripe's reason for refusing a request on to the client, who can
 // often do something about it. What went wrong with the connection stays in the

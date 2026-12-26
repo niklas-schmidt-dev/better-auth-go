@@ -48,6 +48,10 @@ type Driver interface {
 
 	// Select returns matching rows. A non-nil Join is always one-to-one and
 	// its columns follow the base columns in every row.
+	//
+	// The caller may run other statements while it reads the rows, also with a
+	// single connection. The exception is a Limit of 1: such Rows are closed
+	// first.
 	Select(ctx context.Context, q *Select) (Rows, error)
 
 	Count(ctx context.Context, t *Table, where []Cond) (int64, error)
@@ -71,7 +75,8 @@ type Driver interface {
 	Delete(ctx context.Context, q *Delete) (Rows, int64, error)
 
 	// Begin starts a transaction. Drivers without transactions return
-	// ErrNoTransactions, and the Conn runs the work directly.
+	// ErrNoTransactions, and the Conn runs the work directly. The caller ends
+	// the transaction with Commit or Rollback, also when ctx is canceled.
 	Begin(ctx context.Context) (Tx, error)
 }
 

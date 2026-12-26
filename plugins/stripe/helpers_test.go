@@ -46,7 +46,7 @@ var (
 
 func start(t testing.TB, c stripe.Config, configure ...func(*betterauth.Config)) *app {
 	t.Helper()
-	return startOn(t, betterauthtest.Options{NoTestUser: true}, c, configure...)
+	return startOn(t, betterauthtest.Options{DisableTestUser: true}, c, configure...)
 }
 
 // startOn also registers the organization plugin if the configuration needs it.
@@ -97,7 +97,7 @@ func (a *app) customer(t testing.TB, email, customerID string) *person {
 // organization creates one that p owns, with a customer unless it is "".
 func (a *app) organization(t testing.TB, p *person, slug, customerID string) string {
 	t.Helper()
-	o, err := a.org.CreateOrganization.Call(t.Context(), organization.CreateOrganizationInput{Name: slug, Slug: slug}, betterauth.WithHeader(p.Header()))
+	o, err := a.org.API.CreateOrganization.Call(t.Context(), organization.CreateOrganizationInput{Name: slug, Slug: slug}, betterauth.WithHeader(p.Header()))
 	if err != nil {
 		t.Fatal(err)
 	}

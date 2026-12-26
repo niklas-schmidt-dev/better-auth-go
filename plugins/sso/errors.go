@@ -33,15 +33,15 @@ var (
 
 	errInvalidSPMetadata    = newError(http.StatusBadRequest, "SAML_INVALID_SP_METADATA", "Invalid SAML service provider metadata")
 	errSPMetadataMismatch   = newError(http.StatusBadRequest, "SAML_SP_METADATA_ASSERTION_SIGNATURE_MISMATCH", "SAML service provider metadata must require signed assertions")
-	errVerificationCanceled = betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+	errVerificationCanceled = betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 )
 
 func newError(status int, code, message string) *betterauth.Error {
-	return betterauth.NewError(code, message).With(status)
+	return betterauth.NewError(code, message).WithStatus(status)
 }
 
 func badRequest(message string) *betterauth.Error {
-	return betterauth.Status(http.StatusBadRequest, message)
+	return betterauth.StatusError(http.StatusBadRequest, message)
 }
 
 // samlError makes the refusal of a message an answer for the client.

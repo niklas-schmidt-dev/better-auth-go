@@ -303,7 +303,7 @@ func TestStoreErrorsHideTheKey(t *testing.T) {
 	if _, err := s.verify(t, k.Secret); !errors.Is(err, kv.fail) || strings.Contains(err.Error(), k.Secret) {
 		t.Errorf("%v", err)
 	}
-	res, err := s.keys.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: k.Secret})
+	res, err := s.keys.API.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: k.Secret})
 	if err != nil || res.Valid || res.Error.Code != "INVALID_API_KEY" {
 		t.Errorf("%+v, %v", res, err)
 	}

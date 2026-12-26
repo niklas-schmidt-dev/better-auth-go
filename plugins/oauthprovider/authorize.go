@@ -398,7 +398,7 @@ func (a *authorizer) issueCode(ctx context.Context, g *CodeGrant) (*RedirectResu
 		return nil, err
 	}
 	now := seconds()
-	err = a.p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err = a.p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: id, Value: value, CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(a.p.config.Lifetimes.Code),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
@@ -434,7 +434,7 @@ func (p *Plugin) findConsent(ctx context.Context, clientID, userID, reference st
 	if reference == "" {
 		of = db.Or(db.Eq("referenceId", nil), db.Eq("referenceId", ""))
 	}
-	c, err := p.auth.DB().First[Consent](ctx, db.Eq("clientId", clientID), db.Eq("userId", userID), of)
+	c, err := p.Auth().DB().First[Consent](ctx, db.Eq("clientId", clientID), db.Eq("userId", userID), of)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}

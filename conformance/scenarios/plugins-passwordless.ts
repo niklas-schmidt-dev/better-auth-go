@@ -142,6 +142,14 @@ scenario("magic-link", "callback URLs are kept as they are", async (t) => {
 	await t.browser().request("/sign-in/magic-link", { json: { email: "a@example.com" }, headers: { origin: "https://evil.example.net" }, label: "foreign origin without cookies" });
 });
 
+scenario("magic-link", "a browser that forgets its user", async (t) => {
+	const browser = t.browser();
+	await browser.request("/sign-up/email", { json: { email: "ada@example.com", password, name: "Ada", rememberMe: false }, label: "temporary session" });
+	t.data(await browser.client.signIn.magicLink({ email: "bob@example.com" }));
+	await browser.open((await t.mail("magic-link")).url as string);
+	t.data(await browser.client.getSession());
+});
+
 scenario("magic-link", "values that are no link", async (t) => {
 	const browser = t.browser();
 	await t.signUp(browser);

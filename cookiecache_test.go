@@ -109,10 +109,10 @@ func (m cacheMode) server(t testing.TB, configure ...func(*betterauth.Config)) *
 	t.Helper()
 	s := &cacheServer{}
 	s.Instance = betterauthtest.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: m.strategy}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: m.strategy}
 		c.Logger = slog.New(slog.NewTextHandler(&s.logs, nil))
 		c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
-			if op.Attributes[betterauth.AttrDBOperation] == "findOne" && op.Attributes[betterauth.AttrDBCollection] == "session" {
+			if op.Attribute(betterauth.AttrDBOperation) == "findOne" && op.Attribute(betterauth.AttrDBCollection) == "session" {
 				s.reads.Add(1)
 			}
 			return ctx, func(betterauth.Outcome) {}
@@ -127,12 +127,25 @@ func (m cacheMode) server(t testing.TB, configure ...func(*betterauth.Config)) *
 }
 
 // reader returns the reader another service would use.
-func (m cacheMode) reader(s *cacheServer) *betterauth.SessionReader {
-	r := &betterauth.SessionReader{Strategy: m.strategy}
+func (m cacheMode) reader(t testing.TB, s *cacheServer, configure ...func(*betterauth.SessionReaderConfig)) *betterauth.SessionReader {
+	t.Helper()
+	c := betterauth.SessionReaderConfig{Strategy: m.strategy}
 	if m.signer {
-		r.Keys = s.key
+		c.Keys = s.key
 	} else {
-		r.Secret = betterauthtest.Secret
+		c.Secret = betterauthtest.Secret
+	}
+	for _, f := range configure {
+		f(&c)
+	}
+	return newReader(t, c)
+}
+
+func newReader(t testing.TB, c betterauth.SessionReaderConfig) *betterauth.SessionReader {
+	t.Helper()
+	r, err := betterauth.NewSessionReader(c)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return r
 }
@@ -172,12 +185,12 @@ func TestCookieCache(t *testing.T) {
 		t.Run("answers without the store", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv := m.server(t, hiddenColumns)
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				srv.reads.Store(0)
 				var wg sync.WaitGroup
 				for range 5 {
 					wg.Go(func() {
-						if s := currentSession(t, browser, ""); s == nil || s.User["email"] != betterauthtest.TestUser.Email {
+						if s := currentSession(t, browser, ""); s == nil || s.User["email"] != betterauthtest.TestUser().Email {
 							t.Errorf("session %+v", s)
 						}
 					})
@@ -223,7 +236,7 @@ func TestCookieCache(t *testing.T) {
 		})
 		t.Run("forgeries", func(t *testing.T) {
 			srv := m.server(t)
-			browser, other := srv.SignedIn(t), srv.Client()
+			browser, other := srv.SignIn(t), srv.Client()
 			other.SignUp(t, betterauthtest.Credentials{Name: "Eve", Email: "eve@test.com", Password: "password1234"}).Want(t, http.StatusOK)
 			value := browser.Cookie(dataCookie)
 			swap := func(s string, i int) string {
@@ -236,17 +249,17 @@ func TestCookieCache(t *testing.T) {
 			wrongKey := m.server(t, func(c *betterauth.Config) { c.Secret = strings.Repeat("another-secret-", 4) })
 			for name, forged := range map[string]string{
 				"garbage": "garbage", "truncated": value[:len(value)-5], "extended": value + "x", "changed": swap(value, len(value)/2),
-				"another key": wrongKey.SignedIn(t).Cookie(dataCookie), "another session": other.Cookie(dataCookie),
+				"another key": wrongKey.SignIn(t).Cookie(dataCookie), "another session": other.Cookie(dataCookie),
 			} {
 				c := browser.Clone()
 				c.SetCookie(dataCookie, forged)
 				// The cached session of somebody else is genuine by itself.
-				if s, err := m.reader(srv).Read(requestOf(t, c)); err != nil || (s != nil) != (name == "another session") {
+				if s, err := m.reader(t, srv).Read(requestOf(t, c)); err != nil || (s != nil) != (name == "another session") {
 					t.Errorf("%s: the reader returned %+v, %v", name, s, err)
 				}
 				srv.reads.Store(0)
 				r := c.Get(t, "/get-session").Want(t, http.StatusOK)
-				if got := r.Decode[*sessionReply](t); got == nil || got.User["email"] != betterauthtest.TestUser.Email || srv.reads.Load() != 1 {
+				if got := r.Decode[*sessionReply](t); got == nil || got.User["email"] != betterauthtest.TestUser().Email || srv.reads.Load() != 1 {
 					t.Errorf("%s: %s after %d reads", name, r.Body, srv.reads.Load())
 				}
 				if set, ok := r.Cookie(dataCookie); !ok || set.MaxAge != 5*time.Minute {
@@ -271,7 +284,7 @@ func TestCookieCache(t *testing.T) {
 			if s := currentSession(t, browser, ""); s == nil || s.User["image"] != image || srv.reads.Load() != 0 {
 				t.Errorf("not read from the chunks, %d reads", srv.reads.Load())
 			}
-			if s, err := m.reader(srv).Read(requestOf(t, browser)); err != nil || s == nil || s.User.Image == nil || *s.User.Image != image {
+			if s, err := m.reader(t, srv).Read(requestOf(t, browser)); err != nil || s == nil || s.User.Image == nil || *s.User.Image != image {
 				t.Errorf("reader: %v, %v", s != nil, err)
 			}
 			browser.Post(t, "/update-user", map[string]any{"image": nil}).Want(t, http.StatusOK)
@@ -289,7 +302,7 @@ func TestCookieCache(t *testing.T) {
 		})
 		t.Run("too large", func(t *testing.T) {
 			srv := m.server(t, func(c *betterauth.Config) { c.Advanced.Cookies.Prefix = strings.Repeat("p", 4100) })
-			r := srv.Client().SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+			r := srv.Client().SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 			for _, c := range r.Cookies() {
 				if strings.Contains(c.Name, "session_data") {
 					t.Errorf("cookie %s was set", c.Name[len(c.Name)-20:])
@@ -301,13 +314,13 @@ func TestCookieCache(t *testing.T) {
 		})
 		t.Run("revoked sessions", func(t *testing.T) {
 			srv := m.server(t, updateSessionColumns)
-			acting, browser := srv.SignedIn(t), srv.SignedIn(t)
+			acting, browser := srv.SignIn(t), srv.SignIn(t)
 			acting.Post(t, "/revoke-other-sessions", nil).Want(t, http.StatusOK)
 			if currentSession(t, browser, "") == nil {
 				t.Error("the cache did not answer")
 			}
 			for _, path := range []string{"/change-password", "/change-password?disableCookieCache="} {
-				body := map[string]any{"currentPassword": betterauthtest.TestUser.Password, "newPassword": "new-password-1234"}
+				body := map[string]any{"currentPassword": betterauthtest.TestUser().Password, "newPassword": "new-password-1234"}
 				browser.Clone().Post(t, path, body).Want(t, http.StatusUnauthorized)
 			}
 			r := browser.Clone().Post(t, "/update-session", map[string]any{"theme": "dark"}).WantError(t, http.StatusUnauthorized, betterauth.ErrFailedToGetSession)
@@ -318,7 +331,7 @@ func TestCookieCache(t *testing.T) {
 				t.Error("the store was not believed")
 			}
 			for _, path := range []string{"/revoke-session", "/revoke-sessions"} {
-				own := srv.SignedIn(t)
+				own := srv.SignIn(t)
 				own.Post(t, path, map[string]any{"token": currentSession(t, own, "").token()}).Want(t, http.StatusOK)
 				if currentSession(t, own, "") != nil || own.Cookie(dataCookie) != "" {
 					t.Errorf("%s left the cached session", path)
@@ -329,15 +342,15 @@ func TestCookieCache(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv := m.server(t)
 				browser := srv.Client()
-				r := browser.Post(t, "/sign-in/email", map[string]any{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password, "rememberMe": false})
+				r := browser.Post(t, "/sign-in/email", map[string]any{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password, "rememberMe": false})
 				if c, ok := r.Want(t, http.StatusOK).Cookie(dataCookie); !ok || c.MaxAge != 0 {
 					t.Errorf("cookie %+v", c)
 				}
-				if s, err := m.reader(srv).Read(requestOf(t, browser)); err != nil || s == nil {
+				if s, err := m.reader(t, srv).Read(requestOf(t, browser)); err != nil || s == nil {
 					t.Errorf("reader: %v, %v", s, err)
 				}
 				time.Sleep(6 * time.Minute)
-				if s, err := m.reader(srv).Read(requestOf(t, browser)); err != nil || s != nil {
+				if s, err := m.reader(t, srv).Read(requestOf(t, browser)); err != nil || s != nil {
 					t.Errorf("reader after the window: %v, %v", s, err)
 				}
 				if currentSession(t, browser, "") == nil {
@@ -353,9 +366,9 @@ func TestCookieCacheVersion(t *testing.T) {
 	forCacheModes(t, func(t *testing.T, m cacheMode) {
 		version := "v1"
 		perUser := errors.New("no version")
-		for name, configure := range map[string]func(*betterauth.CookieCache){
-			"string": func(c *betterauth.CookieCache) { c.Version = "v1" },
-			"function": func(c *betterauth.CookieCache) {
+		for name, configure := range map[string]func(*betterauth.CookieCacheConfig){
+			"string": func(c *betterauth.CookieCacheConfig) { c.Version = "v1" },
+			"function": func(c *betterauth.CookieCacheConfig) {
 				c.VersionFunc = func(_ context.Context, s *betterauth.SessionUser) (string, error) {
 					if s.User.Email == "broken@test.com" {
 						return "", perUser
@@ -366,7 +379,7 @@ func TestCookieCacheVersion(t *testing.T) {
 		} {
 			version = "v1"
 			srv := m.server(t, func(c *betterauth.Config) { configure(&c.Session.CookieCache) })
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			srv.reads.Store(0)
 			if currentSession(t, browser, "") == nil || srv.reads.Load() != 0 {
 				t.Errorf("%s: %d reads with the same version", name, srv.reads.Load())
@@ -378,14 +391,15 @@ func TestCookieCacheVersion(t *testing.T) {
 				}
 				continue
 			}
-			reader := m.reader(srv)
 			for want, ok := range map[string]bool{"": true, "v1": true, "v2": false} {
-				reader.Version = want
+				reader := m.reader(t, srv, func(c *betterauth.SessionReaderConfig) { c.Version = want })
 				if s, err := reader.Read(requestOf(t, browser)); err != nil || (s != nil) != ok {
 					t.Errorf("reader with version %q: %v, %v", want, s != nil, err)
 				}
 			}
-			reader.VersionFunc = func(context.Context, *betterauth.SessionUser) (string, error) { return "", perUser }
+			reader := m.reader(t, srv, func(c *betterauth.SessionReaderConfig) {
+				c.VersionFunc = func(context.Context, *betterauth.SessionUser) (string, error) { return "", perUser }
+			})
 			if _, err := reader.Read(requestOf(t, browser)); !errors.Is(err, perUser) {
 				t.Errorf("reader: %v", err)
 			}
@@ -396,7 +410,7 @@ func TestCookieCacheVersion(t *testing.T) {
 		with := func(version string) *cacheServer {
 			return cacheModes[2].server(t, func(c *betterauth.Config) { c.Session.CookieCache.Version = version })
 		}
-		cookies := betterauthtest.WithHeader("Cookie", with("1").SignedIn(t).Header().Get("Cookie"))
+		cookies := betterauthtest.WithHeader("Cookie", with("1").SignIn(t).Header().Get("Cookie"))
 		// Neither server has the session in its database.
 		if r := with("1").Client().Get(t, "/get-session", cookies); string(r.Body) == "null" {
 			t.Error("the same version was refused")
@@ -408,7 +422,7 @@ func TestCookieCacheVersion(t *testing.T) {
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()
 		srv := cacheModes[0].server(t)
-		s, err := srv.CachedSession(requestOf(t, srv.SignedIn(t)))
+		s, err := srv.CachedSession(requestOf(t, srv.SignIn(t)))
 		if err != nil || s.Version != "1" {
 			t.Errorf("version %+v, %v", s, err)
 		}
@@ -421,13 +435,13 @@ func TestStatelessSessions(t *testing.T) {
 	stateless := func(c *betterauth.Config) {
 		c.Database = nil
 		c.Session.ExpiresIn = time.Hour
-		c.Session.CookieCache = betterauth.CookieCache{MaxAge: 5 * time.Minute, RefreshAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{ExpiresIn: 5 * time.Minute, RefreshAge: time.Minute}
 	}
 	t.Run("renewed before the cache expires", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv := betterauthtest.New(t, stateless)
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			first := currentSession(t, browser, "")
 			if err := srv.Sessions.Delete(t.Context(), first.token()); err != nil { // another instance never had it
 				t.Fatal(err)
@@ -459,8 +473,8 @@ func TestStatelessSessions(t *testing.T) {
 	t.Run("not renewed", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			srv := betterauthtest.New(t, stateless, func(c *betterauth.Config) { c.Session.CookieCache.NoRefresh = true })
-			browser := srv.SignedIn(t)
+			srv := betterauthtest.New(t, stateless, func(c *betterauth.Config) { c.Session.CookieCache.Refresh = betterauth.Off })
+			browser := srv.SignIn(t)
 			if err := srv.Sessions.Delete(t.Context(), currentSession(t, browser, "").token()); err != nil { // another instance never had it
 				t.Fatal(err)
 			}
@@ -479,7 +493,7 @@ func TestStatelessSessions(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			srv := betterauthtest.New(t, stateless)
 			browser := srv.Client()
-			browser.Post(t, "/sign-in/email", map[string]any{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password, "rememberMe": false}).Want(t, http.StatusOK)
+			browser.Post(t, "/sign-in/email", map[string]any{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password, "rememberMe": false}).Want(t, http.StatusOK)
 			time.Sleep(4*time.Minute + 30*time.Second)
 			r := browser.Get(t, "/get-session")
 			if c, ok := r.Cookie(tokenCookie); !ok || c.MaxAge != 0 {
@@ -491,17 +505,17 @@ func TestStatelessSessions(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Database = nil })
 		c := srv.Config().Session.CookieCache
-		if !c.Enabled || !c.Refresh || c.Strategy != betterauth.CacheJWE || c.MaxAge != 7*24*time.Hour || c.RefreshAge != c.MaxAge/5 {
+		if !c.Enabled || c.Refresh != betterauth.On || c.Strategy != betterauth.CacheJWE || c.ExpiresIn != 7*24*time.Hour || c.RefreshAge != c.ExpiresIn/5 {
 			t.Errorf("cache %+v", c)
 		}
-		if c, _ := srv.Client().SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password).Cookie(dataCookie); c.MaxAge != 7*24*time.Hour || strings.Count(c.Value, ".") != 4 {
+		if c, _ := srv.Client().SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password).Cookie(dataCookie); c.MaxAge != 7*24*time.Hour || strings.Count(c.Value, ".") != 4 {
 			t.Errorf("cookie %+v", c)
 		}
 	})
 	t.Run("sensitive endpoints and updates", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Database = nil }, updateSessionColumns)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		if err := srv.Sessions.Delete(t.Context(), currentSession(t, browser, "").token()); err != nil {
 			t.Fatal(err)
 		}
@@ -515,12 +529,12 @@ func TestStatelessSessions(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv := cacheModes[2].server(t, func(c *betterauth.Config) {
-				c.Session.CookieCache.Refresh, c.Session.CookieCache.RefreshAge = true, time.Minute
+				c.Session.CookieCache.Refresh, c.Session.CookieCache.RefreshAge = betterauth.On, time.Minute
 			})
-			if !strings.Contains(srv.logs.String(), "CookieCache.Refresh") || srv.Config().Session.CookieCache.Refresh {
+			if !strings.Contains(srv.logs.String(), "CookieCache.Refresh") || srv.Config().Session.CookieCache.Refresh != betterauth.Off {
 				t.Error("the option was not turned off with a warning")
 			}
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			time.Sleep(4*time.Minute + 30*time.Second)
 			if r := browser.Get(t, "/get-session"); len(r.Cookies()) != 0 || string(r.Body) == "null" {
 				t.Errorf("%s, cookies %v", r.Body, r.Cookies())
@@ -555,7 +569,7 @@ func TestCookieCacheTurnedOff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := betterauthtest.New(t, configure(tc.enabled))
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			r := srv.Client().Get(t, "/get-session"+tc.query, betterauthtest.WithHeader("Cookie", "custom.session_token="+browser.Cookie("custom.session_token")+"; "+stale))
 			if string(r.Body) == "null" {
 				t.Error("signed out")
@@ -597,20 +611,19 @@ func TestSessionReader(t *testing.T) {
 				srv := m.server(t, hiddenColumns, func(c *betterauth.Config) {
 					c.BaseURL = "https://auth.test"
 					c.Session.ExpiresIn = 10 * time.Minute
-					c.Session.CookieCache.MaxAge = 20 * time.Minute
+					c.Session.CookieCache.ExpiresIn = 20 * time.Minute
 				})
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				req := requestOf(t, browser)
-				reader := m.reader(srv)
-				if s, err := reader.Read(req); s != nil || err != nil {
+				if s, err := m.reader(t, srv).Read(req); s != nil || err != nil {
 					t.Errorf("an insecure reader found a __Secure- cookie: %+v, %v", s, err)
 				}
-				reader.Secure = true
+				reader := m.reader(t, srv, func(c *betterauth.SessionReaderConfig) { c.Secure = true })
 				s, err := reader.Read(req)
 				if err != nil || s == nil {
 					t.Fatalf("session %+v, %v", s, err)
 				}
-				if s.User.Email != betterauthtest.TestUser.Email || s.Session.Extra["role"] != "reader" || s.Session.Extra["level"] != 7.0 {
+				if s.User.Email != betterauthtest.TestUser().Email || s.Session.Extra["role"] != "reader" || s.Session.Extra["level"] != 7.0 {
 					t.Errorf("session %+v", s)
 				}
 				for _, name := range []string{"sensitiveData", "taxNumber"} {
@@ -634,9 +647,9 @@ func TestSessionReader(t *testing.T) {
 		t.Run("cache window", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv := m.server(t)
-				req := requestOf(t, srv.SignedIn(t))
+				req := requestOf(t, srv.SignIn(t))
 				time.Sleep(5*time.Minute + 16*time.Second) // with the leeway of tokens
-				if s, err := m.reader(srv).Read(req); s != nil || err != nil {
+				if s, err := m.reader(t, srv).Read(req); s != nil || err != nil {
 					t.Errorf("after the window: %+v, %v", s, err)
 				}
 			})
@@ -644,7 +657,7 @@ func TestSessionReader(t *testing.T) {
 	})
 	t.Run("nothing to read", func(t *testing.T) {
 		t.Parallel()
-		reader := betterauth.SessionReader{Secret: betterauthtest.Secret}
+		reader := newReader(t, betterauth.SessionReaderConfig{Secret: betterauthtest.Secret})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		for _, value := range []string{"", "other=1", dataCookie + "=", dataCookie + "=invalid"} {
 			req.Header.Set("Cookie", value)
@@ -653,13 +666,14 @@ func TestSessionReader(t *testing.T) {
 			}
 		}
 	})
-	t.Run("no secret", func(t *testing.T) {
+	t.Run("mistakes", func(t *testing.T) {
 		t.Parallel()
-		for _, m := range cacheModes[:3] {
-			srv := m.server(t)
-			reader := betterauth.SessionReader{Strategy: m.strategy}
-			if s, err := reader.Read(requestOf(t, srv.SignedIn(t))); s != nil || err == nil {
-				t.Errorf("%s: %+v, %v", m.name, s, err)
+		for name, c := range map[string]betterauth.SessionReaderConfig{
+			"no secret": {}, "no keys": {Strategy: betterauth.CacheJWT},
+			"keys for another strategy": {Strategy: betterauth.CacheJWE, Keys: newCacheSigner(t).key},
+		} {
+			if _, err := betterauth.NewSessionReader(c); err == nil {
+				t.Errorf("%s: no error", name)
 			}
 		}
 	})
@@ -672,9 +686,10 @@ func TestSessionReader(t *testing.T) {
 			User:      betterauth.User{ID: "u", Email: "u@test.com"},
 			UpdatedAt: now.UnixMilli(),
 		}
-		read := func(token string, r betterauth.SessionReader) bool {
+		read := func(token string, c betterauth.SessionReaderConfig) bool {
 			t.Helper()
-			r.Strategy, r.Keys = betterauth.CacheJWT, cmpKeys(r.Keys, p.key)
+			c.Strategy, c.Keys = betterauth.CacheJWT, cmpKeys(c.Keys, p.key)
+			r := newReader(t, c)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 			req.Header.Set("Cookie", dataCookie+"="+token)
 			got, err := r.Read(req)
@@ -687,13 +702,13 @@ func TestSessionReader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !read(good, betterauth.SessionReader{}) || !read(good, betterauth.SessionReader{Issuer: "https://auth.test"}) {
+		if !read(good, betterauth.SessionReaderConfig{}) || !read(good, betterauth.SessionReaderConfig{Issuer: "https://auth.test"}) {
 			t.Error("a valid token was refused")
 		}
-		if read(good, betterauth.SessionReader{Issuer: "https://other.test"}) || read(good, betterauth.SessionReader{Audience: "other"}) {
+		if read(good, betterauth.SessionReaderConfig{Issuer: "https://other.test"}) || read(good, betterauth.SessionReaderConfig{Audience: "other"}) {
 			t.Error("issuer or audience is not checked")
 		}
-		if read(good, betterauth.SessionReader{Keys: newCacheSigner(t).key}) {
+		if read(good, betterauth.SessionReaderConfig{Keys: newCacheSigner(t).key}) {
 			t.Error("another key set verified the token")
 		}
 		for name, claims := range map[string][3]string{
@@ -705,7 +720,7 @@ func TestSessionReader(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if read(token, betterauth.SessionReader{}) {
+			if read(token, betterauth.SessionReaderConfig{}) {
 				t.Errorf("%s was accepted", name)
 			}
 		}
@@ -724,7 +739,7 @@ func cmpKeys(a, b jose.KeySource) jose.KeySource {
 func TestCookieCacheTextIsSigned(t *testing.T) {
 	t.Parallel()
 	srv := cacheModes[0].server(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	raw, err := base64.RawURLEncoding.DecodeString(browser.Cookie(dataCookie))
 	if err != nil {
 		t.Fatal(err)
@@ -752,13 +767,13 @@ func TestCookieCacheIncompletePayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	value, err := cookie.SealCompact(keys, map[string]any{"session": map[string]any{"token": "x"}, "updatedAt": 1}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	browser.SetCookie(dataCookie, value)
-	if s := currentSession(t, browser, ""); s == nil || s.User["email"] != betterauthtest.TestUser.Email {
+	if s := currentSession(t, browser, ""); s == nil || s.User["email"] != betterauthtest.TestUser().Email {
 		t.Errorf("session %+v", s)
 	}
 	if !strings.Contains(srv.logs.String(), "incomplete") || strings.Contains(srv.logs.String(), value) {
@@ -772,7 +787,7 @@ func TestSessionToken(t *testing.T) {
 		baseURL, prefix string
 	}{"http": {"http://localhost:3000", ""}, "https": {"https://auth.test", ""}, "prefix": {"https://auth.test", "custom"}} {
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.BaseURL, c.Advanced.Cookies.Prefix = tc.baseURL, tc.prefix })
-		req := requestOf(t, srv.SignedIn(t))
+		req := requestOf(t, srv.SignIn(t))
 		token := betterauth.SessionToken(req, tc.prefix)
 		if value, _, ok := strings.Cut(token, "."); !ok || sessionGone(t, srv, value) {
 			t.Errorf("%s: token %q", name, token)
@@ -790,10 +805,12 @@ func TestSessionCookieAttributes(t *testing.T) {
 		secure    bool
 		domain    string
 	}{
-		"http":        {func(*betterauth.Config) {}, false, ""},
-		"https":       {func(c *betterauth.Config) { c.BaseURL = "https://example.com" }, true, ""},
-		"forced":      {func(c *betterauth.Config) { c.Advanced.Cookies.Secure = true }, true, ""},
-		"prevented":   {func(c *betterauth.Config) { c.BaseURL, c.Advanced.Cookies.Insecure = "https://example.com", true }, false, ""},
+		"http":   {func(*betterauth.Config) {}, false, ""},
+		"https":  {func(c *betterauth.Config) { c.BaseURL = "https://example.com" }, true, ""},
+		"forced": {func(c *betterauth.Config) { c.Advanced.Cookies.Secure = betterauth.On }, true, ""},
+		"prevented": {func(c *betterauth.Config) {
+			c.BaseURL, c.Advanced.Cookies.Secure = "https://example.com", betterauth.Off
+		}, false, ""},
 		"no base URL": {func(c *betterauth.Config) { c.BaseURL = "" }, true, ""},
 		"domain": {func(c *betterauth.Config) {
 			c.Advanced.Cookies.CrossSubDomain, c.Advanced.Cookies.Domain = true, "example.com"
@@ -802,7 +819,7 @@ func TestSessionCookieAttributes(t *testing.T) {
 			c.BaseURL, c.Advanced.Cookies.CrossSubDomain = "https://auth.example.com", true
 		}, true, "auth.example.com"},
 		"dynamic base URL": {func(c *betterauth.Config) {
-			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"a.example.com", "b.example.com"}, Protocol: "https"}
+			c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"a.example.com", "b.example.com"}, Protocol: "https"}
 			c.Advanced.Cookies.CrossSubDomain = true
 		}, true, "a.example.com"},
 	} {
@@ -810,7 +827,7 @@ func TestSessionCookieAttributes(t *testing.T) {
 			t.Parallel()
 			srv := betterauthtest.New(t, tc.configure, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = true })
 			auth := srv.Auth
-			in := betterauth.SignInEmailInput{Email: betterauthtest.TestUser.Email, Password: betterauthtest.TestUser.Password}
+			in := betterauth.SignInEmailInput{Email: betterauthtest.TestUser().Email, Password: betterauthtest.TestUser().Password}
 			var header http.Header
 			if _, err := auth.API.SignInEmail.Call(t.Context(), in, betterauth.WithHeader(http.Header{"Host": {hostOf(srv.BaseURL)}}), betterauth.WithResponseHeader(&header)); err != nil {
 				t.Fatal(err)
@@ -852,10 +869,12 @@ func TestSessionAccountCookie(t *testing.T) {
 		c.Session.CookieCache.Enabled = true
 		c.Account.StoreInCookie = true
 		c.Account.Table.Extra = []*db.Column{{Name: "tenant", Kind: db.KindString, Nullable: true}}
-		c.Hooks.Before = func(ctx context.Context, r *betterauth.Request) error { return seen.Record(ctx, r.AccountCookie()) }
+		c.Hooks.Before = func(ctx context.Context, r *betterauth.Request) error {
+			return seen.Record(ctx, r.OAuth().AccountCookie())
+		}
 		c.Hooks.After = func(ctx context.Context, r *betterauth.Request) error {
 			if owner := r.Header.Get("X-Link"); owner != "" {
-				return r.SetAccountCookie(&betterauth.Account{
+				return r.OAuth().SetAccountCookie(&betterauth.Account{
 					ID: "a1", ProviderID: "google", AccountID: "42", UserID: owner, AccessToken: &access, RefreshToken: &refresh, AccessTokenExpiresAt: &expires,
 					Extra: db.Values{"tenant": "t1"},
 				})
@@ -864,7 +883,7 @@ func TestSessionAccountCookie(t *testing.T) {
 		}
 	}
 	srv := betterauthtest.New(t, plugin)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	userID := currentSession(t, browser, "").User["id"].(string)
 
 	r := browser.Get(t, "/get-session", betterauthtest.WithHeader("X-Link", userID))
@@ -910,10 +929,10 @@ func TestSessionAccountCookie(t *testing.T) {
 					return nil
 				}
 				fresh = s.UserID
-				return r.SetAccountCookie(&betterauth.Account{ID: "new", ProviderID: "google", AccountID: "43", UserID: s.UserID})
+				return r.OAuth().SetAccountCookie(&betterauth.Account{ID: "new", ProviderID: "google", AccountID: "43", UserID: s.UserID})
 			}
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		browser.SignUp(t, betterauthtest.Credentials{Name: "Eve", Email: "eve@test.com", Password: "password1234"}).Want(t, http.StatusOK)
 		currentSession(t, browser, "")
 		if got := seen.Last(t); got == nil || got.UserID != fresh {
@@ -922,7 +941,7 @@ func TestSessionAccountCookie(t *testing.T) {
 	})
 	t.Run("without a database it is not bound", func(t *testing.T) {
 		srv := betterauthtest.New(t, plugin, func(c *betterauth.Config) { c.Database, c.SecondaryStorage = nil, newSessionKV() })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		browser.Get(t, "/get-session", betterauthtest.WithHeader("X-Link", "id-in-another-process"))
 		if r := browser.Get(t, "/get-session?disableCookieCache=true"); browser.Cookie(name) == "" {
 			t.Errorf("the cookie was removed: %v", r.Cookies())
@@ -930,7 +949,7 @@ func TestSessionAccountCookie(t *testing.T) {
 	})
 	t.Run("off", func(t *testing.T) {
 		srv := betterauthtest.New(t, plugin, func(c *betterauth.Config) { c.Account.StoreInCookie = false })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		if r := browser.Get(t, "/get-session", betterauthtest.WithHeader("X-Link", "x")); browser.Cookie(name) != "" {
 			t.Errorf("cookies %v", r.Cookies())
 		}

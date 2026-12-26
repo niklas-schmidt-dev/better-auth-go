@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +85,7 @@ type Mail struct {
 
 // Storage is the form in which codes are stored. At most one of the forms may be
 // chosen. Codes that are hashed cannot be read again, see Config.Reuse and
-// Plugin.GetCode.
+// API.GetCode.
 type Storage struct {
 	// Hashed stores the SHA-256 hash.
 	Hashed bool
@@ -105,9 +104,9 @@ var (
 	ErrTooManyAttempts = betterauth.NewError("TOO_MANY_ATTEMPTS", "Too many attempts")
 )
 
-// Plugin is the email OTP plugin. Its fields are the endpoints. Those of codes
-// that were not mailed, CreateCode and GetCode, are only available in Go.
-type Plugin struct {
+// API holds the endpoints of the plugin. Those for codes that were not mailed,
+// CreateCode and GetCode, are only available in Go.
+type API struct {
 	// SendCode is the operation sendVerificationOTP.
 	SendCode *betterauth.Endpoint[SendCodeInput, betterauth.SuccessResult]
 	// CreateCode is the operation createVerificationOTP. It returns a new code
@@ -121,7 +120,7 @@ type Plugin struct {
 	// VerifyEmail is the operation verifyEmailOTP.
 	VerifyEmail *betterauth.Endpoint[VerifyEmailInput, *VerifyEmailResult]
 	// SignIn is the operation signInEmailOTP.
-	SignIn *betterauth.Endpoint[SignInInput, *SignInResult]
+	SignIn *betterauth.Endpoint[SignInInput, betterauth.SignInResult]
 	// RequestPasswordReset is the operation requestPasswordResetEmailOTP.
 	RequestPasswordReset *betterauth.Endpoint[RequestPasswordResetInput, betterauth.SuccessResult]
 	// ForgetPassword is the operation forgetPasswordEmailOTP, the former name of
@@ -135,9 +134,15 @@ type Plugin struct {
 	RequestEmailChange *betterauth.Endpoint[RequestEmailChangeInput, betterauth.SuccessResult]
 	// ChangeEmail is the operation changeEmailEmailOTP.
 	ChangeEmail *betterauth.Endpoint[ChangeEmailInput, betterauth.SuccessResult]
+}
+
+// Plugin is the email OTP plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config         Config
-	auth           *betterauth.Auth
 	codes          otp.Codes
 	warnDeprecated sync.Once
 }
@@ -151,49 +156,49 @@ func New(c Config) *Plugin {
 	c.RateLimitWindow = cmp.Or(c.RateLimitWindow, time.Minute)
 	p := &Plugin{config: c}
 	post := []string{http.MethodPost}
-	signedIn := []betterauth.Middleware{betterauth.RequireStoredSession}
-	p.SendCode = betterauth.NewEndpoint(betterauth.Spec{
+	signedIn := []betterauth.Middleware{betterauth.NeedStoredSession}
+	p.API.SendCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "sendVerificationOTP", Methods: post, Path: "/email-otp/send-verification-otp",
 		Use: []betterauth.Middleware{betterauth.CheckFormOrigin},
 		Doc: betterauth.Doc{OperationID: "sendEmailVerificationOTP", Description: "Send a verification OTP to an email"},
 	}, p.sendCode)
-	p.CreateCode = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CreateCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createVerificationOTP", Methods: post,
 		Doc: betterauth.Doc{OperationID: "createEmailVerificationOTP", Description: "Create a verification OTP for an email"},
 	}, p.createCode)
-	p.GetCode = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getVerificationOTP", Methods: []string{http.MethodGet},
 		Doc: betterauth.Doc{OperationID: "getEmailVerificationOTP", Description: "Get a verification OTP for an email"},
 	}, p.getCode)
-	p.CheckCode = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CheckCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "checkVerificationOTP", Methods: post, Path: "/email-otp/check-verification-otp",
 		Doc: betterauth.Doc{OperationID: "verifyEmailWithOTP", Description: "Verify an email with an OTP"},
 	}, p.checkCode)
-	p.VerifyEmail = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.VerifyEmail = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyEmailOTP", Methods: post, Path: "/email-otp/verify-email",
 		Doc: betterauth.Doc{Description: "Verify email with OTP"},
 	}, p.verifyEmail)
-	p.SignIn = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signInEmailOTP", Methods: post, Path: "/sign-in/email-otp",
 		Doc: betterauth.Doc{OperationID: "signInWithEmailOTP", Description: "Sign in with email and OTP"},
 	}, p.signIn)
-	p.RequestPasswordReset = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RequestPasswordReset = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "requestPasswordResetEmailOTP", Methods: post, Path: "/email-otp/request-password-reset",
 		Doc: betterauth.Doc{OperationID: "requestPasswordResetWithEmailOTP", Description: "Request password reset with email and OTP"},
 	}, p.requestPasswordReset)
-	p.ForgetPassword = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ForgetPassword = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "forgetPasswordEmailOTP", Methods: post, Path: "/forget-password/email-otp",
 		Doc: betterauth.Doc{OperationID: "forgetPasswordWithEmailOTP", Description: "Deprecated: Use /email-otp/request-password-reset instead."},
 	}, p.forgetPassword)
-	p.ResetPassword = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ResetPassword = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "resetPasswordEmailOTP", Methods: post, Path: "/email-otp/reset-password",
 		Doc: betterauth.Doc{OperationID: "resetPasswordWithEmailOTP", Description: "Reset password with email and OTP"},
 	}, p.resetPassword)
-	p.RequestEmailChange = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RequestEmailChange = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "requestEmailChangeEmailOTP", Methods: post, Path: "/email-otp/request-email-change", Use: signedIn,
 		Doc: betterauth.Doc{OperationID: "requestEmailChangeWithEmailOTP", Description: "Request email change with verification OTP sent to the new email"},
 	}, p.requestEmailChange)
-	p.ChangeEmail = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ChangeEmail = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "changeEmailEmailOTP", Methods: post, Path: "/email-otp/change-email", Use: signedIn,
 		Doc: betterauth.Doc{OperationID: "changeEmailWithEmailOTP", Description: "Verify new email with OTP and change the email if verification is successful"},
 	}, p.changeEmail)
@@ -208,8 +213,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.Digits < 0 {
 		return errors.New("Digits must not be negative")
 	}
-	p.auth = reg.Auth()
-	p.codes = otp.Codes{Auth: p.auth, Storage: otp.Storage(p.config.Storage), ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
+	p.codes = otp.Codes{Auth: p.Auth(), Storage: otp.Storage(p.config.Storage), ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
 	if err := p.codes.Storage.Validate(); err != nil {
 		return err
 	}
@@ -220,14 +224,8 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	} else if p.config.SendOnSignUp {
 		reg.After(func(r *betterauth.Request) bool { return strings.HasPrefix(r.Path, "/sign-up") }, p.sendAfterSignUp)
 	}
-	reg.Endpoints(p.SendCode, p.CreateCode, p.GetCode, p.CheckCode, p.VerifyEmail, p.SignIn, p.RequestPasswordReset,
-		p.ForgetPassword, p.ResetPassword, p.RequestEmailChange, p.ChangeEmail)
-	limited := []string{
-		p.SendCode.Info().Path, p.CheckCode.Info().Path, p.VerifyEmail.Info().Path, p.SignIn.Info().Path,
-		p.RequestPasswordReset.Info().Path, p.ResetPassword.Info().Path, p.ForgetPassword.Info().Path,
-		p.RequestEmailChange.Info().Path, p.ChangeEmail.Info().Path,
-	}
-	reg.RateLimit(func(path string) bool { return slices.Contains(limited, path) }, p.config.RateLimitWindow, p.config.RateLimitMax)
+	reg.Endpoints(&p.API)
+	reg.RateLimit(betterauth.Paths("/email-otp/**", "/sign-in/email-otp", "/forget-password/email-otp"), betterauth.RateLimitRule{Window: p.config.RateLimitWindow, Max: p.config.RateLimitMax})
 	reg.Errors(ErrExpired, ErrInvalid, ErrTooManyAttempts)
 	return nil
 }

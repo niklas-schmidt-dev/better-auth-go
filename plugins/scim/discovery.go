@@ -50,15 +50,6 @@ type AuthenticationScheme struct {
 	Primary     bool   `json:"primary"`
 }
 
-// DiscoveryAPI holds the endpoints that describe the server. They are public.
-type DiscoveryAPI struct {
-	ServiceProviderConfig *betterauth.Endpoint[betterauth.None, *ServiceProviderConfig]
-	ListSchemas           *betterauth.Endpoint[betterauth.None, *List[*Schema]]
-	GetSchema             *betterauth.Endpoint[SchemaInput, *Schema]
-	ListResourceTypes     *betterauth.Endpoint[betterauth.None, *List[*ResourceType]]
-	GetResourceType       *betterauth.Endpoint[ResourceTypeInput, *ResourceType]
-}
-
 // SchemaInput names a schema by its URI.
 type SchemaInput struct {
 	SchemaID string `path:"schemaId"`
@@ -78,24 +69,22 @@ func spec(name, method, path, description string, use ...betterauth.Middleware) 
 	}
 }
 
-func newDiscoveryAPI() DiscoveryAPI {
-	return DiscoveryAPI{
-		ServiceProviderConfig: betterauth.NewEndpoint(
-			spec("getSCIMServiceProviderConfig", http.MethodGet, "/ServiceProviderConfig", "Describes the SCIM protocol features supported by this service provider."),
-			serviceProviderConfig),
-		ListSchemas: betterauth.NewEndpoint(
-			spec("getSCIMSchemas", http.MethodGet, "/Schemas", "Lists the resource schemas supported by this SCIM service provider."),
-			listSchemas),
-		GetSchema: betterauth.NewEndpoint(
-			spec("getSCIMSchema", http.MethodGet, "/Schemas/{schemaId}", "Returns one resource schema supported by this SCIM service provider."),
-			getSchema),
-		ListResourceTypes: betterauth.NewEndpoint(
-			spec("getSCIMResourceTypes", http.MethodGet, "/ResourceTypes", "Lists the resource types supported by this SCIM service provider."),
-			listResourceTypes),
-		GetResourceType: betterauth.NewEndpoint(
-			spec("getSCIMResourceType", http.MethodGet, "/ResourceTypes/{resourceTypeId}", "Returns one resource type supported by this SCIM service provider."),
-			getResourceType),
-	}
+func (p *Plugin) discoveryEndpoints() {
+	p.API.ServiceProviderConfig = betterauth.NewEndpoint(
+		spec("getSCIMServiceProviderConfig", http.MethodGet, "/ServiceProviderConfig", "Describes the SCIM protocol features supported by this service provider."),
+		serviceProviderConfig)
+	p.API.ListSchemas = betterauth.NewEndpoint(
+		spec("getSCIMSchemas", http.MethodGet, "/Schemas", "Lists the resource schemas supported by this SCIM service provider."),
+		listSchemas)
+	p.API.GetSchema = betterauth.NewEndpoint(
+		spec("getSCIMSchema", http.MethodGet, "/Schemas/{schemaId}", "Returns one resource schema supported by this SCIM service provider."),
+		getSchema)
+	p.API.ListResourceTypes = betterauth.NewEndpoint(
+		spec("getSCIMResourceTypes", http.MethodGet, "/ResourceTypes", "Lists the resource types supported by this SCIM service provider."),
+		listResourceTypes)
+	p.API.GetResourceType = betterauth.NewEndpoint(
+		spec("getSCIMResourceType", http.MethodGet, "/ResourceTypes/{resourceTypeId}", "Returns one resource type supported by this SCIM service provider."),
+		getResourceType)
 }
 
 func serviceProviderConfig(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*ServiceProviderConfig, error) {

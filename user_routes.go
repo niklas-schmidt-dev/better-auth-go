@@ -16,15 +16,8 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-type userAPI struct {
-	UpdateUser         *Endpoint[UpdateUserInput, StatusResult]
-	ChangeEmail        *Endpoint[ChangeEmailInput, StatusResult]
-	DeleteUser         *Endpoint[DeleteUserInput, DeleteUserResult]
-	DeleteUserCallback *Endpoint[DeleteUserCallbackInput, DeleteUserResult]
-}
-
-// UpdateUserInput is the input of API.UpdateUser. Fields that are not set stay
-// as they are.
+// UpdateUserInput holds new values for the current user, see [API.UpdateUser].
+// Fields that are not set stay as they are.
 type UpdateUserInput struct {
 	_ struct{} `check:"record"`
 	// Name must not be null.
@@ -34,15 +27,17 @@ type UpdateUserInput struct {
 	Extra map[string]any `json:",embed"`
 }
 
-// ChangeEmailInput is the input of API.ChangeEmail.
+// ChangeEmailInput is a new address for the current user, see
+// [API.ChangeEmail]. If it is taken, the answer does not say so.
 type ChangeEmailInput struct {
 	NewEmail string `json:"newEmail" check:"email" doc:"The new email address to set must be a valid email address"`
 	// CallbackURL is where the mailed link leads.
 	CallbackURL string `json:"callbackURL" check:"optional" doc:"The URL to redirect to after email verification"`
 }
 
-// DeleteUserInput is the input of API.DeleteUser. A user without a recent
-// sign-in has to give the password or the token from the mail.
+// DeleteUserInput confirms the deletion of the current user, see
+// [API.DeleteUser]. Without a recent sign-in it takes the password or the token
+// from the mail.
 type DeleteUserInput struct {
 	// CallbackURL is where the mailed link leads after the deletion.
 	CallbackURL string `json:"callbackURL" check:"optional" doc:"The callback URL to redirect to after the user is deleted"`
@@ -50,14 +45,15 @@ type DeleteUserInput struct {
 	Token       string `json:"token" check:"optional" doc:"The token to delete the user is required"`
 }
 
-// DeleteUserCallbackInput is the input of API.DeleteUserCallback, the target of
-// the mailed link.
+// DeleteUserCallbackInput is the query of the mailed link, see
+// [API.DeleteUserCallback].
 type DeleteUserCallbackInput struct {
 	Token       string `query:"token" doc:"The token to verify the deletion request"`
 	CallbackURL string `query:"callbackURL" check:"optional" doc:"The URL to redirect to after deletion"`
 }
 
-// DeleteUserResult is the output of API.DeleteUser and API.DeleteUserCallback.
+// DeleteUserResult tells whether the user is gone or has to open a mailed link,
+// see [API.DeleteUser].
 type DeleteUserResult struct {
 	Success bool `json:"success" doc:"Indicates if the operation was successful"`
 	// Message is "User deleted" or "Verification email sent".
@@ -66,35 +62,33 @@ type DeleteUserResult struct {
 
 var userDeleted = DeleteUserResult{Success: true, Message: "User deleted"}
 
-func newUserAPI(a *Auth) userAPI {
-	return userAPI{
-		UpdateUser: NewEndpoint(Spec{
-			Name: "updateUser", Methods: []string{http.MethodPost}, Path: "/update-user",
-			Use: []Middleware{RequireSession},
-			Doc: Doc{Description: "Update the current user"},
-		}, a.updateUser),
-		ChangeEmail: NewEndpoint(Spec{
-			Name: "changeEmail", Methods: []string{http.MethodPost}, Path: "/change-email",
-			Use: []Middleware{RequireStoredSession},
-		}, a.changeEmail),
-		DeleteUser: NewEndpoint(Spec{
-			Name: "deleteUser", Methods: []string{http.MethodPost}, Path: "/delete-user",
-			Use: []Middleware{RequireStoredSession},
-			Doc: Doc{Description: "Delete the user"},
-		}, a.deleteUser),
-		DeleteUserCallback: NewEndpoint(Spec{
-			Name: "deleteUserCallback", Methods: []string{http.MethodGet}, Path: "/delete-user/callback",
-			Use: []Middleware{CheckRedirects(func(r *Request) []string {
-				return []string{r.Input().(*DeleteUserCallbackInput).CallbackURL}
-			})},
-			Doc: Doc{Description: "Callback to complete user deletion with verification token"},
-		}, a.deleteUserCallback),
-	}
+func (a *Auth) userEndpoints(api *API) {
+	api.UpdateUser = NewEndpoint(Spec{
+		Name: "updateUser", Methods: []string{http.MethodPost}, Path: "/update-user",
+		Use: []Middleware{NeedSession},
+		Doc: Doc{Description: "Update the current user"},
+	}, a.updateUser)
+	api.ChangeEmail = NewEndpoint(Spec{
+		Name: "changeEmail", Methods: []string{http.MethodPost}, Path: "/change-email",
+		Use: []Middleware{NeedStoredSession},
+	}, a.changeEmail)
+	api.DeleteUser = NewEndpoint(Spec{
+		Name: "deleteUser", Methods: []string{http.MethodPost}, Path: "/delete-user",
+		Use: []Middleware{NeedStoredSession},
+		Doc: Doc{Description: "Delete the user"},
+	}, a.deleteUser)
+	api.DeleteUserCallback = NewEndpoint(Spec{
+		Name: "deleteUserCallback", Methods: []string{http.MethodGet}, Path: "/delete-user/callback",
+		Use: []Middleware{CheckRedirects(func(r *Request) []string {
+			return []string{r.Input().(*DeleteUserCallbackInput).CallbackURL}
+		})},
+		Doc: Doc{Description: "Callback to complete user deletion with verification token"},
+	}, a.deleteUserCallback)
 }
 
 func (a *Auth) updateUser(ctx context.Context, r *Request, in *UpdateUserInput) (StatusResult, error) {
 	if js.Bool(in.Extra["email"]) {
-		return StatusResult{}, ErrEmailCanNotBeUpdated.With(http.StatusBadRequest)
+		return StatusResult{}, ErrEmailCanNotBeUpdated.WithStatus(http.StatusBadRequest)
 	}
 	columns, err := a.conn.ExtraColumns[User]()
 	if err != nil {
@@ -106,10 +100,10 @@ func (a *Auth) updateUser(ctx context.Context, r *Request, in *UpdateUserInput) 
 	}
 	name, named := in.Name.Get()
 	if in.Name.IsNull() {
-		return StatusResult{}, ErrValidationError.With(http.StatusBadRequest).WithMessage("[body.name] Invalid input: expected string, received null")
+		return StatusResult{}, ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage("[body.name] Invalid input: expected string, received null")
 	}
 	if !named && !in.Image.Present() && len(extra) == 0 {
-		return StatusResult{}, Status(http.StatusBadRequest, "No fields to update")
+		return StatusResult{}, StatusError(http.StatusBadRequest, "No fields to update")
 	}
 	set := db.Patch(maps.Clone(extra))
 	if named {
@@ -154,21 +148,21 @@ func (a *Auth) changeEmail(ctx context.Context, r *Request, in *ChangeEmailInput
 	cfg := &a.config.User.ChangeEmail
 	if !cfg.Enabled {
 		a.log.ErrorContext(ctx, "Change email is disabled, set Config.User.ChangeEmail.Enabled")
-		return StatusResult{}, ErrChangeEmailDisabled.With(http.StatusBadRequest)
+		return StatusResult{}, ErrChangeEmailDisabled.WithStatus(http.StatusBadRequest)
 	}
 	current := *r.Session()
 	user := current.User
 	newEmail := strings.ToLower(in.NewEmail)
 	if newEmail == user.Email {
 		a.log.WarnContext(ctx, "Email is the same")
-		return StatusResult{}, Status(http.StatusBadRequest, "Email is the same")
+		return StatusResult{}, StatusError(http.StatusBadRequest, "Email is the same")
 	}
 	// Decided before looking for the address, since the answer must not depend
 	// on whether it is taken.
 	atOnce := !user.EmailVerified && cfg.UpdateWithoutVerification
 	if !atOnce && a.config.EmailVerification.Send == nil {
 		a.log.ErrorContext(ctx, "Verification email isn't enabled, set Config.EmailVerification.Send")
-		return StatusResult{}, Status(http.StatusBadRequest, "Verification email isn't enabled")
+		return StatusResult{}, StatusError(http.StatusBadRequest, "Verification email isn't enabled")
 	}
 	done := StatusResult{Status: true}
 	token := EmailToken{Email: user.Email, NewEmail: newEmail, UserID: user.ID}
@@ -219,7 +213,7 @@ func (a *Auth) deleteUser(ctx context.Context, r *Request, in *DeleteUserInput) 
 	cfg := &a.config.User.DeleteUser
 	if !cfg.Enabled {
 		a.log.ErrorContext(ctx, "Delete user is disabled, set Config.User.DeleteUser.Enabled")
-		return DeleteUserResult{}, Status(http.StatusNotFound, "")
+		return DeleteUserResult{}, StatusError(http.StatusNotFound, "")
 	}
 	current := r.Session()
 	user := &current.User
@@ -232,12 +226,12 @@ func (a *Auth) deleteUser(ctx context.Context, r *Request, in *DeleteUserInput) 
 			return DeleteUserResult{}, err
 		}
 		if hash == "" {
-			return DeleteUserResult{}, ErrCredentialAccountNotFound.With(http.StatusBadRequest)
+			return DeleteUserResult{}, ErrCredentialAccountNotFound.WithStatus(http.StatusBadRequest)
 		}
 		if ok, err := a.hasher.Verify(ctx, hash, in.Password); err != nil {
 			return DeleteUserResult{}, err
 		} else if !ok {
-			return DeleteUserResult{}, ErrInvalidPassword.With(http.StatusBadRequest)
+			return DeleteUserResult{}, ErrInvalidPassword.WithStatus(http.StatusBadRequest)
 		}
 	}
 	if in.Token != "" {
@@ -246,8 +240,8 @@ func (a *Auth) deleteUser(ctx context.Context, r *Request, in *DeleteUserInput) 
 	if cfg.SendVerification != nil {
 		return DeleteUserResult{Success: true, Message: "Verification email sent"}, a.sendDeletionMail(ctx, r, user, in.CallbackURL)
 	}
-	if fresh := a.config.Session.FreshAge; in.Password == "" && fresh != 0 && time.Since(current.Session.CreatedAt) >= fresh {
-		return DeleteUserResult{}, ErrSessionExpired.With(http.StatusBadRequest)
+	if in.Password == "" && !a.fresh(&current.Session) {
+		return DeleteUserResult{}, ErrSessionExpired.WithStatus(http.StatusBadRequest)
 	}
 	return userDeleted, a.deleteCurrentUser(ctx, r, user)
 }
@@ -259,7 +253,7 @@ func (a *Auth) sendDeletionMail(ctx context.Context, r *Request, user *User, cal
 		Identifier: deleteIdentifier + token, Value: user.ID, ExpiresAt: time.Now().Add(cfg.TokenExpiresIn),
 	})
 	if errors.Is(err, ErrCancelWrite) {
-		return ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+		return ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return err
@@ -281,7 +275,7 @@ func (a *Auth) deleteUserCallback(ctx context.Context, r *Request, in *DeleteUse
 		return DeleteUserResult{}, err
 	}
 	if current == nil {
-		return DeleteUserResult{}, ErrFailedToGetUserInfo.With(http.StatusNotFound)
+		return DeleteUserResult{}, ErrFailedToGetUserInfo.WithStatus(http.StatusNotFound)
 	}
 	if err := a.deleteUserWithToken(ctx, r, &current.User, in.Token); err != nil {
 		return DeleteUserResult{}, err
@@ -297,7 +291,7 @@ func (a *Auth) deleteUserCallback(ctx context.Context, r *Request, in *DeleteUse
 func (a *Auth) deleteUserWithToken(ctx context.Context, r *Request, user *User, token string) error {
 	v, err := a.Verifications.Take(ctx, deleteIdentifier+token)
 	if errors.Is(err, db.ErrNotFound) || err == nil && v.Value != user.ID {
-		return ErrInvalidToken.With(http.StatusNotFound)
+		return ErrInvalidToken.WithStatus(http.StatusNotFound)
 	}
 	if err != nil {
 		return err
@@ -317,7 +311,7 @@ func (a *Auth) deleteCurrentUser(ctx context.Context, r *Request, user *User) er
 	}
 	// A hook can cancel the deletion.
 	if _, err := a.Users.Get(ctx, user.ID); err == nil {
-		return ErrFailedToDeleteUser.With(http.StatusBadRequest)
+		return ErrFailedToDeleteUser.WithStatus(http.StatusBadRequest)
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return err
 	}

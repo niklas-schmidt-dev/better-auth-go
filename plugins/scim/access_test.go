@@ -205,7 +205,7 @@ func TestProjectionFails(t *testing.T) {
 	wantError(t, f.send(t, "PATCH", "/Groups/"+group, patch(add("members", refs(id)))), 500, "", "SCIM role mapping failed")
 	mapErr, existsErr = nil, boom
 	wantError(t, f.send(t, "PATCH", "/Groups/"+group, patch(add("members", refs(id)))), 500, "", "SCIM role validation failed")
-	existsErr = betterauth.Status(409, "Not now")
+	existsErr = betterauth.StatusError(409, "Not now")
 	wantError(t, f.send(t, "PATCH", "/Groups/"+group, patch(add("members", refs(id)))), 409, "", "Not now")
 
 	if u, a, m, s := len(rows[scim.UserRow](t, f)), len(rows[betterauth.User](t, f)), len(rows[scim.MemberRow](t, f)), len(rows[scim.SubjectRow](t, f)); u != 1 || a != 1 || m != 0 || s != 1 {
@@ -216,7 +216,7 @@ func TestProjectionFails(t *testing.T) {
 
 func decommission(t testing.TB, f *fixture, connection, domain string) *scim.DecommissionResult {
 	t.Helper()
-	res, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: connection, ProvisioningDomainID: domain})
+	res, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: connection, ProvisioningDomainID: domain})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestDecommission(t *testing.T) {
 
 	// The other connection goes on, and nothing brings the retired one back.
 	other.patch(t, "/Users/"+second, replace("displayName", "New"))
-	if _, err := f.scim.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "acme"}); err != nil {
+	if _, err := f.scim.API.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := roles(rows[scim.GrantRow](t, f)); !slices.Equal(got, []string{"editor"}) {
@@ -294,7 +294,7 @@ func TestDecommissionWithoutProjection(t *testing.T) {
 	if s := row[scim.SubjectRow](t, f); s.ProfileSourceID != nil || len(rows[betterauth.Session](t, f)) != 0 || len(rows[scim.GrantRow](t, f)) != 0 || len(rows[scim.UserRow](t, f)) != 1 {
 		t.Errorf("subject %+v", s)
 	}
-	if _, err := f.scim.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "workforce"}); err == nil || !strings.Contains(err.Error(), "Projection is not set") {
+	if _, err := f.scim.API.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "workforce"}); err == nil || !strings.Contains(err.Error(), "Projection is not set") {
 		t.Errorf("Reconcile: %v", err)
 	}
 }
@@ -302,7 +302,7 @@ func TestDecommissionWithoutProjection(t *testing.T) {
 func TestDecommissionUnused(t *testing.T) {
 	t.Parallel()
 	f := start(t, scim.Config{})
-	_, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"})
+	_, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"})
 	if !errors.Is(err, scim.ErrUnknownConnection) || len(rows[scim.ConnectionRow](t, f)) != 0 {
 		t.Errorf("without a domain: %v", err)
 	}
@@ -313,14 +313,14 @@ func TestDecommissionUnused(t *testing.T) {
 	if again := decommission(t, f, "workforce", "workforce"); !equal(again, res) || !equal(decommission(t, f, "workforce", ""), res) {
 		t.Errorf("again: %+v", again)
 	}
-	if _, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce", ProvisioningDomainID: "elsewhere"}); !errors.Is(err, scim.ErrDomainMismatch) {
+	if _, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce", ProvisioningDomainID: "elsewhere"}); !errors.Is(err, scim.ErrDomainMismatch) {
 		t.Errorf("another domain: %v", err)
 	}
 	f.send(t, "GET", "/Users", nil).Want(t, 401)
 
 	f.as(otherToken).get(t, "/Users")
 	before := row[scim.ConnectionRow](t, f, db.Eq("connectionId", "other"))
-	if _, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "other", ProvisioningDomainID: "elsewhere"}); !errors.Is(err, scim.ErrDomainMismatch) {
+	if _, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "other", ProvisioningDomainID: "elsewhere"}); !errors.Is(err, scim.ErrDomainMismatch) {
 		t.Errorf("another domain: %v", err)
 	}
 	if after := row[scim.ConnectionRow](t, f, db.Eq("connectionId", "other")); !equal(after, before) {
@@ -357,7 +357,7 @@ func TestDecommissionInBatches(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"})
+	_, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "workforce"})
 	if e, ok := asSCIM(err); !ok || e.Detail != "SCIM projection reconciliation failed" {
 		t.Fatalf("got %v", err)
 	}
@@ -384,7 +384,7 @@ func TestReconcileInBatches(t *testing.T) {
 	app := &recorder{}
 	f := start(t, scim.Config{Projection: scim.Projection{Reconcile: app.reconcile}})
 	ids := f.domain(t, "workforce", "acme", 51)
-	res, err := f.scim.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: " acme "})
+	res, err := f.scim.API.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: " acme "})
 	if err != nil || *res != (scim.ReconcileResult{ProvisioningDomainID: "acme", ReconciledUsers: 51, Batches: 2}) {
 		t.Errorf("got %+v, %v", res, err)
 	}
@@ -392,11 +392,11 @@ func TestReconcileInBatches(t *testing.T) {
 		t.Errorf("reconciled %v", got)
 	}
 	for _, e := range f.Endpoints() {
-		if s := e.Info(); (s.Name == "reconcileSCIMProjection" || strings.Contains(s.Name, "ecommissionSCIM") || strings.Contains(s.Name, "SCIMManaged")) && s.Path != "" {
+		if s := e.Describe(); (s.Name == "reconcileSCIMProjection" || strings.Contains(s.Name, "ecommissionSCIM") || strings.Contains(s.Name, "SCIMManaged")) && s.Path != "" {
 			t.Errorf("%s is reachable at %s", s.Name, s.Path)
 		}
 	}
-	if res, err := f.scim.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "empty"}); err != nil || res.Batches != 0 {
+	if res, err := f.scim.API.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "empty"}); err != nil || res.Batches != 0 {
 		t.Errorf("an empty domain: %+v, %v", res, err)
 	}
 }
@@ -478,7 +478,7 @@ func TestTakeoverWaits(t *testing.T) {
 	t.Parallel()
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	f := startWith(t, betterauthtest.Options{Database: "postgres", NoTestUser: true}, configure(scim.Config{Projection: scim.Projection{Reconcile: func(context.Context, scim.AccessState) error {
+	f := startWith(t, betterauthtest.Options{Database: "postgres", DisableTestUser: true}, configure(scim.Config{Projection: scim.Projection{Reconcile: func(context.Context, scim.AccessState) error {
 		if calls.Add(1) == 1 {
 			close(started)
 			<-release
@@ -580,7 +580,7 @@ func TestFence(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.send(t, "GET", "/Users", nil).Want(t, 401)
-		if _, err := f.scim.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "workforce"}); err != nil {
+		if _, err := f.scim.API.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: "workforce"}); err != nil {
 			t.Fatal(err)
 		}
 		if n := len(rows[scim.GrantRow](t, f)); n != 0 {

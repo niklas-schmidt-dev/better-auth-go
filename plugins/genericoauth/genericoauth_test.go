@@ -22,6 +22,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/genericoauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 const (
@@ -72,7 +73,7 @@ func start(t *testing.T, idp *betterauthtest.IdentityProvider, providers []gener
 		if idp != nil {
 			network(c).Add(idp)
 		}
-		c.Plugins = append(c.Plugins, genericoauth.New(providers...))
+		c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.Config{Providers: providers}))
 	}}, more...)...)
 }
 
@@ -233,7 +234,7 @@ func TestRedirectURI(t *testing.T) {
 			t.Parallel()
 			srv := start(t, newIDP(), one(plain()), func(c *betterauth.Config) {
 				c.BaseURL, c.BasePath = "", test.basePath
-				c.DynamicBaseURL = &betterauth.DynamicBaseURL{AllowedHosts: []string{"tenant.example.com"}, Protocol: "https"}
+				c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"tenant.example.com"}, Protocol: "https"}
 			})
 			if got := query(t, begin(t, srv.Client(), "acme", nil)).Get("redirect_uri"); got != test.want {
 				t.Errorf("redirect_uri %q, want %q", got, test.want)
@@ -567,7 +568,7 @@ func TestEmailVerifiedAsText(t *testing.T) {
 			}),
 		} {
 			idp := newIDP()
-			idp.SetUser(user("idp-1", betterauthtest.TestUser.Email, map[string]any{"email_verified": claim}))
+			idp.SetUser(user("idp-1", betterauthtest.TestUser().Email, map[string]any{"email_verified": claim}))
 			srv := start(t, idp, one(config))
 			if _, err := srv.DB().UpdateAll[betterauth.User](t.Context(), db.Patch{"emailVerified": true}, db.Ne("id", "")); err != nil {
 				t.Fatal(err)
@@ -703,11 +704,11 @@ func TestPostedIDToken(t *testing.T) {
 			body := func(token string) map[string]any {
 				return map[string]any{"provider": "acme", "idToken": map[string]any{"token": token, "accessToken": "a", "refreshToken": "r"}}
 			}
-			srv.SignedIn(t).Post(t, path, body("invalid")).Want(t, 401)
+			srv.SignIn(t).Post(t, path, body("invalid")).Want(t, 401)
 			if received != nil {
 				t.Errorf("%s: an invalid token reached LoadProfile", path)
 			}
-			srv.SignedIn(t).Post(t, path, body(token)).Want(t, 401)
+			srv.SignIn(t).Post(t, path, body(token)).Want(t, 401)
 			if len(received) != 1 || received[0].IDToken != token || received[0].AccessToken != "" || received[0].RefreshToken != "" {
 				t.Errorf("%s: LoadProfile got %+v", path, received)
 			}
@@ -959,7 +960,7 @@ func TestFlowFailures(t *testing.T) {
 			c.TrustedOrigins = []string{"https://app.example.com"}
 			c.EmailPassword.DisableSignUp = true
 			c.DatabaseHooks.Session.BeforeCreate = func(context.Context, *betterauth.Session) error {
-				return betterauth.NewError("BANNED", "You are banned").With(403)
+				return betterauth.NewError("BANNED", "You are banned").WithStatus(403)
 			}
 		})
 		to := signIn(t, srv.Client(), "acme", map[string]any{"errorCallbackURL": "https://app.example.com/failed"})
@@ -987,11 +988,11 @@ func TestStorage(t *testing.T) {
 	for name, configure := range map[string]func(*betterauth.Config){
 		"state in a cookie": func(c *betterauth.Config) { c.Account.StoreStateInCookie = true },
 		"hashed identifiers": func(c *betterauth.Config) {
-			c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{"": {Hashed: true}}
+			c.Verification.Identifiers = map[string]secret.Storage{"": secret.Hashed}
 		},
 		"account in a cookie": func(c *betterauth.Config) {
 			c.Account.StoreInCookie = true
-			c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWE}
+			c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWE}
 		},
 		"stateless": func(c *betterauth.Config) { c.Database = nil },
 	} {
@@ -1054,9 +1055,9 @@ func TestVerificationMail(t *testing.T) {
 	idp.SetUser(user("idp-1", "ada@example.com", map[string]any{"email_verified": false}))
 	var link string
 	srv := start(t, idp, one(discovered()), func(c *betterauth.Config) {
-		c.EmailVerification.SendOnSignUp = true
+		c.EmailVerification.SendOnSignUp = betterauth.On
 		c.EmailVerification.Send = func(_ context.Context, m betterauth.VerificationMail) error { link = m.URL; return nil }
-		c.User.DeleteUser = betterauth.DeleteUser{Enabled: true, SendVerification: func(_ context.Context, m betterauth.DeleteUserMail) error {
+		c.User.DeleteUser = betterauth.UserDeletionConfig{Enabled: true, SendVerification: func(_ context.Context, m betterauth.DeleteUserMail) error {
 			link = m.URL
 			return nil
 		}}
@@ -1086,11 +1087,11 @@ func TestValidateUser(t *testing.T) {
 			idp.SetUser(user("idp-1", "ada@example.com", map[string]any{"groups": []string{"guests"}}))
 			var got betterauth.ProvisioningSource
 			srv := start(t, idp, one(discovered()), configure, func(c *betterauth.Config) {
-				c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+				c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 					if src.Method != "oauth" {
 						return nil
 					}
-					got = src
+					got = src.ProvisioningSource
 					return &betterauth.Rejection{Reason: "not_a_member", Description: "Members only"}
 				}
 			})
@@ -1160,7 +1161,7 @@ func TestConfiguration(t *testing.T) {
 			var logs logBuffer
 			cfg := betterauth.Config{
 				BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, HTTPClient: betterauthtest.NewNetwork().Client(),
-				Logger: slog.New(slog.NewTextHandler(&logs, nil)), Plugins: []betterauth.Plugin{genericoauth.New(test.providers...)},
+				Logger: slog.New(slog.NewTextHandler(&logs, nil)), Plugins: []betterauth.Plugin{genericoauth.New(genericoauth.Config{Providers: test.providers})},
 			}
 			cfg.Social = betterauthtest.New(t).Config().Social
 			a, err := betterauth.New(t.Context(), cfg)

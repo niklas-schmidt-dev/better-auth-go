@@ -6,12 +6,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 type originSet struct{ netx.Origins }
 
-type originFunc = func(ctx context.Context, r *http.Request) ([]string, error)
+type originFunc = func(ctx context.Context) ([]string, error)
 
 // TrustsURL reports whether url belongs to a trusted origin.
 func (r *Request) TrustsURL(url string) bool { return r.origins.Trusts(url) }
@@ -38,6 +39,7 @@ func (a *Auth) setupOrigins(env string) {
 		}
 	}
 	a.origins = netx.ParseOrigins(list...)
+	a.exempt = newPathSet(a.config.Advanced.OriginCheckExempt)
 	if a.config.Advanced.DisableOriginCheck {
 		a.log.Warn("Advanced.DisableOriginCheck turns off the protection against forged requests and open redirects")
 	}
@@ -46,14 +48,15 @@ func (a *Auth) setupOrigins(env string) {
 	}
 }
 
-// resolveOrigins computes the trusted origins of a request, which may be nil.
+// resolveOrigins computes the trusted origins of a request, which may be nil. ctx
+// belongs to its [Request].
 func (a *Auth) resolveOrigins(ctx context.Context, req *http.Request) (originSet, error) {
 	var more []string
 	if a.staticBaseURL == "" && a.config.DynamicBaseURL == nil && req != nil {
 		more = a.base.Origins(req)
 	}
 	for _, f := range a.originFuncs {
-		found, err := f(ctx, req)
+		found, err := f(ctx)
 		if err != nil {
 			return originSet{}, err
 		}
@@ -67,7 +70,8 @@ func (a *Auth) resolveOrigins(ctx context.Context, req *http.Request) (originSet
 
 // TrustsProvider reports whether the provider may link accounts without
 // confirming the address, see AccountLinking.TrustedProviders.
-func (r *Request) TrustsProvider(ctx context.Context, id string) (bool, error) {
+func (f OAuthFlow) TrustsProvider(ctx context.Context, id string) (bool, error) {
+	r := f.r
 	linking := &r.auth.config.Account.Linking
 	if slices.Contains(linking.TrustedProviders, id) {
 		return true, nil
@@ -75,7 +79,7 @@ func (r *Request) TrustsProvider(ctx context.Context, id string) (bool, error) {
 	if linking.TrustedProvidersFunc == nil || id == "" {
 		return false, nil
 	}
-	ids, err := linking.TrustedProvidersFunc(ctx, r.HTTP)
+	ids, err := linking.TrustedProvidersFunc(ctx)
 	return slices.Contains(ids, id), err
 }
 
@@ -89,11 +93,7 @@ func (r *Request) originCheckOff() bool {
 	if len(c.OriginCheckExempt) == 0 {
 		return false
 	}
-	path := routePath(requestPath(r.HTTP.URL), basePath(r.baseURL))
-	return slices.ContainsFunc(c.OriginCheckExempt, func(exempt string) bool {
-		rest, ok := strings.CutPrefix(path, strings.TrimRight(exempt, "/"))
-		return ok && (rest == "" || rest[0] == '/')
-	})
+	return r.auth.exempt.match(routePath(requestPath(r.HTTP.URL), basePath(r.baseURL)))
 }
 
 // redirectFields are the members of a request body that name redirect targets.
@@ -122,37 +122,28 @@ func (a *Auth) checkOrigin(ctx context.Context, r *Request) error {
 	body := r.Body()
 	for _, f := range redirectFields {
 		value := body[f.name]
-		if f.name == "callbackURL" && !truthy(value) {
-			value = r.Query[f.name]
+		if f.name == "callbackURL" && !js.Bool(value) {
+			switch list := r.Query[f.name]; len(list) {
+			case 0:
+			case 1:
+				value = list[0]
+			default:
+				value = list
+			}
 		}
-		if !truthy(value) {
+		if !js.Bool(value) {
 			continue
 		}
 		target, ok := value.(string)
 		if !ok {
-			return Status(http.StatusBadRequest, "Invalid "+f.label+": expected a string")
+			return StatusError(http.StatusBadRequest, "Invalid "+f.label+": expected a string")
 		}
 		if !r.TrustsRedirect(target) {
 			r.logUntrusted(ctx, f.label, target)
-			return f.err.With(http.StatusForbidden)
+			return f.err.WithStatus(http.StatusForbidden)
 		}
 	}
 	return nil
-}
-
-// truthy is the JavaScript notion of a value that is present.
-func truthy(v any) bool {
-	switch v := v.(type) {
-	case nil:
-		return false
-	case string:
-		return v != ""
-	case bool:
-		return v
-	case float64:
-		return v != 0 && v == v
-	}
-	return true
 }
 
 func (r *Request) logUntrusted(ctx context.Context, what, value string) {
@@ -187,11 +178,11 @@ func (r *Request) checkSender(ctx context.Context, force bool) error {
 		sender = h.Get("Referer")
 	}
 	if sender == "" || sender == "null" {
-		return ErrMissingOrNullOrigin.With(http.StatusForbidden)
+		return ErrMissingOrNullOrigin.WithStatus(http.StatusForbidden)
 	}
 	if !r.TrustsURL(sender) {
 		r.logUntrusted(ctx, "origin", sender)
-		return ErrInvalidOrigin.With(http.StatusForbidden)
+		return ErrInvalidOrigin.WithStatus(http.StatusForbidden)
 	}
 	return nil
 }
@@ -215,7 +206,7 @@ func CheckFormOrigin(ctx context.Context, r *Request) error {
 	switch {
 	case site == "cross-site" && mode == "navigate":
 		r.auth.log.WarnContext(ctx, "refused a cross-site navigation to a sign-in endpoint", "path", r.Path)
-		return ErrCrossSiteNavigationLoginBlocked.With(http.StatusForbidden)
+		return ErrCrossSiteNavigationLoginBlocked.WithStatus(http.StatusForbidden)
 	case strings.TrimSpace(site+mode+dest) != "", h.Get("Origin") != "", h.Get("Referer") != "":
 		return r.checkSender(ctx, true)
 	}
@@ -235,7 +226,7 @@ func CheckRedirects(pick func(r *Request) []string) Middleware {
 		for _, target := range pick(r) {
 			if target != "" && !r.TrustsRedirect(target) {
 				r.logUntrusted(ctx, "callbackURL", target)
-				return ErrInvalidCallbackURL.With(http.StatusForbidden)
+				return ErrInvalidCallbackURL.WithStatus(http.StatusForbidden)
 			}
 		}
 		return nil

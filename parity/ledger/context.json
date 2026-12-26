@@ -27,7 +27,7 @@
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should allow custom session timeouts", "go": ".:TestDefaults"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should use memory storage by default", "go": ".:TestRateLimitConcurrency/memory"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should use secondary-storage when secondaryStorage is provided", "go": ".:TestRateLimitInKV"},
-  {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should use default window and max values", "go": ".:TestRateLimitMode"},
+  {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should use default window and max values", "go": ".:TestRateLimitEnabled"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should allow custom rate limit values", "go": ".:TestRateLimitRules"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should skip origin check in test environment by default", "skip": "runtime-specific: there is no test mode that turns checks off"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should respect explicit disableOriginCheck setting", "go": ".:TestOriginCheckOptions/DisableOriginCheck"},
@@ -73,7 +73,7 @@
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should handle when plugin returns empty object from init", "go": ".:TestPluginSetup"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should handle mixed sync/async plugin initialization order", "go": ".:TestPluginSetup"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should handle plugins modifying same context property", "go": ".:TestPluginSetup"},
-  {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should handle rate limiting when enabled is explicitly set", "go": ".:TestRateLimitMode"},
+  {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should handle rate limiting when enabled is explicitly set", "go": ".:TestRateLimitEnabled"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should respect custom storage for rate limiting", "go": ".:TestCustomLimiter"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should have setNewSession method", "go": ".:TestSetNewSession"},
   {"file": "packages/better-auth/src/context/create-context.test.ts", "title": "should set new session via setNewSession", "go": ".:TestSetNewSession"},
@@ -130,8 +130,8 @@
   {"file": "packages/core/src/context/request-state.test.ts", "title": "should isolate request states between concurrent requests", "go": ".:TestRequestsAreIsolated"},
   {"file": "packages/core/src/context/request-state.test.ts", "title": "should support nested async operations", "go": ".:TestNestedCalls"},
   {"file": "packages/core/src/context/request-state.test.ts", "title": "should return false when not in request state context", "go": ".:TestRequestFrom"},
-  {"file": "packages/core/src/context/request-state.test.ts", "title": "should return true when in request state context", "go": ".:TestInterceptorAnswers"},
+  {"file": "packages/core/src/context/request-state.test.ts", "title": "should return true when in request state context", "go": ".:TestWrapAnswers"},
   {"file": "packages/core/src/context/request-state.test.ts", "title": "should throw error when not in request state context", "go": ".:TestRequestFrom"},
-  {"file": "packages/core/src/context/request-state.test.ts", "title": "should return the current store when in context", "go": ".:TestInterceptorAnswers"},
+  {"file": "packages/core/src/context/request-state.test.ts", "title": "should return the current store when in context", "go": ".:TestWrapAnswers"},
   {"file": "packages/core/src/context/request-state.test.ts", "title": "preserves each request state", "go": ".:TestRequestsAreIsolated"}
 ]

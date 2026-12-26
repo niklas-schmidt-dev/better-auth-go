@@ -2,7 +2,7 @@
 // the page of an application.
 //
 //	betterauth.Config{
-//		Social:  []oauth.Provider{social.Google(social.GoogleConfig{Config: social.Config{ClientID: id, ClientSecret: secret}})},
+//		Social:  []oauth.Provider{social.Google(social.GoogleConfig{ClientID: id, ClientSecret: secret})},
 //		Plugins: []betterauth.Plugin{onetap.New(onetap.Config{})},
 //		...
 //	}
@@ -31,18 +31,34 @@ type Config struct {
 	DisableSignUp bool
 }
 
+// API holds the endpoints of the plugin.
+type API struct {
+	// Callback signs a user in with the ID token that One Tap gave the page.
+	Callback *betterauth.Endpoint[CallbackInput, betterauth.SignInResult]
+}
+
 // Plugin is the one-tap plugin. Create it with [New].
 type Plugin struct {
-	// Callback signs a user in with the ID token that One Tap gave the page.
-	Callback *betterauth.Endpoint[CallbackInput, *CallbackResult]
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 	rules  *oauth.IDTokenRules // nil without a client id
 }
 
 // New returns the plugin.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	p := &Plugin{config: c}
+	p.API.Callback = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "oneTapCallback", Methods: []string{http.MethodPost}, Path: "/one-tap/callback",
+		Doc: betterauth.Doc{
+			Description: "Use this endpoint to authenticate with Google One Tap",
+			Errors:      map[int]string{http.StatusBadRequest: "Invalid token"},
+		},
+	}, p.callback)
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "one-tap" }
@@ -55,28 +71,14 @@ type CallbackInput struct {
 	CallbackURL string `json:"callbackURL" check:"optional" doc:"URL to redirect to after a successful sign-in"`
 }
 
-// CallbackResult is the new session.
-type CallbackResult struct {
-	Token string                 `json:"token"`
-	User  *betterauth.PublicUser `json:"user"`
-}
-
 const providerID = "google"
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
-	p.Callback = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "oneTapCallback", Methods: []string{http.MethodPost}, Path: "/one-tap/callback",
-		Doc: betterauth.Doc{
-			Description: "Use this endpoint to authenticate with Google One Tap",
-			Errors:      map[int]string{http.StatusBadRequest: "Invalid token"},
-		},
-	}, p.callback)
-	reg.Endpoints(p.Callback)
+	reg.Endpoints(&p.API)
 	// The provider may belong to a plugin that comes later.
 	reg.OnInit(func(context.Context) error {
-		if google, ok := p.auth.Provider(providerID); ok {
+		if google, ok := p.Auth().Provider(providerID); ok {
 			p.rules = social.IDTokenRules(google)
 		}
 		switch {
@@ -84,69 +86,69 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		case p.rules != nil:
 			p.rules.Audiences = []string{p.config.ClientID}
 		default:
-			p.rules = social.GoogleIDTokenRules(p.auth.HTTPClient(), p.config.ClientID)
+			p.rules = social.GoogleIDTokenRules(p.Auth().HTTPClient(), p.config.ClientID)
 		}
 		return nil
 	})
 	return nil
 }
 
-func refuse(message string) error { return betterauth.Status(http.StatusBadRequest, message) }
+func refuse(message string) error { return betterauth.StatusError(http.StatusBadRequest, message) }
 
-func (p *Plugin) callback(ctx context.Context, r *betterauth.Request, in *CallbackInput) (*CallbackResult, error) {
-	log := p.auth.Logger()
+func (p *Plugin) callback(ctx context.Context, r *betterauth.Request, in *CallbackInput) (betterauth.SignInResult, error) {
+	log := p.Auth().Logger()
 	if p.rules == nil || len(p.rules.Audiences) == 0 || p.rules.Audiences[0] == "" {
 		// Without the check of the audience a token for any application of
 		// Google's customers would do.
-		return nil, refuse("Google client ID is required for One Tap. Set it on the oneTap plugin (clientId) or on socialProviders.google.")
+		return betterauth.SignInResult{}, refuse("Google client ID is required for One Tap. Set it on the oneTap plugin (clientId) or on socialProviders.google.")
 	}
 	claims, err := p.rules.Verify(ctx, in.IDToken, "")
 	if err != nil {
 		log.WarnContext(ctx, "a One Tap token was refused", "error", err)
-		return nil, refuse("invalid id token")
+		return betterauth.SignInResult{}, refuse("invalid id token")
 	}
 	subject, _ := claims["sub"].(string)
 	if subject == "" {
-		return nil, refuse("invalid id token")
+		return betterauth.SignInResult{}, refuse("invalid id token")
 	}
 	var policy oauth.Policy
 	var profile *oauth.Profile
-	if google, ok := p.auth.Provider(providerID); ok {
+	if google, ok := p.Auth().Provider(providerID); ok {
 		policy = google.Policy()
 		profile, err = google.Profile(ctx, &oauth.Tokens{IDToken: in.IDToken}, oauth.ProfileHint{})
 		if err != nil && !errors.Is(err, oauth.ErrNoProfile) {
-			return nil, err
+			return betterauth.SignInResult{}, err
 		}
 		if err != nil || profile == nil {
 			log.WarnContext(ctx, "the Google provider has no profile for a One Tap token", "error", err)
-			return nil, refuse("invalid id token")
+			return betterauth.SignInResult{}, refuse("invalid id token")
 		}
 	} else {
 		profile = profileOf(claims)
 	}
 	if profile.Email == "" {
-		return nil, refuse("Email not available in token")
+		return betterauth.SignInResult{}, refuse("Email not available in token")
 	}
 
 	id := betterauth.NewExternalIdentity(providerID, profile, nil)
 	id.Account.AccountID = subject
 	id.Account.IDToken, id.Account.Scope = &in.IDToken, new("openid,profile,email")
-	s, err := r.SignInExternal(ctx, betterauth.ExternalSignIn{
-		Identity: id, DisableSignUp: p.config.DisableSignUp || policy.DisableSignUp, UpdateUser: policy.UpdateUserInfoOnSignIn,
+	s, err := r.OAuth().SignIn(ctx, betterauth.ExternalSignIn{
+		Identity: id, DisableSignUp: p.config.DisableSignUp || policy.DisableSignUp, UpdateUserInfo: policy.UpdateUserInfo,
 	})
 	if refused, ok := errors.AsType[*betterauth.OAuthError](err); ok {
 		if refused.Code == betterauth.OAuthEmailNotVerified {
-			return nil, betterauth.ErrEmailNotVerified.With(http.StatusForbidden)
+			return betterauth.SignInResult{}, betterauth.ErrEmailNotVerified.WithStatus(http.StatusForbidden)
 		}
-		return nil, betterauth.Status(http.StatusUnauthorized, refused.Text()).Because(err)
+		return betterauth.SignInResult{}, betterauth.StatusError(http.StatusUnauthorized, refused.Text()).Because(err)
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
 	if err := r.StartSession(ctx, &s.SessionUser); err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	return &CallbackResult{Token: s.Session.Token, User: p.auth.PublicUser(&s.User)}, nil
+	return betterauth.SignInResult{Token: s.Session.Token, User: p.Auth().PublicUser(&s.User)}, nil
 }
 
 func profileOf(claims map[string]any) *oauth.Profile {

@@ -26,7 +26,7 @@ func TestCreateOrganization(t *testing.T) {
 	a := start(t, organization.Config{})
 
 	t.Run("with a session", func(t *testing.T) {
-		created := call(t, a.org.CreateOrganization, a.owner, organization.CreateOrganizationInput{
+		created := call(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{
 			Name: "Acme", Slug: "acme", Metadata: map[string]any{"plan": "pro"}, UserID: "somebody else",
 		})
 		if created.Name != "Acme" || created.Metadata["plan"] != "pro" || len(created.Members) != 1 || created.Members[0].Role != "owner" || created.Members[0].UserID != a.owner.ID {
@@ -35,30 +35,30 @@ func TestCreateOrganization(t *testing.T) {
 		if id, _ := a.active(t, a.owner); id != created.ID {
 			t.Errorf("the active organization is %q", id)
 		}
-		call(t, a.org.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "Second", Slug: "second", KeepCurrentActiveOrganization: true})
+		call(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "Second", Slug: "second", KeepCurrentActiveOrganization: true})
 		if id, _ := a.active(t, a.owner); id != created.ID {
 			t.Error("the active organization has changed")
 		}
 	})
 	t.Run("from the server", func(t *testing.T) {
-		created := call(t, a.org.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "Server", Slug: "server", UserID: a.owner.ID})
+		created := call(t, a.org.API.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "Server", Slug: "server", UserID: a.owner.ID})
 		if len(created.Members) != 1 || created.Members[0].Role != "owner" || created.Members[0].UserID != a.owner.ID {
 			t.Errorf("created %+v", created)
 		}
 		for _, id := range []string{"", "unknown"} {
-			refused(t, a.org.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "x", Slug: "x", UserID: id}, http.StatusUnauthorized, nil)
+			refused(t, a.org.API.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "x", Slug: "x", UserID: id}, http.StatusUnauthorized, nil)
 		}
 		// Over HTTP or on behalf of somebody, a user id is no credential.
 		a.Client().Post(t, "/organization/create", map[string]any{"name": "x", "slug": "x", "userId": a.owner.ID}).Want(t, http.StatusUnauthorized)
 	})
 	t.Run("slug", func(t *testing.T) {
 		check := organization.CheckOrganizationSlugInput{Slug: "free"}
-		if !call(t, a.org.CheckOrganizationSlug, a.owner, check).Status {
+		if !call(t, a.org.API.CheckOrganizationSlug, a.owner, check).Status {
 			t.Error("a free slug is reported as taken")
 		}
 		check.Slug = "acme"
-		refused(t, a.org.CheckOrganizationSlug, a.owner, check, http.StatusBadRequest, organization.ErrSlugTaken)
-		refused(t, a.org.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "x", Slug: "acme"}, http.StatusBadRequest, organization.ErrOrganizationAlreadyExists)
+		refused(t, a.org.API.CheckOrganizationSlug, a.owner, check, http.StatusBadRequest, organization.ErrSlugTaken)
+		refused(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "x", Slug: "acme"}, http.StatusBadRequest, organization.ErrOrganizationAlreadyExists)
 	})
 	t.Run("invalid input", func(t *testing.T) {
 		for _, body := range []map[string]any{{"name": "x", "slug": ""}, {"name": "", "slug": "x"}, {"name": "x"}, {"name": "x", "slug": "x", "metadata": "text"}} {
@@ -84,33 +84,33 @@ func TestWhoMayCreate(t *testing.T) {
 	t.Run("nobody", func(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{DisableCreation: true})
-		refused(t, a.org.CreateOrganization, a.owner, create("a"), http.StatusForbidden, organization.ErrNotAllowedToCreateOrganization)
+		refused(t, a.org.API.CreateOrganization, a.owner, create("a"), http.StatusForbidden, organization.ErrNotAllowedToCreateOrganization)
 		in := create("internal")
 		in.UserID = a.owner.ID
-		call(t, a.org.CreateOrganization, nil, in)
+		call(t, a.org.API.CreateOrganization, nil, in)
 	})
 	t.Run("some", func(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{AllowCreation: func(_ context.Context, u *betterauth.User) (bool, error) {
 			return strings.HasPrefix(u.Email, "test@"), nil
 		}})
-		call(t, a.org.CreateOrganization, a.owner, create("a"))
-		refused(t, a.org.CreateOrganization, a.person(t, "bob@example.com"), create("b"), http.StatusForbidden, organization.ErrNotAllowedToCreateOrganization)
+		call(t, a.org.API.CreateOrganization, a.owner, create("a"))
+		refused(t, a.org.API.CreateOrganization, a.person(t, "bob@example.com"), create("b"), http.StatusForbidden, organization.ErrNotAllowedToCreateOrganization)
 	})
 	t.Run("a number", func(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{MaxOrganizations: 2})
-		call(t, a.org.CreateOrganization, a.owner, create("a"))
-		call(t, a.org.CreateOrganization, a.owner, create("b"))
-		refused(t, a.org.CreateOrganization, a.owner, create("c"), http.StatusForbidden, organization.ErrTooManyOrganizations)
+		call(t, a.org.API.CreateOrganization, a.owner, create("a"))
+		call(t, a.org.API.CreateOrganization, a.owner, create("b"))
+		refused(t, a.org.API.CreateOrganization, a.owner, create("c"), http.StatusForbidden, organization.ErrTooManyOrganizations)
 	})
 	t.Run("a function", func(t *testing.T) {
 		t.Parallel()
 		reached := false
 		a := start(t, organization.Config{OrganizationLimitReached: func(context.Context, *betterauth.User) (bool, error) { return reached, nil }})
-		call(t, a.org.CreateOrganization, a.owner, create("a"))
+		call(t, a.org.API.CreateOrganization, a.owner, create("a"))
 		reached = true
-		refused(t, a.org.CreateOrganization, a.owner, create("b"), http.StatusForbidden, organization.ErrTooManyOrganizations)
+		refused(t, a.org.API.CreateOrganization, a.owner, create("b"), http.StatusForbidden, organization.ErrTooManyOrganizations)
 	})
 }
 
@@ -119,18 +119,18 @@ func TestUpdateOrganization(t *testing.T) {
 	a := start(t, organization.Config{})
 	a.create(t, a.owner, "other")
 	logo := "https://example.com/logo.png"
-	o := call(t, a.org.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "Acme", Slug: "acme", Logo: &logo})
+	o := call(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "Acme", Slug: "acme", Logo: &logo})
 	update := func(u organization.OrganizationUpdate) organization.UpdateOrganizationInput {
 		return organization.UpdateOrganizationInput{OrganizationID: o.ID, Data: u}
 	}
 
-	if got := call(t, a.org.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Name: new("Acme Inc")})); got.Name != "Acme Inc" || got.Slug != "acme" || got.Logo == nil {
+	if got := call(t, a.org.API.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Name: new("Acme Inc")})); got.Name != "Acme Inc" || got.Slug != "acme" || got.Logo == nil {
 		t.Errorf("after a new name: %+v", got)
 	}
-	refused(t, a.org.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Slug: new("other")}), http.StatusBadRequest, organization.ErrSlugTaken)
-	call(t, a.org.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Slug: new("acme")})) // its own
+	refused(t, a.org.API.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Slug: new("other")}), http.StatusBadRequest, organization.ErrSlugTaken)
+	call(t, a.org.API.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Slug: new("acme")})) // its own
 	for _, metadata := range []map[string]any{{"test": "test2"}, {"constructor": "acme"}, {}} {
-		got := call(t, a.org.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Metadata: metadata}))
+		got := call(t, a.org.API.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Metadata: metadata}))
 		if !reflect.DeepEqual(got.Metadata, metadata) {
 			t.Errorf("metadata is %v, want %v", got.Metadata, metadata)
 		}
@@ -138,26 +138,26 @@ func TestUpdateOrganization(t *testing.T) {
 			t.Errorf("stored metadata is %v, want %v", stored.Metadata, metadata)
 		}
 	}
-	if got := call(t, a.org.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Logo: opt.Null[string]()})); got.Logo != nil {
+	if got := call(t, a.org.API.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{Logo: opt.Null[string]()})); got.Logo != nil {
 		t.Errorf("logo is %q", *got.Logo)
 	}
-	if got := call(t, a.org.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{})); got.Name != "Acme Inc" {
+	if got := call(t, a.org.API.UpdateOrganization, a.owner, update(organization.OrganizationUpdate{})); got.Name != "Acme Inc" {
 		t.Errorf("after an update of nothing: %+v", got)
 	}
 	for _, data := range []map[string]any{{"slug": ""}, {"name": ""}, {"name": nil}} {
 		a.owner.Post(t, "/organization/update", map[string]any{"organizationId": o.ID, "data": data}).WantError(t, http.StatusBadRequest, betterauth.ErrValidationError)
 	}
 	bob := a.person(t, "bob@example.com")
-	refused(t, a.org.UpdateOrganization, bob, update(organization.OrganizationUpdate{Name: new("x")}), http.StatusBadRequest, organization.ErrUserNotMember)
+	refused(t, a.org.API.UpdateOrganization, bob, update(organization.OrganizationUpdate{Name: new("x")}), http.StatusBadRequest, organization.ErrUserNotMember)
 	a.join(t, o.ID, bob, "member")
-	refused(t, a.org.UpdateOrganization, bob, update(organization.OrganizationUpdate{Name: new("x")}), http.StatusForbidden, organization.ErrNotAllowedToUpdateOrganization)
+	refused(t, a.org.API.UpdateOrganization, bob, update(organization.OrganizationUpdate{Name: new("x")}), http.StatusForbidden, organization.ErrNotAllowedToUpdateOrganization)
 }
 
 func TestReadOrganization(t *testing.T) {
 	t.Parallel()
 	a := start(t, organization.Config{})
 	first := a.create(t, a.owner, "first")
-	second := call(t, a.org.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "second", Slug: "second", Metadata: map[string]any{"plan": "free"}})
+	second := call(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "second", Slug: "second", Metadata: map[string]any{"plan": "free"}})
 	a.invite(t, a.owner, "invited@example.com", nil, "member")
 	outsider := a.person(t, "outsider@example.com")
 
@@ -170,8 +170,8 @@ func TestReadOrganization(t *testing.T) {
 		{"the active one", "", "", "second"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := call(t, a.org.GetOrganization, a.owner, organization.GetOrganizationInput{OrganizationID: tt.id, OrganizationSlug: tt.slug})
-			full := call(t, a.org.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{OrganizationID: tt.id, OrganizationSlug: tt.slug})
+			got := call(t, a.org.API.GetOrganization, a.owner, organization.GetOrganizationInput{OrganizationID: tt.id, OrganizationSlug: tt.slug})
+			full := call(t, a.org.API.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{OrganizationID: tt.id, OrganizationSlug: tt.slug})
 			if got.Slug != tt.want || full.Slug != tt.want || full.ID != got.ID || len(full.Members) != 1 || full.Members[0].User.Email != a.owner.Email {
 				t.Errorf("got %+v and %+v", got, full)
 			}
@@ -198,26 +198,26 @@ func TestReadOrganization(t *testing.T) {
 	t.Run("members limit", func(t *testing.T) {
 		a.join(t, second.ID, a.person(t, "bob@example.com"), "member")
 		for limit, want := range map[any]int{nil: 2, 1: 1, "1": 1, "x": 2, 0: 2} {
-			if got := call(t, a.org.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{MembersLimit: limit}); len(got.Members) != want {
+			if got := call(t, a.org.API.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{MembersLimit: limit}); len(got.Members) != want {
 				t.Errorf("limit %v: %d members", limit, len(got.Members))
 			}
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
 		mine := a.create(t, outsider, "mine")
-		refused(t, a.org.GetOrganization, outsider, organization.GetOrganizationInput{OrganizationID: "unknown"}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
-		refused(t, a.org.GetFullOrganization, outsider, organization.GetFullOrganizationInput{OrganizationID: "unknown"}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
+		refused(t, a.org.API.GetOrganization, outsider, organization.GetOrganizationInput{OrganizationID: "unknown"}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
+		refused(t, a.org.API.GetFullOrganization, outsider, organization.GetFullOrganizationInput{OrganizationID: "unknown"}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
 		if id, _ := a.active(t, outsider); id != mine.ID {
 			t.Error("an unknown id has reset the active organization")
 		}
-		refused(t, a.org.GetOrganization, outsider, organization.GetOrganizationInput{OrganizationID: first.ID}, http.StatusForbidden, organization.ErrUserNotMember)
+		refused(t, a.org.API.GetOrganization, outsider, organization.GetOrganizationInput{OrganizationID: first.ID}, http.StatusForbidden, organization.ErrUserNotMember)
 		if id, _ := a.active(t, outsider); id != "" {
 			t.Error("the active organization was not reset")
 		}
-		refused(t, a.org.GetFullOrganization, outsider, organization.GetFullOrganizationInput{OrganizationSlug: "first"}, http.StatusForbidden, organization.ErrUserNotMember)
+		refused(t, a.org.API.GetFullOrganization, outsider, organization.GetFullOrganizationInput{OrganizationSlug: "first"}, http.StatusForbidden, organization.ErrUserNotMember)
 	})
 	t.Run("no active organization", func(t *testing.T) {
-		call(t, a.org.SetActiveOrganization, a.owner, noOrganization)
+		call(t, a.org.API.SetActiveOrganization, a.owner, noOrganization)
 		for _, path := range []string{"get-organization", "get-full-organization"} {
 			if body := string(a.owner.Get(t, "/organization/"+path).Want(t, 200).Body); body != "null" {
 				t.Errorf("%s: %s", path, body)
@@ -225,7 +225,7 @@ func TestReadOrganization(t *testing.T) {
 		}
 	})
 	t.Run("list", func(t *testing.T) {
-		got := call(t, a.org.ListOrganizations, a.owner, betterauth.None{})
+		got := call(t, a.org.API.ListOrganizations, a.owner, betterauth.None{})
 		equal(t, "organizations", each(got, func(o organization.Organization) string { return o.Slug }), []string{"first", "second"})
 		if body := string(a.person(t, "nobody@example.com").Get(t, "/organization/list").Want(t, 200).Body); body != "[]" {
 			t.Errorf("without organizations: %s", body)
@@ -243,29 +243,29 @@ func TestSetActiveOrganization(t *testing.T) {
 			t.Errorf("the active organization is %q, want %q", got, id)
 		}
 	}
-	if got := call(t, a.org.SetActiveOrganization, a.owner, setActive(first.ID)); got.ID != first.ID {
+	if got := call(t, a.org.API.SetActiveOrganization, a.owner, setActive(first.ID)); got.ID != first.ID {
 		t.Errorf("got %+v", got)
 	}
 	want(first.ID)
-	call(t, a.org.SetActiveOrganization, a.owner, organization.SetActiveOrganizationInput{OrganizationSlug: "second"})
+	call(t, a.org.API.SetActiveOrganization, a.owner, organization.SetActiveOrganizationInput{OrganizationSlug: "second"})
 	want(second.ID)
-	if got := call(t, a.org.SetActiveOrganization, a.owner, organization.SetActiveOrganizationInput{}); got.ID != second.ID {
+	if got := call(t, a.org.API.SetActiveOrganization, a.owner, organization.SetActiveOrganizationInput{}); got.ID != second.ID {
 		t.Errorf("without a value: %+v", got)
 	}
-	refused(t, a.org.SetActiveOrganization, a.owner, organization.SetActiveOrganizationInput{OrganizationSlug: "unknown"}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
+	refused(t, a.org.API.SetActiveOrganization, a.owner, organization.SetActiveOrganizationInput{OrganizationSlug: "unknown"}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
 	want(second.ID)
 	reply := a.owner.Post(t, "/organization/set-active", map[string]any{"organizationId": nil}).Want(t, 200)
 	if _, ok := reply.Cookie("better-auth.session_token"); !ok || string(reply.Body) != "null" {
 		t.Errorf("leaving the organization: %s, cookies %v", reply.Body, reply.Cookies())
 	}
 	want("")
-	if got := call(t, a.org.SetActiveOrganization, a.owner, noOrganization); got != nil {
+	if got := call(t, a.org.API.SetActiveOrganization, a.owner, noOrganization); got != nil {
 		t.Errorf("got %+v", got)
 	}
 
 	outsider := a.person(t, "outsider@example.com")
 	a.create(t, outsider, "mine")
-	refused(t, a.org.SetActiveOrganization, outsider, setActive(first.ID), http.StatusForbidden, organization.ErrUserNotMember)
+	refused(t, a.org.API.SetActiveOrganization, outsider, setActive(first.ID), http.StatusForbidden, organization.ErrUserNotMember)
 	if id, _ := a.active(t, outsider); id != "" {
 		t.Error("the active organization was not reset")
 	}
@@ -309,16 +309,16 @@ func TestDeleteOrganization(t *testing.T) {
 				Teams: organization.Teams{Enabled: true}, DynamicRoles: organization.DynamicRoles{Enabled: true}, Control: control,
 			}, database.configure(t))
 			o, kept := a.create(t, a.owner, "acme"), a.create(t, a.owner, "kept")
-			call(t, a.org.SetActiveOrganization, a.owner, setActive(o.ID))
+			call(t, a.org.API.SetActiveOrganization, a.owner, setActive(o.ID))
 			bob := a.person(t, "bob@example.com")
 			a.join(t, o.ID, bob, "admin")
 			a.invite(t, a.owner, "carol@example.com", nil, "member")
-			call(t, a.org.CreateRole, a.owner, organization.CreateRoleInput{Role: "auditor", Permission: map[string][]string{"ac": {"read"}}})
+			call(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: "auditor", Permission: map[string][]string{"ac": {"read"}}})
 			in := organization.DeleteOrganizationInput{OrganizationID: o.ID}
 
-			refused(t, a.org.DeleteOrganization, a.person(t, "outsider@example.com"), in, http.StatusBadRequest, organization.ErrUserNotMember)
-			refused(t, a.org.DeleteOrganization, bob, in, http.StatusForbidden, organization.ErrNotAllowedToDeleteOrganization)
-			if got := call(t, a.org.DeleteOrganization, a.owner, in); got.ID != o.ID {
+			refused(t, a.org.API.DeleteOrganization, a.person(t, "outsider@example.com"), in, http.StatusBadRequest, organization.ErrUserNotMember)
+			refused(t, a.org.API.DeleteOrganization, bob, in, http.StatusForbidden, organization.ErrNotAllowedToDeleteOrganization)
+			if got := call(t, a.org.API.DeleteOrganization, a.owner, in); got.ID != o.ID {
 				t.Errorf("deleted %+v", got)
 			}
 			of := db.Eq("organizationId", o.ID)
@@ -330,15 +330,15 @@ func TestDeleteOrganization(t *testing.T) {
 			if id, _ := a.active(t, a.owner); id != "" {
 				t.Error("the deleted organization is still active")
 			}
-			refused(t, a.org.GetFullOrganization, bob, organization.GetFullOrganizationInput{}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
-			call(t, a.org.GetOrganization, a.owner, organization.GetOrganizationInput{OrganizationID: kept.ID})
+			refused(t, a.org.API.GetFullOrganization, bob, organization.GetFullOrganizationInput{}, http.StatusBadRequest, organization.ErrOrganizationNotFound)
+			call(t, a.org.API.GetOrganization, a.owner, organization.GetOrganizationInput{OrganizationID: kept.ID})
 		})
 	}
 	t.Run("disabled", func(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{DisableDeletion: true})
 		o := a.create(t, a.owner, "acme")
-		refused(t, a.org.DeleteOrganization, a.owner, organization.DeleteOrganizationInput{OrganizationID: o.ID}, http.StatusNotFound, organization.ErrDeletionDisabled)
+		refused(t, a.org.API.DeleteOrganization, a.owner, organization.DeleteOrganizationInput{OrganizationID: o.ID}, http.StatusNotFound, organization.ErrDeletionDisabled)
 	})
 }
 
@@ -348,7 +348,7 @@ func TestQueryCount(t *testing.T) {
 	var queries atomic.Int32
 	a := start(t, organization.Config{MaxMembers: 500, Teams: organization.Teams{Enabled: true}}, func(c *betterauth.Config) {
 		c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
-			if _, statement := op.Attributes[betterauth.AttrDBOperation]; statement {
+			if op.Attribute(betterauth.AttrDBOperation) != nil {
 				queries.Add(1)
 			}
 			return ctx, func(betterauth.Outcome) {}
@@ -357,10 +357,10 @@ func TestQueryCount(t *testing.T) {
 	o := a.create(t, a.owner, "acme")
 	measure := func() (counts [5]int32) {
 		for i, run := range []func(){
-			func() { call(t, a.org.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{}) },
-			func() { call(t, a.org.ListMembers, a.owner, organization.ListMembersInput{}) },
-			func() { call(t, a.org.ListOrganizations, a.owner, betterauth.None{}) },
-			func() { call(t, a.org.ListUserTeams, a.owner, organization.ListUserTeamsInput{}) },
+			func() { call(t, a.org.API.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{}) },
+			func() { call(t, a.org.API.ListMembers, a.owner, organization.ListMembersInput{}) },
+			func() { call(t, a.org.API.ListOrganizations, a.owner, betterauth.None{}) },
+			func() { call(t, a.org.API.ListUserTeams, a.owner, organization.ListUserTeamsInput{}) },
 			func() {
 				if _, err := a.org.Membership(t.Context(), o.ID, a.owner.ID); err != nil {
 					t.Error(err)
@@ -376,10 +376,10 @@ func TestQueryCount(t *testing.T) {
 	before := measure()
 	for i := range 20 {
 		u := a.insert(t, &betterauth.User{Name: "x", Email: "u" + strconv.Itoa(i) + "@example.com"})
-		call(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: u.ID, OrganizationID: o.ID, Role: []string{"member"}})
+		call(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: u.ID, OrganizationID: o.ID, Role: []string{"member"}})
 		a.create(t, a.owner, "acme-"+strconv.Itoa(i))
 	}
-	call(t, a.org.SetActiveOrganization, a.owner, setActive(o.ID))
+	call(t, a.org.API.SetActiveOrganization, a.owner, setActive(o.ID))
 	if after := measure(); after != before {
 		t.Errorf("queries grew from %v to %v", before, after)
 	}

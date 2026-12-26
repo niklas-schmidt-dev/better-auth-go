@@ -2,7 +2,7 @@
 // Redis, Valkey or another server that speaks the protocol:
 //
 //	client := goredis.NewClient(&goredis.Options{Addr: "localhost:6379"})
-//	auth, err := betterauth.New(ctx, betterauth.Config{SecondaryStorage: redis.New(client), ...})
+//	auth, err := betterauth.New(ctx, betterauth.Config{SecondaryStorage: redis.New(client, redis.Options{}), ...})
 //
 // Every operation touches one key, so clusters and rings work without hash
 // tags. Keys and values are those of the npm package @better-auth/redis-storage
@@ -10,6 +10,7 @@
 package redis
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,15 +25,18 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// DefaultPrefix starts every key unless [WithPrefix] changes it.
+// DefaultPrefix starts every key unless [Options] say otherwise.
 const DefaultPrefix = "better-auth:"
 
-// Option configures a [Store].
-type Option func(*Store)
-
-// WithPrefix replaces [DefaultPrefix]. Applications that share a server need
-// different prefixes. With an empty one, [Store.Clear] empties the database.
-func WithPrefix(prefix string) Option { return func(s *Store) { s.prefix = prefix } }
+// Options configures a [Store]. The zero value is ready to use.
+type Options struct {
+	// Prefix starts every key. The default is [DefaultPrefix]. Applications that
+	// share a server need different prefixes.
+	Prefix string
+	// DisablePrefix uses the keys as they are. [Store.Clear] then empties the
+	// database.
+	DisablePrefix bool
+}
 
 // Store is a [db.KV] on a Redis client. It is safe for concurrent use.
 type Store struct {
@@ -45,10 +49,10 @@ type Store struct {
 var _ db.KV = (*Store)(nil)
 
 // New returns a store that uses the client. The caller closes the client.
-func New(client goredis.UniversalClient, opts ...Option) *Store {
-	s := &Store{client: client, prefix: DefaultPrefix}
-	for _, opt := range opts {
-		opt(s)
+func New(client goredis.UniversalClient, o Options) *Store {
+	s := &Store{client: client}
+	if !o.DisablePrefix {
+		s.prefix = cmp.Or(o.Prefix, DefaultPrefix)
 	}
 	return s
 }

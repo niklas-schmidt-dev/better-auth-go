@@ -19,8 +19,8 @@ func init() {
 			return c
 		}
 		const idp, other = "https://idp.example.com", "https://other-idp.example.com"
-		c := withPlugins(env, genericoauth.New(
-			genericoauth.ProviderConfig{
+		c := withPlugins(env, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{
+			{
 				ID: "discovered", DiscoveryURL: idp + "/.well-known/openid-configuration", ClientID: "client", ClientSecret: "secret",
 				Scopes: []string{"openid", "email", "profile"},
 			},
@@ -36,11 +36,11 @@ func init() {
 					return nil
 				}
 			}),
-			genericoauth.ProviderConfig{
+			{
 				ID: "logout", DiscoveryURL: other + "/.well-known/openid-configuration", EndSessionURL: other + "/logout",
 				ClientID: "client", ClientSecret: "secret", Scopes: []string{"openid"},
 			},
-		))
+		}}))
 		c.Account.Linking.TrustedProviders = []string{"discovered"}
 		return c
 	})

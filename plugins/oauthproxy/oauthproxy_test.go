@@ -125,7 +125,7 @@ func TestSignIn(t *testing.T) {
 	}
 
 	// The profile is for one sign-in.
-	if to := browser.Open(t, back).Location(); param(t, to, "error") != betterauth.OAuthStateMismatch {
+	if to := browser.Open(t, back).Location(); param(t, to, "error") != string(betterauth.OAuthStateMismatch) {
 		t.Errorf("a second use leads to %s", to)
 	}
 	again := s.preview.Client()
@@ -162,7 +162,7 @@ func TestLink(t *testing.T) {
 	t.Parallel()
 	differentEmails := func(c *betterauth.Config) { c.Account.Linking.AllowDifferentEmails = true }
 	s := start(t, differentEmails, nil)
-	browser := s.preview.SignedIn(t)
+	browser := s.preview.SignIn(t)
 	user := browser.Get(t, "/get-session").Decode[betterauth.SessionUser](t).User
 	link := func(scope string) string {
 		s.production.Google.EditTokens = func(res map[string]any) { res["scope"] = scope }
@@ -193,7 +193,7 @@ func TestLink(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		t.Parallel()
 		s := start(t, nil, nil)
-		browser := s.preview.SignedIn(t)
+		browser := s.preview.SignIn(t)
 		to := browser.Open(t, s.approve(t, begin(t, browser, "/link-social", map[string]any{"errorCallbackURL": "/failed"}))).Location()
 		if to != "/failed?error=email_does_not_match" {
 			t.Errorf("sent to %s", to)
@@ -206,7 +206,7 @@ func TestLink(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res := s.preview.SignedIn(t).Post(t, "/link-social", map[string]any{"provider": "google", "idToken": map[string]any{"token": token}}).
+		res := s.preview.SignIn(t).Post(t, "/link-social", map[string]any{"provider": "google", "idToken": map[string]any{"token": token}}).
 			Want(t, 200).Decode[betterauth.LinkSocialResult](t)
 		if !res.Status || res.Redirect || res.URL != "" {
 			t.Errorf("result %+v", res)
@@ -244,7 +244,7 @@ func TestSameOrigin(t *testing.T) {
 			}
 			if test.edit == nil {
 				// The state still belongs to the browser.
-				if to := srv.Client().Open(t, callback).Location(); param(t, to, "error") != betterauth.OAuthStateMismatch {
+				if to := srv.Client().Open(t, callback).Location(); param(t, to, "error") != string(betterauth.OAuthStateMismatch) {
 					t.Errorf("another browser is sent to %s", to)
 				}
 			}
@@ -396,7 +396,7 @@ func TestFormats(t *testing.T) {
 
 			if configure != nil {
 				// The state is in a cookie of the browser that began the flow.
-				if to := s.preview.Client().Open(t, back).Location(); param(t, to, "error") != betterauth.OAuthStateMismatch {
+				if to := s.preview.Client().Open(t, back).Location(); param(t, to, "error") != string(betterauth.OAuthStateMismatch) {
 					t.Errorf("another browser is sent to %s", to)
 				}
 			}
@@ -422,7 +422,7 @@ func TestSecrets(t *testing.T) {
 		t.Parallel()
 		s := startWith(t, oauthproxy.Config{ProductionURL: productionURL}, oauthproxy.Config{}, nil, nil)
 		to := s.approve(t, begin(t, s.preview.Client(), "/sign-in/social", nil))
-		if param(t, to, "error") != betterauth.OAuthStateMismatch || !strings.HasPrefix(to, productionURL) {
+		if param(t, to, "error") != string(betterauth.OAuthStateMismatch) || !strings.HasPrefix(to, productionURL) {
 			t.Errorf("sent to %s", to)
 		}
 	})
@@ -446,7 +446,7 @@ func TestHooks(t *testing.T) {
 	s := start(t, func(c *betterauth.Config) {
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error {
 			if r.Path == "/sign-in/social" {
-				r.AddOAuthData("observer", true)
+				r.OAuth().AddData("observer", true)
 			}
 			return nil
 		}
@@ -455,8 +455,8 @@ func TestHooks(t *testing.T) {
 				return nil
 			}
 			calls++
-			if r.NewSession() == nil || r.Path != "/callback/{id}/oauth-proxy" || r.Params["id"] != "google" || r.OAuthState().ServerData["observer"] != true {
-				t.Errorf("path %s, provider %s, state %+v", r.Path, r.Params["id"], r.OAuthState())
+			if r.NewSession() == nil || r.Path != "/callback/{id}/oauth-proxy" || r.Params["id"] != "google" || r.OAuth().State().ServerData["observer"] != true {
+				t.Errorf("path %s, provider %s, state %+v", r.Path, r.Params["id"], r.OAuth().State())
 			}
 			return nil
 		}
@@ -568,10 +568,10 @@ func TestRefusedUsers(t *testing.T) {
 		want                string
 	}{
 		"sign-up disabled": {nil, func(c *betterauth.Config) {
-			c.Social = []oauth.Provider{social.Google(social.GoogleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test", DisableSignUp: true}})}
+			c.Social = []oauth.Provider{social.Google(social.GoogleConfig{ClientID: "test", ClientSecret: "test", DisableSignUp: true})}
 		}, "/failed?error=signup_disabled"},
 		"validation": {func(c *betterauth.Config) {
-			c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 				if src.Method != "oauth" || src.ProviderID != "google" || src.Profile["sub"] != "google-1234567890" {
 					return nil
 				}
@@ -664,7 +664,7 @@ func TestCallback(t *testing.T) {
 		s := start(t, func(c *betterauth.Config) { c.Social = []oauth.Provider{&idp{}} }, nil)
 		target := begin(t, s.preview.Client(), "/sign-in/social", map[string]any{"provider": "idp"})
 		to := s.production.Client().Open(t, "/callback/idp?code=c&state="+param(t, target, "state")).Location()
-		if param(t, to, "error") != betterauth.OAuthProviderNotFound {
+		if param(t, to, "error") != string(betterauth.OAuthProviderNotFound) {
 			t.Errorf("sent to %s", to)
 		}
 	})

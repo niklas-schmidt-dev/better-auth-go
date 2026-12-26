@@ -10,7 +10,7 @@ import (
 
 func init() {
 	register("oauth-popup", func(env *Environment) betterauth.Config {
-		c := withPlugins(env, oauthpopup.New(), bearer.New(bearer.Config{}))
+		c := withPlugins(env, oauthpopup.New(oauthpopup.Config{}), bearer.New(bearer.Config{}))
 		c.Social = []oauth.Provider{provider("google", credentials(env, "google"))}
 		return c
 	})

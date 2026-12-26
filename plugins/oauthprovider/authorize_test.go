@@ -340,7 +340,7 @@ func TestLoginAfterMaxAge(t *testing.T) {
 		time.Sleep(time.Minute)
 		u := wantPage(t, e.open(t, e.user, c, params{"max_age": "0", "prompt": "login"}), "/login")
 		time.Sleep(time.Second)
-		signIn := map[string]any{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password, "oauth_query": u.RawQuery}
+		signIn := map[string]any{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password, "oauth_query": u.RawQuery}
 		if u := target(t, e.user.Post(t, "/sign-in/email", signIn)); u.Query().Get("code") == "" {
 			t.Errorf("sent to %s instead of a code", u)
 		}

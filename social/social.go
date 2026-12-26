@@ -4,7 +4,7 @@
 //		Social: []oauth.Provider{
 //			social.GitHub(social.Config{ClientID: id, ClientSecret: secret}),
 //			social.Google(social.GoogleConfig{
-//				Config:       social.Config{ClientID: id, ClientSecret: secret},
+//				ClientID: id, ClientSecret: secret,
 //				HostedDomain: "example.com",
 //			}),
 //		},
@@ -72,12 +72,12 @@ type Config struct {
 	DisableImplicitSignUp bool
 	// DisableIDTokenSignIn rejects directly posted ID tokens.
 	DisableIDTokenSignIn bool
-	// RequireEmailVerified creates no session until the user's email address is
+	// RequireEmailVerification creates no session until the user's email address is
 	// verified. Some providers never report it as verified.
-	RequireEmailVerified bool
-	// UpdateUserInfoOnSignIn overwrites the user with the profile at every
+	RequireEmailVerification bool
+	// UpdateUserInfo overwrites the user with the profile at every
 	// sign-in.
-	UpdateUserInfoOnSignIn bool
+	UpdateUserInfo bool
 
 	// HTTPClient sends the requests to the provider. The default is that of the
 	// server, or one with a timeout of ten seconds without a server.

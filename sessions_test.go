@@ -170,7 +170,7 @@ func sessionUser(t testing.TB, srv *betterauthtest.Instance, email string) *bett
 
 func newSession(t testing.TB, srv *betterauthtest.Instance, userID string) *betterauth.Session {
 	t.Helper()
-	s, err := srv.Sessions.Create(t.Context(), betterauth.CreateSession{UserID: userID})
+	s, err := srv.Sessions.Create(t.Context(), betterauth.SessionParams{UserID: userID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestSessionsCreateOptions(t *testing.T) {
 		u := sessionUser(t, srv, "options@test.com")
 		created := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Millisecond)
 		seen := created.Add(time.Hour)
-		s, err := srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID, Temporary: true, Customize: func(s *betterauth.Session) {
+		s, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID, Temporary: betterauth.On, Customize: func(s *betterauth.Session) {
 			s.ID, s.CreatedAt = "taken over", created
 			s.Extra["seenAt"], s.Extra["level"] = seen, int64(3)
 		}})
@@ -323,15 +323,15 @@ func TestSessionsList(t *testing.T) {
 		ctx := t.Context()
 		u := sessionUser(t, srv, "list@test.com")
 		a, b := newSession(t, srv, u.ID), newSession(t, srv, u.ID)
-		expired, err := srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID, Customize: func(s *betterauth.Session) { s.ExpiresAt = time.Now().Add(-time.Minute) }})
+		expired, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID, Customize: func(s *betterauth.Session) { s.ExpiresAt = time.Now().Add(-time.Minute) }})
 		if err != nil {
 			t.Fatal(err)
 		}
-		active, err := srv.Sessions.ByUser(ctx, u.ID, true)
+		active, err := srv.Sessions.ByUser(ctx, u.ID)
 		if err != nil || !slices.Equal(sessionTokens(active), sortedTokens(a.Token, b.Token)) {
 			t.Errorf("active %v, %v", sessionTokens(active), err)
 		}
-		all, err := srv.Sessions.ByUser(ctx, u.ID, false)
+		all, err := srv.Sessions.AllByUser(ctx, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestSessionsList(t *testing.T) {
 		if err != nil || len(many) != 2 || many[0].Session.Token != b.Token || many[1].Session.Token != a.Token || many[0].User.ID != u.ID {
 			t.Errorf("many %+v, %v", many, err)
 		}
-		if none, err := srv.Sessions.ByUser(ctx, "nobody", true); err != nil || none == nil || len(none) != 0 {
+		if none, err := srv.Sessions.ByUser(ctx, "nobody"); err != nil || none == nil || len(none) != 0 {
 			t.Errorf("nobody: %v, %v", none, err)
 		}
 		if !store.kv {
@@ -377,7 +377,7 @@ func TestSessionsListIsNotCapped(t *testing.T) {
 		if err != nil || len(many) != 2 {
 			t.Errorf("%d sessions, %v", len(many), err)
 		}
-		if list, err := srv.Sessions.ByUser(t.Context(), u.ID, true); err != nil || len(list) != 2 {
+		if list, err := srv.Sessions.ByUser(t.Context(), u.ID); err != nil || len(list) != 2 {
 			t.Errorf("list of %d, %v", len(list), err)
 		}
 	})
@@ -422,7 +422,7 @@ func TestSessionsMalformedCopies(t *testing.T) {
 				if err != nil || len(many) != 2 {
 					t.Errorf("many %+v, %v", many, err)
 				}
-				list, err := srv.Sessions.ByUser(ctx, u.ID, true)
+				list, err := srv.Sessions.ByUser(ctx, u.ID)
 				if want := 2; err != nil || !store.preserve && store.stored && len(list) != want+1 || !store.stored && len(list) != want {
 					t.Errorf("list %v, %v", sessionTokens(list), err)
 				}
@@ -441,7 +441,7 @@ func TestSessionsMalformedCopies(t *testing.T) {
 		u := sessionUser(t, srv, "badlist@test.com")
 		s := newSession(t, srv, u.ID)
 		_ = kv.Set(t.Context(), "active-sessions-"+u.ID, "nonsense", time.Hour)
-		if list, err := srv.Sessions.ByUser(t.Context(), u.ID, true); err != nil || len(list) != 0 {
+		if list, err := srv.Sessions.ByUser(t.Context(), u.ID); err != nil || len(list) != 0 {
 			t.Errorf("list %v, %v", list, err)
 		}
 		next := newSession(t, srv, u.ID)
@@ -460,7 +460,7 @@ func TestSessionsMalformedCopies(t *testing.T) {
 		ref := sessionRef{s.Token, s.ExpiresAt.UnixMilli()}
 		raw, _ := json.Marshal([]sessionRef{ref, ref, ref})
 		_ = kv.Set(t.Context(), "active-sessions-"+u.ID, string(raw), time.Hour)
-		if list, err := srv.Sessions.ByUser(t.Context(), u.ID, true); err != nil || len(list) != 1 {
+		if list, err := srv.Sessions.ByUser(t.Context(), u.ID); err != nil || len(list) != 1 {
 			t.Errorf("list %v, %v", list, err)
 		}
 	})
@@ -668,7 +668,7 @@ func TestSessionsTransactions(t *testing.T) {
 				if err := srv.Sessions.DeleteByUser(ctx, u.ID); err != nil {
 					return err
 				}
-				next, err = srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID})
+				next, err = srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID})
 				return err
 			})
 			if err != nil || !sessionGone(t, srv, s.Token) {
@@ -700,7 +700,7 @@ func TestSessionsTransactions(t *testing.T) {
 			var token string
 			deferred := store.stored && !store.preserve
 			create := func(ctx context.Context) error {
-				s, err := srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID})
+				s, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID})
 				if err != nil {
 					return err
 				}
@@ -753,7 +753,7 @@ func TestSessionsStorageFailures(t *testing.T) {
 		if err := srv.Sessions.DeleteByUser(ctx, u.ID); !errors.Is(err, down) {
 			t.Errorf("revocation that leaves the copy usable: %v", err)
 		}
-		_, err := srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID})
+		_, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID})
 		if fallback := store.stored && !store.preserve; fallback && err != nil || !fallback && !errors.Is(err, down) {
 			t.Errorf("create: %v", err)
 		}
@@ -764,7 +764,7 @@ func TestSessionsStorageFailures(t *testing.T) {
 				if err := srv.Users.Create(ctx, late, sessionTestSource); err != nil {
 					return err
 				}
-				_, err := srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: late.ID})
+				_, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: late.ID})
 				return err
 			})
 			if !errors.Is(err, down) {
@@ -785,7 +785,7 @@ func TestSessionsListExpiry(t *testing.T) {
 		u := sessionUser(t, srv, "expiry@test.com")
 		key := "active-sessions-" + u.ID
 		until := func(d time.Duration) *betterauth.Session {
-			s, err := srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID, Customize: func(s *betterauth.Session) { s.ExpiresAt = time.Now().Add(d) }})
+			s, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID, Customize: func(s *betterauth.Session) { s.ExpiresAt = time.Now().Add(d) }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -823,9 +823,11 @@ func TestSessionsListExpiry(t *testing.T) {
 
 type longSessions struct{}
 
-func (longSessions) ID() string                          { return "long-sessions" }
-func (longSessions) Register(*betterauth.Registry) error { return nil }
-func (longSessions) MaxSessionLifetime() time.Duration   { return 72 * time.Hour }
+func (longSessions) ID() string { return "long-sessions" }
+func (longSessions) Register(reg *betterauth.Registry) error {
+	reg.SessionLifetime(72 * time.Hour)
+	return nil
+}
 
 func TestSessionsCutoffLifetime(t *testing.T) {
 	t.Parallel()
@@ -927,7 +929,7 @@ func TestSessionsDeleteHooks(t *testing.T) {
 				var next *betterauth.Session
 				srv, _ = store.server(t, func(c *betterauth.Config) {
 					c.DatabaseHooks.Session.AfterDelete = func(ctx context.Context, old *betterauth.Session) (err error) {
-						next, err = srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: old.UserID})
+						next, err = srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: old.UserID})
 						// Revocation must not happen later than this.
 						time.Sleep(time.Second)
 						return err
@@ -952,7 +954,7 @@ func TestSessionsDeleteHooks(t *testing.T) {
 					srv, _ = store.server(t, func(c *betterauth.Config) {
 						c.DatabaseHooks.Session.BeforeDelete = func(ctx context.Context, s *betterauth.Session) (err error) {
 							time.Sleep(time.Second)
-							late, err = srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: s.UserID})
+							late, err = srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: s.UserID})
 							time.Sleep(wait)
 							return err
 						}
@@ -1024,7 +1026,7 @@ func TestSessionsConcurrentCreate(t *testing.T) {
 	const n = 20
 	for range n {
 		wg.Go(func() {
-			if _, err := srv.Sessions.Create(t.Context(), betterauth.CreateSession{UserID: u.ID}); err != nil {
+			if _, err := srv.Sessions.Create(t.Context(), betterauth.SessionParams{UserID: u.ID}); err != nil {
 				t.Error(err)
 			}
 		})

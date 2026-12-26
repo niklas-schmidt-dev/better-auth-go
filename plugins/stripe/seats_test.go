@@ -30,7 +30,7 @@ func (a *app) member(t testing.TB, organizationID string) *organization.Member {
 
 func (a *app) join(t testing.TB, organizationID string) *organization.Member {
 	t.Helper()
-	m, err := a.org.AddMember.Call(t.Context(), organization.AddMemberInput{UserID: betterauthtest.AddUser(t, a.Auth).ID, OrganizationID: organizationID, Role: []string{"member"}})
+	m, err := a.org.API.AddMember.Call(t.Context(), organization.AddMemberInput{UserID: betterauthtest.AddUser(t, a.Auth).ID, OrganizationID: organizationID, Role: []string{"member"}})
 	if err != nil {
 		t.Fatal(err)
 	}

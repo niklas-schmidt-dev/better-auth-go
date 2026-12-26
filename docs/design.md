@@ -26,10 +26,16 @@ transliteration of it. Two rules decide every question:
   `errors.AsType[*betterauth.Error](err)`, wrapping with `%w`. No panics for
   control flow. `Must*` only for package-level setup.
 - **Small interfaces, optional capabilities** via type assertion, as in
-  `net/http` and `database/sql`.
+  `net/http` and `database/sql`. A type that has the method but not the capability
+  returns `errors.ErrUnsupported`.
 - **Useful zero values.** A flag that is on by default upstream becomes its
-  negation (`autoSignIn: true` is `DisableAutoSignIn bool`). Durations are
-  `time.Duration`. Never `*bool`.
+  negation (`autoSignIn: true` is `DisableAutoSignIn bool`). A setting whose
+  default depends on others is a `Switch` (`Auto`, `On`, `Off`). Durations are
+  `time.Duration`, and a negative duration or limit means off or unlimited. Never
+  `*bool`.
+- **One form for each thing.** Callbacks are `func(ctx, value) (result, error)` and
+  find the request in the context. Path lists have one syntax (`Paths`). Stored
+  secrets are a `secret.Storage`. All plugins have the same shape.
 - **Standard library first**: `net/http`, `encoding/json/v2`, `log/slog`,
   `crypto/*`, `uuid`, `iter`, `sync`, `testing/synctest`. Dependencies need a
   reason: pgx, x/crypto, go-jose, go-webauthn, an XML signature library.
@@ -40,7 +46,8 @@ transliteration of it. Two rules decide every question:
   helps latency. Password hashing is bounded by a semaphore, since every hash
   takes 32 MB.
 - **No hidden globals**, no `init` side effects, no reflection per request:
-  struct plans are compiled once.
+  struct plans are compiled once. No `text/template` in library packages, since it
+  makes the linker keep every method; a test guards that.
 - **Hot path matters**: resolving a session is one indexed query (a join), or
   none with the cookie cache. Benchmarks guard it.
 - Names are Go names (`BaseURL`, `UserID`), JSON and column names stay
@@ -60,7 +67,7 @@ transliteration of it. Two rules decide every question:
 | `oauth` | OAuth/OIDC client, JWKS cache, DPoP, provider interface |
 | `social` | built-in providers |
 | `jose` | JWT/JWE/JWK helpers with Better Auth's formats |
-| `secret` | password hashing, encryption envelopes, key derivation, random strings |
+| `secret` | password hashing, encryption envelopes, forms of storage for secrets, key derivation, random strings |
 | `cookie` | JavaScript-compatible cookie parsing, serialization, signing, chunking |
 | `bind` | input decoding and validation from struct tags |
 | `opt` | optional values |
@@ -132,33 +139,56 @@ Default query semantics: an empty WHERE on Update/Delete is an error.
 ## Endpoints (root)
 
 ```go
-var signInEmail = NewEndpoint(Spec{
-	Name:   "signInEmail",        // operation name, equal to upstream's auth.api key
-	Method: "POST",
-	Path:   "/sign-in/email",     // "" makes it callable from Go only
-}, func(ctx context.Context, r *Request, in *SignInEmailInput) (*SignInResult, error) { ... })
+api.SignInEmail = NewEndpoint(Spec{
+	Name:    "signInEmail", // operation name, equal to upstream's auth.api key
+	Methods: []string{http.MethodPost},
+	Path:    "/sign-in/email", // "" makes it callable from Go only
+}, a.signInEmail)
+
+func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput) (SignInEmailResult, error)
 ```
 
+- `API` is one flat struct, so that go doc lists all operations with their input
+  and output. Plugins have an `API` of their own.
 - `In` is decoded by `bind` from JSON or form body (`json` tag), query
-  (`query` tag) and path (`path` tag). `Out` is any JSON-encodable type.
-- Endpoints that redirect return `nil, Redirect(url)`.
+  (`query` tag) and path (`path` tag). `Out` is any JSON-encodable type, and a
+  pointer only if `null` is a possible answer.
+- Endpoints that redirect return `Redirect(url)` as error.
 - `endpoint.Call(ctx, in, opts...)` runs the same pipeline from Go, typed.
   Options: `WithRequest(*http.Request)`, `WithHeader(http.Header)`,
-  `WithResponseWriter(w)` (forwards cookies).
-- Pipeline order, equal to upstream: onRequest interceptors, rate limit,
-  origin and CSRF checks, plugin middleware, before hooks (which see and may
-  change the undecoded body), binding, endpoint middleware, handler, after
-  hooks, onResponse.
+  `WithResponseWriter(w)` (forwards cookies), `WithResponseHeader(&h)`.
+- A hook may replace the result with a value of another type. HTTP clients get
+  that as JSON. In Go it is the error of the call if the value is an error, such as
+  `*twofactor.Required`, else a `*ReplacedError`. A call never succeeds with an
+  empty result.
+- Pipeline order over HTTP: base URL and trusted origins, disabled paths, schema
+  check, rate limit, middleware added with `Registry.Wrap`, routing, reading the
+  body, origin and CSRF checks, `Registry.Middleware`, before hooks (which see and
+  may change the undecoded body), decoding, endpoint middleware, handler, after
+  hooks. Calls from Go begin with the before hooks.
 - `*Request` holds per-request state: headers, cookies, resolved base URL,
   current session, new session, response headers, result. It is never shared
-  between requests and is available from the context: `RequestFrom(ctx)`.
+  between requests and is available from the context: `RequestFrom(ctx)`. The
+  steps of flows with identity providers are apart, in `r.OAuth()`.
+
+## Signing in (root)
+
+`r.SignIn(ctx, user, SignInOptions{...})` is the last step of every way to sign
+in. It names the method, and whether a password was all the user needed. Others
+react to `r.NewSession()` with that information, instead of comparing paths: the
+two-factor plugin takes the session back, the plugin for anonymous users links
+accounts, last-login-method remembers the method. Database hooks get it from
+`SourceFrom(ctx)`. Where upstream leaves out a path, the plugin leaves out the
+method, and `parity/signin_test.go` compares the two.
 
 ## Errors (root)
 
 `Error{Status, Code, Message, ...}` encodes as `{"code","message"}`. Base codes
 are package variables (`ErrInvalidPassword`), compared by code with
 `errors.Is`, and turned into a response with a status:
-`return nil, ErrInvalidPassword.With(http.StatusBadRequest)`.
+`return ErrInvalidPassword.WithStatus(http.StatusBadRequest)`. Codes that
+upstream declares and this server never returns are registered, for the manifest and
+translations, but not exported.
 
 ## Plugins (root)
 
@@ -170,10 +200,13 @@ type Plugin interface {
 ```
 
 `Registry` collects endpoints, tables, columns for core tables, hooks,
-middleware, interceptors, rate limits, database hooks, error codes and init
-functions. A plugin is a struct with its own typed API; other plugins reach it
-with `Lookup[*jwt.Plugin](auth)`. Database hooks are typed:
-`Hooks[User]{BeforeCreate: func(ctx context.Context, u *User) error}`.
+middleware, rate limits, database hooks, error codes and init functions. A plugin
+is a struct with `Base`, which holds the server, and a field `API` with its
+endpoints. `New(Config)` fills in defaults and builds the endpoints, `Register`
+validates and connects. `auth.Plugin[*jwt.Plugin]()` returns the plugin of a
+server. Database hooks are typed:
+`Hooks[User]{BeforeCreate: func(ctx context.Context, u *User) error}`. See
+[writing-plugins.md](writing-plugins.md).
 
 ## Input validation (`bind`)
 
@@ -181,6 +214,7 @@ Error text matches upstream's validator, including its path prefix:
 `[body.email] Invalid email address`, joined with `; `, code
 `VALIDATION_ERROR`, status 400. A value field is required. A pointer field is
 optional and rejects null. `opt.Value[T]` accepts absent, null or a value.
+A field with `json` and `query` takes the parameter if the body leaves it empty.
 Constraints go in the `check` tag: `check:"email"`, `check:"min=1,max=64"`,
 `check:"url"`, `check:"oneof=a b"`, `check:"int,positive"`. A type may
 implement `Validate() error` for cross-field rules. Unknown members are

@@ -29,7 +29,7 @@ var (
 	ErrNotAllowedToSetPhoneNumber     = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_SET_USERS_PHONE_NUMBER", "You are not allowed to update users phone number")
 	ErrPasswordCannotBeUpdated        = betterauth.NewError("PASSWORD_CANNOT_BE_UPDATED_VIA_UPDATE_USER", "Password cannot be updated through update-user. Use the set-user-password endpoint instead")
 	ErrUserIDCannotBeUpdated          = betterauth.NewError("USER_ID_CANNOT_BE_UPDATED", "User id cannot be updated")
-	errNotImpersonating               = betterauth.Status(400, "You are not impersonating anyone")
+	errNotImpersonating               = betterauth.StatusError(400, "You are not impersonating anyone")
 )
 
 var errorCodes = []*betterauth.Error{

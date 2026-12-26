@@ -18,6 +18,7 @@
 package jwt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -106,8 +107,8 @@ const (
 	sessionHeader      = "set-auth-jwt"
 )
 
-// Plugin is the jwt plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// GetJWKS returns the published keys.
 	GetJWKS *betterauth.Endpoint[betterauth.None, *jose.KeySet]
 	// GetToken returns a token for the session of the request.
@@ -116,16 +117,27 @@ type Plugin struct {
 	// do the same with less ceremony.
 	SignJWT   *betterauth.Endpoint[SignJWTInput, *TokenResult]
 	VerifyJWT *betterauth.Endpoint[VerifyJWTInput, *VerifyJWTResult]
+}
+
+// Plugin is the jwt plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 	keys   *keyring
 	remote *jose.RemoteKeySet
 }
 
 // New returns the plugin. Mistakes in the configuration are reported by
 // betterauth.New.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.applyDefaults()
+	p := &Plugin{config: c}
+	p.addEndpoints()
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "jwt" }
@@ -149,13 +161,12 @@ func (p *Plugin) Algorithms() []jose.Algorithm {
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
-	if err := p.config.complete(); err != nil {
+	if err := p.config.check(); err != nil {
 		return err
 	}
-	p.keys = &keyring{auth: p.auth, config: &p.config.Keys}
+	p.keys = &keyring{auth: p.Auth(), config: &p.config.Keys}
 	if url := p.config.Keys.RemoteURL; url != "" {
-		p.remote = jose.NewRemoteKeySet(url, jose.RemoteOptions{Client: p.auth.HTTPClient()})
+		p.remote = jose.NewRemoteKeySet(url, jose.RemoteOptions{Client: p.Auth().HTTPClient()})
 	}
 	if p.config.SignSessionCache {
 		if err := p.useForSessionCache(reg); err != nil {
@@ -165,23 +176,30 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 
 	reg.Tables(db.TableOf[Key]())
 	reg.TableOptions(Key{}.TableKey(), p.config.Keys.Table)
-	p.addEndpoints(reg)
+	reg.Endpoints(&p.API)
 	if !p.config.DisableSessionHeader {
 		reg.After(betterauth.Paths("/get-session"), p.addSessionHeader)
 	}
 	return nil
 }
 
-func (c *Config) complete() error {
+func (c *Config) applyDefaults() {
+	k := &c.Keys
+	if k.Algorithm == "" && k.RemoteURL == "" {
+		k.Algorithm = jose.EdDSA
+	}
+	k.Path = cmp.Or(k.Path, defaultPath)
+	k.GracePeriod = max(cmp.Or(k.GracePeriod, defaultGracePeriod), 0)
+	c.ExpiresIn = cmp.Or(c.ExpiresIn, 15*time.Minute)
+}
+
+func (c *Config) check() error {
 	k := &c.Keys
 	if c.Signer != nil && k.RemoteURL == "" {
 		return errors.New("Signer needs Keys.RemoteURL, where its public keys are published")
 	}
 	if k.RemoteURL != "" && k.Algorithm == "" {
 		return errors.New("Keys.RemoteURL needs an explicit Keys.Algorithm")
-	}
-	if k.Algorithm == "" {
-		k.Algorithm = jose.EdDSA
 	}
 	for _, pair := range append([]KeyPair{k.KeyPair}, k.Additional...) {
 		if !slices.Contains(algorithms, pair.Algorithm) {
@@ -191,21 +209,11 @@ func (c *Config) complete() error {
 			return fmt.Errorf("Keys: RSABits must be at least 2048, not %d", pair.RSABits)
 		}
 	}
-	if k.Path == "" {
-		k.Path = defaultPath
-	}
 	if !strings.HasPrefix(k.Path, "/") || strings.Contains(k.Path, "..") {
 		return fmt.Errorf("Keys.Path %q must start with a slash and not contain two dots", k.Path)
 	}
 	if k.RotationInterval < 0 {
 		return errors.New("Keys.RotationInterval must not be negative")
-	}
-	if k.GracePeriod == 0 {
-		k.GracePeriod = defaultGracePeriod
-	}
-	k.GracePeriod = max(k.GracePeriod, 0)
-	if c.ExpiresIn == 0 {
-		c.ExpiresIn = 15 * time.Minute
 	}
 	return nil
 }
@@ -231,7 +239,7 @@ func (p *Plugin) audience(ctx context.Context) []string {
 }
 
 func (p *Plugin) origin(ctx context.Context) string {
-	base := p.auth.BaseURL()
+	base := p.Auth().BaseURL()
 	if r, ok := betterauth.RequestFrom(ctx); ok && base == "" {
 		base = r.BaseURL()
 	}

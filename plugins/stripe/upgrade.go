@@ -179,7 +179,7 @@ func (p *Plugin) upgrade(ctx context.Context, r *betterauth.Request, in *Upgrade
 
 // findSubscription loads the local subscription to change and the customer.
 func (c *change) findSubscription(ctx context.Context) error {
-	p, conn := c.p, c.p.auth.DB()
+	p, conn := c.p, c.p.Auth().DB()
 	var chosen *Subscription
 	if c.in.SubscriptionID != "" {
 		var err error
@@ -216,7 +216,7 @@ func (c *change) findSubscription(ctx context.Context) error {
 // owned returns the subscription with an id at Stripe if it is that of the
 // reference, or nil.
 func (p *Plugin) owned(ctx context.Context, ref Reference, stripeID string) (*Subscription, error) {
-	sub, err := optional(p.auth.DB().First[Subscription](ctx, db.Eq("stripeSubscriptionId", stripeID)))
+	sub, err := optional(p.Auth().DB().First[Subscription](ctx, db.Eq("stripeSubscriptionId", stripeID)))
 	if err != nil || sub == nil || sub.ReferenceID != ref.ID {
 		return nil, err
 	}
@@ -248,7 +248,7 @@ func (c *change) findCustomer(ctx context.Context) error {
 }
 
 func (c *change) noCustomer(ctx context.Context, err error) error {
-	c.p.auth.Logger().ErrorContext(ctx, "could not create a Stripe customer", "error", err)
+	c.p.Auth().Logger().ErrorContext(ctx, "could not create a Stripe customer", "error", err)
 	return badRequest(ErrCustomerNotCreated)
 }
 
@@ -286,13 +286,13 @@ func (c *change) findPrice(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		c.p.auth.Logger().WarnContext(ctx, "could not load a price from Stripe", "plan", c.plan.Name, "error", err)
+		c.p.Auth().Logger().WarnContext(ctx, "could not load a price from Stripe", "plan", c.plan.Name, "error", err)
 	}
 	if price != nil {
 		id = price.ID
 	}
 	if id == "" {
-		return betterauth.Status(http.StatusBadRequest, "Price ID not found for the selected plan")
+		return betterauth.StatusError(http.StatusBadRequest, "Price ID not found for the selected plan")
 	}
 	c.price, c.metered = id, price.Metered()
 	return nil
@@ -356,7 +356,7 @@ func (c *change) returnURL() string {
 }
 
 func (p *Plugin) update(ctx context.Context, sub *Subscription, set db.Patch) error {
-	_, err := p.auth.DB().UpdateAll[Subscription](ctx, set, db.Eq("id", sub.ID))
+	_, err := p.Auth().DB().UpdateAll[Subscription](ctx, set, db.Eq("id", sub.ID))
 	return err
 }
 
@@ -364,7 +364,7 @@ func (p *Plugin) update(ctx context.Context, sub *Subscription, set db.Patch) er
 // to go to.
 func (c *change) replacePlan(ctx context.Context, live *stripeapi.Subscription, item *stripeapi.SubscriptionItem) (string, error) {
 	p := c.p
-	row, err := optional(p.auth.DB().First[Subscription](ctx, db.Eq("stripeSubscriptionId", live.ID)))
+	row, err := optional(p.Auth().DB().First[Subscription](ctx, db.Eq("stripeSubscriptionId", live.ID)))
 	if err != nil {
 		return "", err
 	}
@@ -375,7 +375,7 @@ func (c *change) replacePlan(ctx context.Context, live *stripeapi.Subscription, 
 		}
 	}
 	if item == nil {
-		return "", ErrSubscriptionNotFound.With(http.StatusNotFound)
+		return "", ErrSubscriptionNotFound.WithStatus(http.StatusNotFound)
 	}
 	if live.Schedule != "" {
 		if err := c.releaseSchedule(ctx, live, row); err != nil {
@@ -441,7 +441,7 @@ func (c *change) schedule(ctx context.Context, live *stripeapi.Subscription, old
 		return refusal(err)
 	}
 	if len(s.Phases) == 0 {
-		return betterauth.Status(http.StatusBadRequest, "Subscription schedule has no phases")
+		return betterauth.StatusError(http.StatusBadRequest, "Subscription schedule has no phases")
 	}
 	phase := s.Phases[0]
 	var now, next []stripeapi.Params
@@ -565,7 +565,7 @@ func (c *change) checkout(ctx context.Context) (*UpgradeSubscriptionResult, erro
 
 // pending returns the local subscription the customer is about to pay for.
 func (c *change) pending(ctx context.Context) (*Subscription, error) {
-	conn := c.p.auth.DB()
+	conn := c.p.Auth().DB()
 	if c.current != nil {
 		return c.current, nil
 	}
@@ -582,7 +582,7 @@ func (c *change) pending(ctx context.Context) (*Subscription, error) {
 
 // hasTrialed reports whether a reference has ever had a trial, of any plan.
 func (p *Plugin) hasTrialed(ctx context.Context, referenceID string) (bool, error) {
-	n, err := p.auth.DB().Count[Subscription](ctx, db.Eq("referenceId", referenceID),
+	n, err := p.Auth().DB().Count[Subscription](ctx, db.Eq("referenceId", referenceID),
 		db.Or(db.Ne("trialStart", nil), db.Ne("trialEnd", nil), db.Eq("status", Trialing)))
 	return n > 0, err
 }

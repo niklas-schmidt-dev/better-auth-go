@@ -194,11 +194,11 @@ func TestConcurrentEvents(t *testing.T) {
 		t.Run(database, func(t *testing.T) {
 			t.Parallel()
 			var j journal
-			o := betterauthtest.Options{Database: database, NoTestUser: true}
+			o := betterauthtest.Options{Database: betterauthtest.Database(database), DisableTestUser: true}
 			c := stripe.Config{Subscriptions: watched(&j, starter, premium)}
 			a := startOn(t, o, c)
 			b := &app{billing: stripe.New(stripe.Config{Client: client(a.stripe), WebhookSecret: secret, Subscriptions: c.Subscriptions})}
-			b.Instance = betterauthtest.Options{NoTestUser: true, NoMigration: true}.New(t, func(c *betterauth.Config) {
+			b.Instance = betterauthtest.Options{DisableTestUser: true, DisableMigration: true}.New(t, func(c *betterauth.Config) {
 				c.Database, c.Plugins = a.Config().Database, append(c.Plugins, b.billing)
 			})
 			a.customer(t, "ada@example.com", "cus_ada")
@@ -247,7 +247,7 @@ func TestConcurrentEvents(t *testing.T) {
 // apart, so one server has to do.
 func TestConcurrentCreationWithSerialIDs(t *testing.T) {
 	t.Parallel()
-	a := startOn(t, betterauthtest.Options{Database: "sqlite", NoTestUser: true}, stripe.Config{Subscriptions: subscriptions(starter)},
+	a := startOn(t, betterauthtest.Options{Database: "sqlite", DisableTestUser: true}, stripe.Config{Subscriptions: subscriptions(starter)},
 		func(c *betterauth.Config) { c.Advanced.IDs = db.SerialIDs })
 	a.customer(t, "ada@example.com", "cus_ada")
 	deliverAtOnce(t, a, a, 8, func(int) object {

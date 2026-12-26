@@ -37,27 +37,40 @@ func (p *pgxPool) Begin(ctx context.Context, _ bool) (sqldb.TxConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pgxTx{tx}, nil
+	return &pgxTx{tx: tx}, nil
 }
 
-type pgxTx struct{ tx pgx.Tx }
+type pgxTx struct {
+	tx   pgx.Tx
+	done bool
+}
 
-func (t pgxTx) Query(ctx context.Context, query string, args []any, cols []*db.Column) (db.Rows, error) {
+func (t *pgxTx) Query(ctx context.Context, query string, args []any, cols []*db.Column) (db.Rows, error) {
 	return pgxQuery(ctx, t.tx, query, args, cols)
 }
 
-func (t pgxTx) Exec(ctx context.Context, query string, args []any) (sqldb.Result, error) {
+func (t *pgxTx) Exec(ctx context.Context, query string, args []any) (sqldb.Result, error) {
 	return pgxExec(ctx, t.tx, query, args)
 }
 
-func (t pgxTx) Commit(ctx context.Context) error { return t.tx.Commit(ctx) }
+func (t *pgxTx) Commit(ctx context.Context) error {
+	t.done = true
+	return t.tx.Commit(ctx)
+}
 
 // Rollback also works with a canceled context. pgx would close the connection
 // instead of returning it to the pool.
-func (t pgxTx) Rollback(ctx context.Context) error {
+func (t *pgxTx) Rollback(ctx context.Context) error {
+	if t.done {
+		return nil
+	}
+	t.done = true
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := t.tx.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+	// pgx closes the connection when a statement is canceled. The server then
+	// rolls back by itself.
+	lost := t.tx.Conn().IsClosed()
+	if err := t.tx.Rollback(ctx); !lost && !errors.Is(err, pgx.ErrTxClosed) {
 		return err
 	}
 	return nil

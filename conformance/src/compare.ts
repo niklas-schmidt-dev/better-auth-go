@@ -6,7 +6,10 @@ import type { Exchange, SetCookie, Trace } from "./trace.ts";
 //
 //   - A random value matches a random value of the same length and alphabet,
 //     and from then on the two stand for each other. If one trace repeats a
-//     value where the other has a new one, that is a difference.
+//     value where the other has a new one, that is a difference. A value does
+//     not show its whole alphabet, a device code may consist of digits only, so
+//     all values with one name and length are judged together, by how likely
+//     they are.
 //   - A time matches a time at the same distance from the start of its run.
 //   - Containers of such values (URLs, JWTs, signed cookies, base64url JSON,
 //     JSON columns) are opened and compared by content.
@@ -41,6 +44,8 @@ export class Comparer {
 	/** Random value of one trace to its counterpart, and where it appeared. */
 	private forward = new Map<string, { value: string; where: string }>();
 	private backward = new Map<string, { value: string; where: string }>();
+	/** The random values seen on both sides, by their name and length. */
+	private samples = new Map<string, [Sample, Sample]>();
 	private readonly a: Trace;
 	private readonly b: Trace;
 	private readonly tolerance: number;
@@ -139,11 +144,18 @@ export class Comparer {
 		return this.cost(compare, true) === 0;
 	}
 
+	/** Returns the state and goes on with a copy of it. */
+	private fork() {
+		const saved = { differences: this.differences, forward: this.forward, backward: this.backward, samples: this.samples };
+		this.forward = new Map(this.forward);
+		this.backward = new Map(this.backward);
+		this.samples = new Map(this.samples);
+		return saved;
+	}
+
 	private cost(compare: () => void, keep = false): number {
-		const saved = { differences: this.differences, forward: this.forward, backward: this.backward };
+		const saved = this.fork();
 		this.differences = [];
-		this.forward = new Map(saved.forward);
-		this.backward = new Map(saved.backward);
 		compare();
 		const cost = this.differences.filter((d) => !d.soft).length;
 		if (!keep || cost > 0) Object.assign(this, saved);
@@ -195,9 +207,7 @@ export class Comparer {
 
 	private permute<T>(x: T[], y: T[], compare: (where: string, x: T, y: T) => void): number[] | undefined {
 		if (x.length < 2 || x.length > 50 || typeof x[0] !== "object") return undefined;
-		const saved = { differences: this.differences, forward: this.forward, backward: this.backward };
-		this.forward = new Map(this.forward);
-		this.backward = new Map(this.backward);
+		const saved = this.fork();
 		const free = new Set(y.keys());
 		const result: number[] = [];
 		for (const item of x) {
@@ -250,7 +260,7 @@ export class Comparer {
 	/** Compares texts that embed random values. */
 	private text(where: string, x: string, y: string, key: string, wholeX: string, wholeY: string) {
 		if (x === y) return;
-		if (codeKey.test(key) && x.length === y.length && alphabet(x) === alphabet(y)) return this.bind(where, x, y);
+		if (codeKey.test(key) && x.length === y.length) return this.bind(where, x, y, key);
 		const p = split(x);
 		const q = split(y);
 		const literal = (parts: Part[]) => parts.map((part) => (part.kind === "literal" ? part.text : `\0${part.kind}`)).join("");
@@ -265,24 +275,39 @@ export class Comparer {
 				const [t, u] = [openJWT(part.text), openJWT(twin.text)];
 				if (t && u) this.value(`${where}<jwt>`, t, u);
 				else this.add(where, wholeX, wholeY);
-			} else if (part.text.length === twin.text.length && (isRandom(part.text) || isRandom(twin.text)) && alphabet(part.text) === alphabet(twin.text)) {
+			} else if (part.text.length === twin.text.length && (isRandom(part.text) || isRandom(twin.text))) {
 				// One of the two is enough: a random string may look like a word.
-				this.bind(where, part.text, twin.text);
+				this.bind(where, part.text, twin.text, key);
 			} else {
 				return this.add(where, wholeX, wholeY);
 			}
 		}
 	}
 
-	private bind(where: string, x: string, y: string) {
+	private bind(where: string, x: string, y: string, key: string) {
 		const forward = this.forward.get(x);
 		const backward = this.backward.get(y);
 		if (!forward && !backward) {
+			if (!this.sameAlphabet(key || where, x, y)) return this.add(where, x, y, "another alphabet");
 			this.forward.set(x, { value: y, where });
 			this.backward.set(y, { value: x, where });
 		} else if (forward?.value !== y) {
 			this.add(where, x, y, forward ? `the reference repeats the value from ${forward.where}, the candidate does not` : `the candidate repeats the value from ${backward!.where}, the reference does not`);
 		}
+	}
+
+	private sameAlphabet(name: string, x: string, y: string): boolean {
+		// Nothing generates codes shorter than 8 characters that mix digits and
+		// letters, so that one of them is enough.
+		if (x.length < 8 && /^\d+$/.test(x) !== /^\d+$/.test(y)) return false;
+		// Of another length they come from another source, such as a state that is
+		// either an id or encrypted.
+		const source = `${x.length} ${name}`;
+		const [p, q] = this.samples.get(source) ?? [noSample, noSample];
+		const both: [Sample, Sample] = [extend(p, x), extend(q, y)];
+		this.samples.set(source, both);
+		// A long value counts alone, short ones together with the others.
+		return Math.min(likelihood(extend(noSample, x), extend(noSample, y)), likelihood(...both)) > 1e-7;
 	}
 
 	private sameDate(x: string, y: string): boolean {
@@ -366,12 +391,22 @@ export function isRandom(text: string): boolean {
 	return upper && lower && caseChanges(text) >= text.length * (text.length < 24 ? 0.35 : 0.25);
 }
 
-/** The alphabet as far as a sample of this length proves it. */
-export function alphabet(text: string): string {
-	if (/^\d+$/.test(text)) return "digits";
-	if (text.length >= 16 && /^[0-9a-f]+$/.test(text)) return "hex";
-	if (text.length < 24) return "any";
-	return `${/[A-Z]/.test(text) ? "A" : ""}${/[a-z]/.test(text) ? "a" : ""}`;
+/** Parts of the usual alphabets, with their size. Hexadecimal is a part of its
+ * own, so that it differs from an alphabet with all letters. */
+const ranges: [RegExp, number][] = [[/[0-9]/, 10], [/[a-f]/, 6], [/[g-z]/, 20], [/[A-F]/, 6], [/[G-Z]/, 20], [/[^0-9a-zA-Z]/, 2]];
+
+/** How many characters were seen, and from which ranges, as bits. */
+type Sample = { length: number; ranges: number };
+
+const noSample: Sample = { length: 0, ranges: 0 };
+const extend = (s: Sample, text: string): Sample => ({ length: s.length + text.length, ranges: ranges.reduce((bits, [range], i) => (range.test(text) ? bits | (1 << i) : bits), s.ranges) });
+const size = (bits: number) => ranges.reduce((sum, [, count], i) => (bits & (1 << i) ? sum + count : sum), 0);
+
+/** The probability that random text of these lengths leaves out the ranges that
+ * only the other side has, if both use one alphabet. */
+export function likelihood(x: Sample, y: Sample): number {
+	const all = size(x.ranges | y.ranges);
+	return (size(x.ranges) / all) ** x.length * (size(y.ranges) / all) ** y.length;
 }
 
 type Opened = { kind: string; value: unknown; path?: string; form?: string };
@@ -406,7 +441,12 @@ function opened(text: string, key: string): Opened | undefined {
 	}
 	if (/^(eyJ|W3)[\w-]+$/.test(text)) {
 		try {
-			return { kind: "base64url", value: JSON.parse(Buffer.from(text, "base64url").toString()) };
+			const value = JSON.parse(Buffer.from(text, "base64url").toString());
+			// The signature follows from the content. It repeats if the content does,
+			// for example when a fast server renews a cached session twice within a
+			// millisecond.
+			if (isObject(value) && typeof value.signature === "string") value.signature = `${value.signature.length} characters`;
+			return { kind: "base64url", value };
 		} catch {}
 	}
 	return undefined;

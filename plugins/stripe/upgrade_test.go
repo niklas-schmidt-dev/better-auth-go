@@ -65,7 +65,7 @@ func TestCheckoutResult(t *testing.T) {
 	t.Parallel()
 	a := start(t, stripe.Config{Subscriptions: subscriptions(starter)})
 	p := a.customer(t, "ada@example.com", "cus_ada")
-	res, err := a.billing.UpgradeSubscription.Call(t.Context(), stripe.UpgradeSubscriptionInput{Plan: "starter", DisableRedirect: true}, betterauth.WithHeader(p.Header()))
+	res, err := a.billing.API.UpgradeSubscription.Call(t.Context(), stripe.UpgradeSubscriptionInput{Plan: "starter", DisableRedirect: true}, betterauth.WithHeader(p.Header()))
 	if err != nil {
 		t.Fatal(err)
 	}

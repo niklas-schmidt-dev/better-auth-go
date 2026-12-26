@@ -37,7 +37,7 @@ func TestSessionSecretsStayOutOfLogs(t *testing.T) {
 			srv, kv := sessionStore{kv: true, stored: true}.server(t, func(c *betterauth.Config) {
 				c.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			})
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			token := currentSession(t, browser, "").token()
 			logs.reset()
 			kv.mu.Lock()
@@ -49,7 +49,7 @@ func TestSessionSecretsStayOutOfLogs(t *testing.T) {
 			}
 			kv.mu.Unlock()
 			r := browser.Post(t, tc.path, tc.body).Want(t, tc.status)
-			if out := logs.String(); !strings.Contains(out, "READONLY") || strings.Contains(out, token) || strings.Contains(out, betterauthtest.TestUser.Email) {
+			if out := logs.String(); !strings.Contains(out, "READONLY") || strings.Contains(out, token) || strings.Contains(out, betterauthtest.TestUser().Email) {
 				t.Errorf("logged %s", out)
 			}
 			if strings.Contains(string(r.Body), "READONLY") {
@@ -103,8 +103,8 @@ func TestSessionsEndThoughHooksFail(t *testing.T) {
 					return nil
 				}
 			})
-			browser := srv.SignedIn(t)
-			browser.Post(t, "/request-password-reset", map[string]any{"email": betterauthtest.TestUser.Email, "redirectTo": "/reset"}).Want(t, http.StatusOK)
+			browser := srv.SignIn(t)
+			browser.Post(t, "/request-password-reset", map[string]any{"email": betterauthtest.TestUser().Email, "redirectTo": "/reset"}).Want(t, http.StatusOK)
 			*srv.armed = true
 			srv.Client().Post(t, "/reset-password", map[string]any{"token": srv.mails.Last(t).Token, "newPassword": "new-password-1234"}).Want(t, http.StatusInternalServerError)
 			signedOut(t, browser)
@@ -114,9 +114,9 @@ func TestSessionsEndThoughHooksFail(t *testing.T) {
 				srv := start(t, func(h *betterauth.DatabaseHooks, _ *bool) {
 					h.Session.AfterDelete = func(context.Context, *betterauth.Session) error { return fail }
 				})
-				other, browser := srv.SignedIn(t), srv.SignedIn(t)
+				other, browser := srv.SignIn(t), srv.SignIn(t)
 				browser.Post(t, "/change-password", map[string]any{
-					"currentPassword": betterauthtest.TestUser.Password, "newPassword": "new-password-1234", "revokeOtherSessions": true,
+					"currentPassword": betterauthtest.TestUser().Password, "newPassword": "new-password-1234", "revokeOtherSessions": true,
 				}).Want(t, http.StatusInternalServerError)
 				signedOut(t, other)
 			})
@@ -131,12 +131,12 @@ func TestSessionsEndThoughHooksFail(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				srv := start(t, configure)
-				other, browser := srv.SignedIn(t), srv.SignedIn(t)
+				other, browser := srv.SignIn(t), srv.SignIn(t)
 				want := http.StatusInternalServerError
 				if !store.stored && strings.Contains(name, "session") {
 					want = http.StatusOK // the hook does not run
 				}
-				browser.Post(t, "/delete-user", map[string]any{"password": betterauthtest.TestUser.Password}).Want(t, want)
+				browser.Post(t, "/delete-user", map[string]any{"password": betterauthtest.TestUser().Password}).Want(t, want)
 				signedOut(t, browser, other)
 			})
 		}
@@ -147,7 +147,7 @@ func TestSessionsEndThoughHooksFail(t *testing.T) {
 				create := func(ctx context.Context, userID string) (err error) {
 					if late == nil {
 						time.Sleep(time.Second)
-						late, err = srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: userID})
+						late, err = srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: userID})
 					}
 					return err
 				}
@@ -175,7 +175,7 @@ func TestStaleCookieOfAnotherDomain(t *testing.T) {
 		c.BaseURL = "https://www.app.example.com"
 		c.Advanced.Cookies.CrossSubDomain, c.Advanced.Cookies.Domain = true, ".example.com"
 	})
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	fresh := browser.Header().Get("Cookie")
 	expired := base64.RawURLEncoding.EncodeToString([]byte(`{"session":{"session":{"token":"old"},"user":{"id":"old"},"updatedAt":1},"expiresAt":1000,"signature":"stale"}`))
 	for name, cookies := range map[string]string{
@@ -183,7 +183,7 @@ func TestStaleCookieOfAnotherDomain(t *testing.T) {
 		"only the old":   "__Secure-" + dataCookie + "=" + expired + "; __Secure-" + tokenCookie + "=" + browser.Cookie("__Secure-"+tokenCookie),
 	} {
 		r := srv.Client().Get(t, "/get-session", betterauthtest.WithHeader("Cookie", cookies)).Want(t, http.StatusOK)
-		if got := r.Decode[*sessionReply](t); got == nil || got.User["email"] != betterauthtest.TestUser.Email {
+		if got := r.Decode[*sessionReply](t); got == nil || got.User["email"] != betterauthtest.TestUser().Email {
 			t.Errorf("%s: signed out silently: %s", name, r.Body)
 		}
 	}
@@ -194,7 +194,7 @@ func TestSessionLifetimeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const limit = 400 * 24 * time.Hour // of browsers
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Session.ExpiresIn, c.Session.UpdateAge = limit, 30*time.Second })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		time.Sleep(31 * time.Second)
 		if c, ok := browser.Get(t, "/get-session").Cookie(tokenCookie); !ok || c.MaxAge != limit {
 			t.Errorf("cookie %+v", c)
@@ -207,12 +207,12 @@ func TestSessionRefreshWithEmptyStream(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Session.DeferRefresh = true })
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, betterauthtest.BaseURL+"/api/auth/get-session", io.NopCloser(strings.NewReader("")))
-	req.Header = srv.SignedIn(t).Header()
+	req.Header = srv.SignIn(t).Header()
 	req.Header.Set("Origin", betterauthtest.BaseURL)
 	req.ContentLength = -1
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), betterauthtest.TestUser.Email) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), betterauthtest.TestUser().Email) {
 		t.Errorf("status %d: %s", w.Code, w.Body)
 	}
 }
@@ -221,14 +221,14 @@ func TestVetoedDeletionMail(t *testing.T) {
 	t.Parallel()
 	var mails betterauthtest.Recorder[betterauth.DeleteUserMail]
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
-		c.User.DeleteUser = betterauth.DeleteUser{Enabled: true, SendVerification: mails.Record}
+		c.User.DeleteUser = betterauth.UserDeletionConfig{Enabled: true, SendVerification: mails.Record}
 		c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error { return betterauth.ErrCancelWrite }
 	})
-	r := srv.SignedIn(t).Post(t, "/delete-user", map[string]any{})
+	r := srv.SignIn(t).Post(t, "/delete-user", map[string]any{})
 	if mails.Len() != 0 || r.Status == http.StatusOK {
 		t.Errorf("%d mails, status %d: %s", mails.Len(), r.Status, r.Body)
 	}
-	if n, err := srv.DB().Count[betterauth.User](t.Context(), db.Eq("email", betterauthtest.TestUser.Email)); err != nil || n != 1 {
+	if n, err := srv.DB().Count[betterauth.User](t.Context(), db.Eq("email", betterauthtest.TestUser().Email)); err != nil || n != 1 {
 		t.Errorf("%d users, %v", n, err)
 	}
 }

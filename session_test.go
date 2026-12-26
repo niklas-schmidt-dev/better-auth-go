@@ -66,7 +66,7 @@ func TestGetSession(t *testing.T) {
 	t.Run("signed in", func(t *testing.T) {
 		t.Parallel()
 		browser := srv.Client()
-		in := browser.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+		in := browser.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 		if c, ok := in.Cookie(tokenCookie); !ok || c.MaxAge != 7*24*time.Hour || c.Path != "/" || c.SameSite != http.SameSiteLaxMode || !c.HTTPOnly || c.Secure {
 			t.Errorf("cookie %+v", c)
 		}
@@ -77,7 +77,7 @@ func TestGetSession(t *testing.T) {
 				t.Errorf("no session.%s in %s", name, r.Body)
 			}
 		}
-		if got.User["email"] != betterauthtest.TestUser.Email || got.NeedsRefresh != nil || len(got.Session) != 8 {
+		if got.User["email"] != betterauthtest.TestUser().Email || got.NeedsRefresh != nil || len(got.Session) != 8 {
 			t.Errorf("reply %s", r.Body)
 		}
 		if strings.Contains(string(r.Body), "risk") || strings.Contains(string(r.Body), "secretNote") || strings.Contains(string(r.Body), "needsRefresh") {
@@ -89,7 +89,7 @@ func TestGetSession(t *testing.T) {
 	})
 	t.Run("tampered cookie", func(t *testing.T) {
 		t.Parallel()
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		token := browser.Cookie(tokenCookie)
 		first := "a"
 		if token[0] == 'a' {
@@ -105,10 +105,10 @@ func TestGetSession(t *testing.T) {
 	})
 	t.Run("from Go", func(t *testing.T) {
 		t.Parallel()
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		var header http.Header
 		res, err := srv.API.GetSession.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(browser.Header()), betterauth.WithResponseHeader(&header))
-		if err != nil || res.User.Email != betterauthtest.TestUser.Email || header.Get("Cache-Control") != "no-store" {
+		if err != nil || res.User.Email != betterauthtest.TestUser().Email || header.Get("Cache-Control") != "no-store" {
 			t.Errorf("%+v, %v, header %v", res, err, header)
 		}
 		if res, err := srv.API.GetSession.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(http.Header{})); err != nil || res != nil {
@@ -120,7 +120,7 @@ func TestGetSession(t *testing.T) {
 	})
 	t.Run("method", func(t *testing.T) {
 		t.Parallel()
-		srv.SignedIn(t).Post(t, "/get-session", nil).WantError(t, http.StatusMethodNotAllowed, betterauth.ErrMethodNotAllowedDeferSessionRequired)
+		srv.SignIn(t).Post(t, "/get-session", nil).WantError(t, http.StatusMethodNotAllowed, betterauth.ErrMethodNotAllowedDeferSessionRequired)
 	})
 }
 
@@ -140,7 +140,7 @@ func TestSessionRefresh(t *testing.T) {
 			forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 				synctest.Test(t, func(t *testing.T) {
 					srv, _ := store.server(t, shortSessions)
-					browser := srv.SignedIn(t)
+					browser := srv.SignIn(t)
 					start := time.Now()
 					time.Sleep(tc.elapsed)
 					r := browser.Get(t, "/get-session").Want(t, http.StatusOK)
@@ -159,7 +159,7 @@ func TestSessionRefresh(t *testing.T) {
 		forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, _ := store.server(t, shortSessions)
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				id := currentSession(t, browser, "").Session["id"]
 				for _, wait := range []time.Duration{60, 80, 100} {
 					time.Sleep(wait * time.Second)
@@ -182,7 +182,7 @@ func TestSessionRefresh(t *testing.T) {
 		forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, _ := store.server(t, shortSessions)
-				header := srv.SignedIn(t).Header().Get("Cookie")
+				header := srv.SignIn(t).Header().Get("Cookie")
 				time.Sleep(121 * time.Second)
 				r := srv.Client().Get(t, "/get-session", betterauthtest.WithHeader("Cookie", header)).Want(t, http.StatusOK)
 				if c, ok := r.Cookie(tokenCookie); string(r.Body) != "null" || !ok || c.MaxAge > 0 || c.Value != "" {
@@ -200,8 +200,8 @@ func TestSessionRefresh(t *testing.T) {
 	t.Run("every time", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Session.AlwaysUpdate = true })
-			browser := srv.SignedIn(t)
+			srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Session.UpdateAge = -1 })
+			browser := srv.SignIn(t)
 			first := currentSession(t, browser, "").expires(t)
 			time.Sleep(time.Second)
 			if next := currentSession(t, browser, "").expires(t); next.Sub(first) != time.Second {
@@ -220,7 +220,7 @@ func TestSessionRefresh(t *testing.T) {
 		} {
 			synctest.Test(t, func(t *testing.T) {
 				srv := betterauthtest.New(t, shortSessions, tc.configure)
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				time.Sleep(90 * time.Second)
 				r := browser.Get(t, "/get-session"+tc.query).Want(t, http.StatusOK)
 				if left := time.Until(r.Decode[*sessionReply](t).expires(t)); left != 30*time.Second || len(r.Cookies()) != 0 {
@@ -241,7 +241,7 @@ func TestSessionRefresh(t *testing.T) {
 					return nil
 				}
 			})
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			currentSession(t, browser, "")
 			time.Sleep(time.Minute)
 			currentSession(t, browser, "")
@@ -255,7 +255,7 @@ func TestSessionRefresh(t *testing.T) {
 func TestSessionRememberMe(t *testing.T) {
 	t.Parallel()
 	signIn := func(t *testing.T, c *betterauthtest.Client, remember any) *betterauthtest.Reply {
-		body := map[string]any{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password}
+		body := map[string]any{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password}
 		if remember != nil {
 			body["rememberMe"] = remember
 		}
@@ -318,7 +318,7 @@ func TestSessionRememberMe(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv := betterauthtest.New(t, shortSessions)
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			browser.SetCookie(rememberCookie, "true.forged")
 			time.Sleep(61 * time.Second)
 			if s := currentSession(t, browser, ""); time.Until(s.expires(t)) != 2*time.Minute {
@@ -338,13 +338,13 @@ func TestSessionFreshness(t *testing.T) {
 		"fresh":        {func(c *betterauth.Config) { c.Session.FreshAge = time.Minute }, 59 * time.Second, http.StatusOK},
 		"at the limit": {func(c *betterauth.Config) { c.Session.FreshAge = time.Minute }, time.Minute, http.StatusForbidden},
 		"default":      {func(*betterauth.Config) {}, 24 * time.Hour, http.StatusForbidden},
-		"off":          {func(c *betterauth.Config) { c.Session.NoFreshAge = true }, 6 * 24 * time.Hour, http.StatusOK},
+		"off":          {func(c *betterauth.Config) { c.Session.FreshAge = -1 }, 6 * 24 * time.Hour, http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				srv := betterauthtest.New(t, tc.configure)
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				time.Sleep(tc.elapsed)
 				// Using the session extends it but is no sign-in.
 				if currentSession(t, browser, "") == nil {
@@ -368,7 +368,7 @@ func TestSessionEndpoints(t *testing.T) {
 	t.Parallel()
 	forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 		srv, _ := store.server(t)
-		first, second, third := srv.SignedIn(t), srv.SignedIn(t), srv.SignedIn(t)
+		first, second, third := srv.SignIn(t), srv.SignIn(t), srv.SignIn(t)
 		stranger := srv.Client()
 		stranger.SignUp(t, betterauthtest.Credentials{Name: "Eve", Email: "eve@test.com", Password: "password1234"}).Want(t, http.StatusOK)
 		status := func(c *betterauthtest.Client, path string, body any) bool {
@@ -399,7 +399,7 @@ func TestSessionEndpoints(t *testing.T) {
 		if c, ok := r.Cookie(tokenCookie); !ok || c.MaxAge > 0 || signedIn(first) {
 			t.Errorf("own session: cookie %+v", c)
 		}
-		again, other := srv.SignedIn(t), srv.SignedIn(t)
+		again, other := srv.SignIn(t), srv.SignIn(t)
 		r = again.Post(t, "/revoke-sessions", nil).Want(t, http.StatusOK)
 		if c, ok := r.Cookie(tokenCookie); !ok || c.MaxAge > 0 || signedIn(again) || signedIn(other) || !signedIn(stranger) {
 			t.Errorf("revoke-sessions: cookie %+v", c)
@@ -423,7 +423,7 @@ func TestRevokeSessionThatStays(t *testing.T) {
 		srv := betterauthtest.New(t, func(c *betterauth.Config) {
 			c.DatabaseHooks.Session.BeforeDelete = func(context.Context, *betterauth.Session) error { return betterauth.ErrCancelWrite }
 		})
-		acting, target := srv.SignedIn(t), srv.SignedIn(t)
+		acting, target := srv.SignIn(t), srv.SignIn(t)
 		r := acting.Post(t, "/revoke-session", map[string]any{"token": currentSession(t, target, "").token()}).Want(t, http.StatusOK)
 		if r.Decode[betterauth.StatusResult](t).Status || currentSession(t, target, "") == nil {
 			t.Errorf("reply %s", r.Body)
@@ -432,7 +432,7 @@ func TestRevokeSessionThatStays(t *testing.T) {
 	t.Run("the store fails", func(t *testing.T) {
 		t.Parallel()
 		srv, kv := sessionStore{kv: true}.server(t)
-		acting, target := srv.SignedIn(t), srv.SignedIn(t)
+		acting, target := srv.SignIn(t), srv.SignIn(t)
 		token := currentSession(t, target, "").token()
 		kv.failWhen(func(op, key string) error {
 			if key == token {
@@ -450,7 +450,7 @@ func TestRevokeSessionThatStays(t *testing.T) {
 		t.Parallel()
 		forSessionStores(t, withKV, func(t *testing.T, store sessionStore) {
 			srv, kv := store.server(t)
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			kv.failWhen(func(op, _ string) error {
 				if op == "set" || op == "delete" {
 					return errors.New("read-only replica")
@@ -484,7 +484,7 @@ func (d brokenSessions) Select(ctx context.Context, q *db.Select) (db.Rows, erro
 func TestSessionStoreFailure(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	cause := errors.New("private store details")
 	broken, err := betterauth.New(t.Context(), betterauth.Config{
 		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Logger: srv.Logger(),
@@ -542,7 +542,7 @@ func TestSessionDeferredRefresh(t *testing.T) {
 	forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 		synctest.Test(t, func(t *testing.T) {
 			srv, _ := store.server(t, shortSessions, func(c *betterauth.Config) { c.Session.DeferRefresh = true })
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			cookie := betterauthtest.WithHeader("Cookie", browser.Header().Get("Cookie"))
 			if got := needs(t, currentSession(t, browser, "")); got != "false" {
 				t.Errorf("at once: %s", got)
@@ -585,9 +585,9 @@ func TestSessionDeferredRefresh(t *testing.T) {
 	t.Run("refresh turned off", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) {
-			c.Session.DeferRefresh, c.Session.DisableRefresh, c.Session.AlwaysUpdate = true, true, true
+			c.Session.DeferRefresh, c.Session.DisableRefresh, c.Session.UpdateAge = true, true, -1
 		})
-		if got := needs(t, currentSession(t, srv.SignedIn(t), "")); got != "false" {
+		if got := needs(t, currentSession(t, srv.SignIn(t), "")); got != "false" {
 			t.Error(got)
 		}
 	})
@@ -607,7 +607,7 @@ func TestUpdateSession(t *testing.T) {
 	t.Parallel()
 	forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
 		srv, _ := store.server(t, updateSessionColumns)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		before := currentSession(t, browser, "")
 		if before.Session["theme"] != "light" {
 			t.Errorf("default %v", before.Session)
@@ -653,7 +653,7 @@ func TestAuthSession(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		srv := betterauthtest.New(t, shortSessions)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		cookies := browser.Header().Get("Cookie")
 		request := func(cookies string) *http.Request {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/orders", nil)
@@ -683,7 +683,7 @@ func TestAuthSession(t *testing.T) {
 
 		time.Sleep(90 * time.Second)
 		s, err := srv.Session(request(cookies))
-		if err != nil || s.User.Email != betterauthtest.TestUser.Email || time.Until(s.Session.ExpiresAt) != 30*time.Second {
+		if err != nil || s.User.Email != betterauthtest.TestUser().Email || time.Until(s.Session.ExpiresAt) != 30*time.Second {
 			t.Errorf("Session extended the session: %+v, %v", s, err)
 		}
 		w, got := serve(cookies)
@@ -731,11 +731,11 @@ func TestSessionFromOtherCredentials(t *testing.T) {
 		c.Session.CookieCache.Enabled = true
 	})
 	p.user = sessionUser(t, srv, "key@test.com")
-	token, _ := srv.Client().SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password).Cookie(tokenCookie)
+	token, _ := srv.Client().SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password).Cookie(tokenCookie)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	req.Header.Set("X-Session", token.Value)
-	if s, err := srv.Session(req); err != nil || s == nil || s.User.Email != betterauthtest.TestUser.Email {
+	if s, err := srv.Session(req); err != nil || s == nil || s.User.Email != betterauthtest.TestUser().Email {
 		t.Errorf("header: %+v, %v", s, err)
 	}
 	if req.Header.Get("Cookie") != "" {
@@ -758,15 +758,15 @@ func TestSessionRevokedDuringRefresh(t *testing.T) {
 	var srv *betterauthtest.Instance
 	var revoke func()
 	srv = betterauthtest.New(t, func(c *betterauth.Config) {
-		c.Session.AlwaysUpdate = true
-		c.DatabaseHooks.Session.BeforeUpdate = func(ctx context.Context, _ db.Patch) error {
+		c.Session.UpdateAge = -1
+		c.DatabaseHooks.Session.BeforeUpdate = func(ctx context.Context, _ *betterauth.Update[betterauth.Session]) error {
 			if revoke != nil {
 				revoke()
 			}
 			return nil
 		}
 	})
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	token := currentSession(t, browser, "").token()
 	revoke = func() {
 		if err := srv.Sessions.Delete(t.Context(), token); err != nil {
@@ -783,10 +783,10 @@ func TestSessionRevokedDuringRefresh(t *testing.T) {
 func TestSessionConcurrentRequests(t *testing.T) {
 	t.Parallel()
 	forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
-		srv, _ := store.server(t, func(c *betterauth.Config) { c.Session.AlwaysUpdate = true })
-		acting := srv.SignedIn(t)
+		srv, _ := store.server(t, func(c *betterauth.Config) { c.Session.UpdateAge = -1 })
+		acting := srv.SignIn(t)
 		for range 5 {
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			token := currentSession(t, browser, "").token()
 			var wg sync.WaitGroup
 			for range 6 {
@@ -821,14 +821,14 @@ func TestSessionCost(t *testing.T) {
 			srv := betterauthtest.New(t, func(c *betterauth.Config) {
 				c.Session.CookieCache.Enabled = tc.cache
 				c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
-					if op.Attributes[betterauth.AttrDBOperation] != nil {
+					if op.Attribute(betterauth.AttrDBOperation) != nil {
 						statements.Add(1)
 					}
 					return ctx, func(betterauth.Outcome) {}
 				}
 			})
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-			req.Header = srv.SignedIn(t).Header()
+			req.Header = srv.SignIn(t).Header()
 			statements.Store(0)
 			if s, err := srv.Session(req); s == nil || err != nil || statements.Load() != tc.want {
 				t.Errorf("%+v, %v after %d statements, want %d", s, err, statements.Load(), tc.want)

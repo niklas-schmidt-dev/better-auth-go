@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"slices"
@@ -82,6 +83,14 @@ func New(d Dialect, pool Pool, o db.OpenOptions, opts Options) *Driver {
 	}
 	c := &config{Options: opts, dialect: d, syntax: d.Syntax(), schema: o.Schema, ids: o.IDs, log: log, uuids: new(uuidCache)}
 	return &Driver{runner: runner{config: c, conn: pool, pool: pool}, pool: pool}
+}
+
+// Close releases what the driver keeps on the server. The connections stay open.
+func (d *Driver) Close() error {
+	if c, ok := d.pool.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
 
 // Begin starts a transaction.
@@ -282,9 +291,9 @@ func (r *runner) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 		rows, err = r.conn.Query(ctx, stmt, b.args, cols)
 		switch {
 		case err != nil:
-		case r.pool == nil || r.pool.Buffer():
+		case r.pool == nil, q.Limit != 1 && r.pool.Buffer():
 			// The connection must be free for the statements a caller runs
-			// while it iterates.
+			// while it iterates, which it does not do for a single row.
 			rows, err = asRows(buffer(rows, cols))
 		case r.syntax.LockingReads:
 			// The error can come after any row, and there is no second attempt

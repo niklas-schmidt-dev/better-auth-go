@@ -50,7 +50,7 @@ func TestSignInDuringPasswordReset(t *testing.T) {
 		return srv.Client().Post(t, "/sign-in/username", object{"username": "owner", "password": password})
 	}
 	signIn(password).WantError(t, 401, username.ErrInvalidUsernameOrPassword)
-	if list, err := srv.Sessions.ByUser(t.Context(), u.ID, true); err != nil || len(list) != 0 {
+	if list, err := srv.Sessions.ByUser(t.Context(), u.ID); err != nil || len(list) != 0 {
 		t.Errorf("%d sessions, %v", len(list), err)
 	}
 	signIn("another-password").Want(t, 200)

@@ -21,14 +21,7 @@ import (
 // newDatabase returns an empty database that is dropped afterwards.
 func newDatabase(tb testing.TB, opts ...*options.ClientOptions) *mongo.Database {
 	tb.Helper()
-	uri := os.Getenv("BETTERAUTH_TEST_MONGODB")
-	if uri == "" {
-		tb.Skip("BETTERAUTH_TEST_MONGODB is not set, see scripts/testdb.sh")
-	}
-	client, err := mongo.Connect(append([]*options.ClientOptions{options.Client().ApplyURI(uri)}, opts...)...)
-	if err != nil {
-		tb.Fatal(err)
-	}
+	client := connect(tb, opts...)
 	database := client.Database("ba_" + strings.ToLower(rand.Text()))
 	tb.Cleanup(func() {
 		ctx := context.WithoutCancel(tb.Context())
@@ -40,6 +33,19 @@ func newDatabase(tb testing.TB, opts ...*options.ClientOptions) *mongo.Database 
 		}
 	})
 	return database
+}
+
+func connect(tb testing.TB, opts ...*options.ClientOptions) *mongo.Client {
+	tb.Helper()
+	uri := os.Getenv("BETTERAUTH_TEST_MONGODB")
+	if uri == "" {
+		tb.Skip("BETTERAUTH_TEST_MONGODB is not set, see scripts/testdb.sh")
+	}
+	client, err := mongo.Connect(append([]*options.ClientOptions{options.Client().ApplyURI(uri)}, opts...)...)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return client
 }
 
 // open opens a driver, which stops its background work before the database is
@@ -70,11 +76,11 @@ func TestConformance(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
 		migrate bool
-		opts    []mongodb.Option
+		opts    mongodb.Options
 	}{
 		"migrated":             {migrate: true},
 		"lazy indexes":         {},
-		"without transactions": {opts: []mongodb.Option{mongodb.WithoutTransactions()}},
+		"without transactions": {opts: mongodb.Options{DisableTransactions: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -82,7 +88,7 @@ func TestConformance(t *testing.T) {
 				if ids.Serial() {
 					t.Skip("MongoDB has no auto-incrementing ids")
 				}
-				d := open(t, mongodb.New(newDatabase(t), tt.opts...), schema, ids, nil)
+				d := open(t, mongodb.New(newDatabase(t), tt.opts), schema, ids, nil)
 				if tt.migrate {
 					migrate(t, d)
 				}
@@ -92,6 +98,30 @@ func TestConformance(t *testing.T) {
 			t.Run("Conn", func(t *testing.T) { dbtest.TestConn(t, open) })
 		})
 	}
+}
+
+func TestPool(t *testing.T) { // not parallel: it counts goroutines
+	name := "ba_" + strings.ToLower(rand.Text())
+	drop := func(client *mongo.Client) {
+		if err := client.Database(name).Drop(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
+	}
+	disconnect := func(client *mongo.Client) {
+		if err := client.Disconnect(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() {
+		client := connect(t)
+		drop(client)
+		disconnect(client)
+	})
+	sqldbtest.TestPool(t, func(t *testing.T, conns int) sqldbtest.Pool {
+		client := connect(t, options.Client().SetMaxPoolSize(uint64(conns)))
+		drop(client)
+		return sqldbtest.Pool{Opener: mongodb.New(client.Database(name), mongodb.Options{}), InUse: client.NumberSessionsInProgress, Close: func() { disconnect(client) }}
+	})
 }
 
 func TestOpenErrors(t *testing.T) {
@@ -116,7 +146,7 @@ func TestOpenErrors(t *testing.T) {
 		"collection":   {client.Database("x"), db.OpenOptions{Schema: table("us$er", "a")}, `"us$er" is not a valid collection name`},
 		"fine":         {client.Database("x"), db.OpenOptions{Schema: table("auth.user", "a")}, ""},
 	} {
-		_, err := mongodb.New(tt.db).Open(t.Context(), tt.opts)
+		_, err := mongodb.New(tt.db, mongodb.Options{}).Open(t.Context(), tt.opts)
 		if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -131,7 +161,7 @@ func TestUnreachable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Disconnect(context.WithoutCancel(t.Context())) })
-	d := open(t, mongodb.New(client.Database("x")), dbtest.Schema(db.RandomIDs), db.RandomIDs, nil)
+	d := open(t, mongodb.New(client.Database("x"), mongodb.Options{}), dbtest.Schema(db.RandomIDs), db.RandomIDs, nil)
 	if _, err := d.Begin(t.Context()); err == nil || errors.Is(err, db.ErrNoTransactions) {
 		t.Errorf("Begin: %v", err)
 	}
@@ -140,4 +170,4 @@ func TestUnreachable(t *testing.T) {
 	}
 }
 
-func Benchmark(b *testing.B) { sqldbtest.Benchmark(b, mongodb.New(newDatabase(b))) }
+func Benchmark(b *testing.B) { sqldbtest.Benchmark(b, mongodb.New(newDatabase(b), mongodb.Options{})) }

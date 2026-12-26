@@ -9,7 +9,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
 
-// RegisterInput is the input of Plugin.RegisterProvider.
+// RegisterInput is the input of API.RegisterProvider.
 type RegisterInput struct {
 	ProviderID string `json:"providerId" doc:"The ID of the provider. This is used to identify the provider during login and callback"`
 	Issuer     string `json:"issuer" check:"url" doc:"The issuer URL of the provider"`
@@ -184,7 +184,7 @@ func (t RedirectTarget) Validate() error {
 	return errors.New("Expected an absolute URL or a relative path starting with /") //nolint:staticcheck // reaches clients
 }
 
-// UpdateInput is the input of Plugin.UpdateProvider. What is missing stays as it
+// UpdateInput is the input of API.UpdateProvider. What is missing stays as it
 // is, except that a mapping replaces the whole previous one.
 type UpdateInput struct {
 	Issuer     *string        `json:"issuer" check:"url"`
@@ -231,7 +231,7 @@ type ProviderQuery struct {
 	ProviderID string `query:"providerId"`
 }
 
-// SignInInput is the input of Plugin.SignIn. One of Email, OrganizationSlug,
+// SignInInput is the input of API.SignIn. One of Email, OrganizationSlug,
 // ProviderID and Domain selects the provider.
 type SignInInput struct {
 	Email            string `json:"email" check:"optional" doc:"The email address to sign in with. Used to resolve the provider via the email domain; optional if providerId, domain, or organizationSlug is provided."`
@@ -253,7 +253,7 @@ type SignInInput struct {
 	ProviderType string `json:"providerType" check:"oneof=oidc saml,optional" doc:"The provider protocol to sign in with."`
 }
 
-// SignInResult is the output of Plugin.SignIn: where to send the user.
+// SignInResult is the output of API.SignIn: where to send the user.
 type SignInResult struct {
 	URL      string `json:"url"`
 	Redirect bool   `json:"redirect"`
@@ -299,7 +299,7 @@ type SLOInput struct {
 	QuerySignature    string   `query:"Signature" check:"optional"`
 }
 
-// LogoutInput is the input of Plugin.StartLogout.
+// LogoutInput is the input of API.StartLogout.
 type LogoutInput struct {
 	ProviderID string `path:"providerId"`
 	// CallbackURL is where the user goes after the identity provider has ended its

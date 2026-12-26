@@ -68,7 +68,7 @@ func TestSeedAfterFailure(t *testing.T) {
 	s := seed(t, onResources(errStore), nil)
 	s.log.want(t, "level=ERROR msg=\"failed to create the configured OAuth resources")
 	s.log.want(t, "restricted to the resources they are linked to\" restricted=true")
-	s.Client().SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password) // everything else works
+	s.Client().SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password) // everything else works
 	if r := s.register(t, nil, object{"redirect_uris": []string{callback}}); r.Status != 500 || strings.Contains(string(r.Body), errStore.Error()) {
 		t.Errorf("answered with %d %s", r.Status, r.Body)
 	}
@@ -206,7 +206,7 @@ func sharing(tb testing.TB, database db.Opener, resources ...string) *betterauth
 	for _, id := range resources {
 		c.Resources = append(c.Resources, oauthprovider.ResourceConfig{Identifier: id})
 	}
-	return betterauthtest.Options{NoTestUser: true}.New(tb, func(bc *betterauth.Config) {
+	return betterauthtest.Options{DisableTestUser: true}.New(tb, func(bc *betterauth.Config) {
 		bc.Database, bc.Plugins = database, append(bc.Plugins, oauthprovider.New(c))
 	})
 }

@@ -20,8 +20,8 @@ func (p *Plugin) useForSessionCache(reg *betterauth.Registry) error {
 	if p.config.Signer != nil {
 		return errors.New("SignSessionCache needs stored keys and does not work with a Signer")
 	}
-	if grace := p.config.Keys.GracePeriod; cache.MaxAge > grace {
-		p.auth.Logger().Warn("Session.CookieCache.MaxAge is longer than Keys.GracePeriod of the jwt plugin, so a cached session may outlive the key that verifies it", "maxAge", cache.MaxAge, "gracePeriod", grace)
+	if grace := p.config.Keys.GracePeriod; cache.ExpiresIn > grace {
+		p.Auth().Logger().Warn("Session.CookieCache.ExpiresIn is longer than Keys.GracePeriod of the jwt plugin, so a cached session may outlive the key that verifies it", "maxAge", cache.ExpiresIn, "gracePeriod", grace)
 	}
 	reg.CookieCacheSigner(sessionCache{p})
 	return nil
@@ -38,12 +38,12 @@ type cacheToken struct {
 }
 
 func (c sessionCache) issuer(ctx context.Context) string {
-	base := c.p.auth.BaseURL()
+	base := c.p.Auth().BaseURL()
 	if base != "" {
 		base = c.p.origin(ctx)
 	} else if r, ok := betterauth.RequestFrom(ctx); ok {
 		base = r.BaseURL()
-		if c.p.auth.Config().DynamicBaseURL == nil {
+		if c.p.Auth().Config().DynamicBaseURL == nil {
 			base = c.p.origin(ctx)
 		}
 	}
@@ -77,7 +77,7 @@ func (c sessionCache) Verify(ctx context.Context, token string) (*betterauth.Cac
 	})
 	if err != nil {
 		// The session itself is in the store, so nothing is lost.
-		c.p.auth.Logger().DebugContext(ctx, "a cached session was refused", "error", err)
+		c.p.Auth().Logger().DebugContext(ctx, "a cached session was refused", "error", err)
 		return nil, nil
 	}
 	return s, nil

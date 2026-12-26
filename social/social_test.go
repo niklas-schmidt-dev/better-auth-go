@@ -221,7 +221,7 @@ func TestVerifyIDToken(t *testing.T) {
 		}
 	})
 	t.Run("not supported", func(t *testing.T) {
-		if oauth.SupportsIDToken(PayPal(PayPalConfig{Config: testCredentials})) {
+		if err := oauth.VerifyIDToken(t.Context(), PayPal(PayPalConfig{Config: testCredentials}), "token", ""); !errors.Is(err, oauth.ErrIDTokenNotSupported) {
 			t.Error("PayPal must not accept posted ID tokens")
 		}
 	})
@@ -469,8 +469,7 @@ func TestEveryTokenRequest(t *testing.T) {
 				p := build(c)
 				_, err := p.Exchange(t.Context(), oauth.CodeExchange{Code: "secret-code", RedirectURI: testCallback})
 				failures := []error{err}
-				if p, ok := p.(oauth.Refresher); ok {
-					_, err := p.Refresh(t.Context(), "secret-refresh")
+				if _, err := p.(oauth.Refresher).Refresh(t.Context(), "secret-refresh"); !errors.Is(err, errors.ErrUnsupported) {
 					failures = append(failures, err)
 				}
 				for _, err := range failures {
@@ -552,7 +551,7 @@ func TestPolicy(t *testing.T) {
 	t.Parallel()
 	c := testCredentials
 	c.DisableSignUp, c.DisableImplicitSignUp, c.DisableIDTokenSignIn = true, true, true
-	c.RequireEmailVerified, c.UpdateUserInfoOnSignIn = true, true
+	c.RequireEmailVerification, c.UpdateUserInfo = true, true
 	c.AccountFields = func(context.Context, *oauth.Tokens, *oauth.Profile) (map[string]any, error) {
 		return map[string]any{"plan": "pro"}, nil
 	}
@@ -565,7 +564,7 @@ func TestPolicy(t *testing.T) {
 		got.AccountFields = nil
 		want := oauth.Policy{
 			DisableSignUp: true, DisableImplicitSignUp: true, DisableIDTokenSignIn: true,
-			RequireEmailVerified: true, UpdateUserInfoOnSignIn: true,
+			RequireEmailVerification: true, UpdateUserInfo: true,
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: policy = %+v", id, got)
@@ -585,7 +584,7 @@ func TestRefreshOverride(t *testing.T) {
 			t.Errorf("%s: tokens = %+v, error = %v", p.ID(), tokens, err)
 		}
 	}
-	if _, ok := Vercel(VercelConfig{Config: c}).(oauth.Refresher); ok {
+	if _, err := Vercel(VercelConfig{Config: c}).(oauth.Refresher).Refresh(t.Context(), "x"); !errors.Is(err, errors.ErrUnsupported) {
 		t.Error("Vercel has no refresh tokens")
 	}
 }

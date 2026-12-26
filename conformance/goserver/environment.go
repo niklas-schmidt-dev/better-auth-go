@@ -89,7 +89,7 @@ func newEnvironment(ctx context.Context, o options) (*Environment, func(), error
 		}
 		pool.SetMaxOpenConns(5)
 		closers = append(closers, func() { _ = pool.Close() })
-		env.Database = sqlite.New(pool)
+		env.Database = sqlite.New(pool, sqlite.Options{})
 	default:
 		cfg, err := pgxpool.ParseConfig(o.database)
 		if err != nil {
@@ -101,7 +101,7 @@ func newEnvironment(ctx context.Context, o options) (*Environment, func(), error
 			return nil, done, err
 		}
 		closers = append(closers, pool.Close)
-		env.Database = postgres.New(pool)
+		env.Database = postgres.New(pool, postgres.Options{})
 	}
 	if o.redis != "" {
 		kv, closeKV, err := openRedis(o.redis)

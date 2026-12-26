@@ -51,7 +51,7 @@ func (p *Plugin) serviceProvider(r *betterauth.Request, providerID string, c *SA
 		Metadata:   c.SP.Metadata,
 		SigningKey: cmp.Or(c.SP.PrivateKey, c.PrivateKey), SigningPassphrase: c.SP.PrivateKeyPassphrase,
 		DecryptionKey: c.SP.DecryptionKey, DecryptionPassphrase: c.SP.DecryptionPassphrase,
-		ClockSkew: p.config.SAML.ClockSkew, Policy: p.config.policy(), Log: p.auth.Logger(),
+		ClockSkew: p.config.SAML.ClockSkew, Policy: p.config.policy(), Log: p.Auth().Logger(),
 	}
 	if logout {
 		config.LogoutURL = r.BaseURL() + "/sso/saml2/sp/slo/" + providerID
@@ -89,7 +89,7 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, in *Provid
 	case err != nil:
 		return nil, err
 	case provider == nil:
-		return nil, betterauth.Status(http.StatusNotFound, "No provider found for the given providerId")
+		return nil, betterauth.StatusError(http.StatusNotFound, "No provider found for the given providerId")
 	case c == nil:
 		return nil, badRequest("Invalid SAML configuration")
 	}
@@ -114,20 +114,11 @@ func safePath(s string) bool {
 	return true
 }
 
-// origin returns the origin of this server.
-func origin(r *betterauth.Request) string {
-	u, err := netx.ParseURL(r.BaseURL())
-	if err != nil {
-		return ""
-	}
-	return u.Origin()
-}
-
 // safeRedirect returns the first of the targets the user may be sent to: a
 // trusted origin or a path here, but not the endpoint own that asks, which would
 // be a loop. If there is none it is the origin of this server.
 func safeRedirect(r *betterauth.Request, own string, targets ...string) string {
-	home := origin(r)
+	home := r.Origin()
 	base, err := netx.ParseURL(home + "/")
 	if err != nil {
 		return home
@@ -209,8 +200,8 @@ func (p *Plugin) consumeSAML(ctx context.Context, r *betterauth.Request, in *ACS
 		}
 		s.failure = safeRedirect(r, s.endpoint, p.callbackTargets(c)...)
 	}
-	p.auth.Logger().WarnContext(ctx, "SAML response refused", "provider", in.ProviderID, "error", e)
-	return betterauth.None{}, s.refuse(js.ToLower(cmp.Or(e.Code, "saml_error")), e.Message)
+	p.Auth().Logger().WarnContext(ctx, "SAML response refused", "provider", in.ProviderID, "error", e)
+	return betterauth.None{}, s.refuse(js.ToLower(cmp.Or(string(e.Code), "saml_error")), e.Message)
 }
 
 // visit answers a browser that opens the URL for responses, for example because
@@ -221,8 +212,8 @@ func (p *Plugin) visit(ctx context.Context, s *response, target string) error {
 		return err
 	}
 	if session == nil {
-		page := cmp.Or(p.auth.Config().OnError.URL, origin(s.r)+"/error")
-		return s.r.RedirectOAuthError(page, flowError("invalid_request", ""))
+		page := cmp.Or(p.Auth().Config().OnError.URL, s.r.Origin()+"/error")
+		return s.r.OAuth().RedirectError(page, flowError("invalid_request", ""))
 	}
 	return betterauth.Redirect(safeRedirect(s.r, s.endpoint, target))
 }
@@ -244,7 +235,7 @@ func (s *response) process(ctx context.Context, in *ACSInput) error {
 	st := &betterauth.OAuthState{}
 	var stateErr error
 	if in.RelayState != "" {
-		if st, stateErr = r.LoadOAuthState(ctx, in.RelayState, relayState); stateErr != nil {
+		if st, stateErr = r.OAuth().Load(ctx, in.RelayState, relayState); stateErr != nil {
 			st = &betterauth.OAuthState{}
 		}
 	}
@@ -253,7 +244,7 @@ func (s *response) process(ctx context.Context, in *ACSInput) error {
 		return err
 	}
 	if s.config == nil {
-		return betterauth.Status(http.StatusNotFound, "No SAML provider found")
+		return betterauth.StatusError(http.StatusNotFound, "No SAML provider found")
 	}
 	if p.config.DomainVerification.Enabled && !s.provider.DomainVerified() {
 		return errDomainNotVerified
@@ -269,21 +260,21 @@ func (s *response) process(ctx context.Context, in *ACSInput) error {
 	now := time.Now()
 	res, err := sp.ParseResponse(idp, in.SAMLResponse, now)
 	if errors.Is(err, saml.ErrInvalid) {
-		p.auth.Logger().ErrorContext(ctx, "SAML response validation failed", "provider", s.providerID, "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "SAML response validation failed", "provider", s.providerID, "error", err)
 		return badRequest("Invalid SAML response")
 	}
 	if err != nil {
 		return samlError(err)
 	}
 	policy := p.config.policy()
-	if err := policy.CheckSignature(res.Algorithms, p.auth.Logger()); err != nil {
+	if err := policy.CheckSignature(res.Algorithms, p.Auth().Logger()); err != nil {
 		return samlError(err)
 	}
 	if !res.HasConditions() {
 		if options.RequireTimestamps {
 			return badRequest("SAML assertion missing required timestamp conditions").WithExtra("details", "Assertions must include NotBefore and/or NotOnOrAfter conditions")
 		}
-		p.auth.Logger().WarnContext(ctx, "SAML assertion accepted without timestamp conditions", "provider", s.providerID)
+		p.Auth().Logger().WarnContext(ctx, "SAML assertion accepted without timestamp conditions", "provider", s.providerID)
 	}
 	if err := s.checkBinding(sp, res); err != nil {
 		return err
@@ -315,7 +306,7 @@ func (s *response) checkBinding(sp *saml.ServiceProvider, res *saml.Response) er
 		b.Recipients = append(b.Recipients, m.ConsumerURLs...)
 	}
 	if e, ok := errors.AsType[*saml.Error](sp.CheckBinding(res, b)); ok {
-		s.p.auth.Logger().Error("SAML response binding validation failed", "provider", s.providerID, "code", e.Code)
+		s.p.Auth().Logger().Error("SAML response binding validation failed", "provider", s.providerID, "code", string(e.Code))
 		return s.refuse("invalid_saml_response", e.Message)
 	}
 	return nil
@@ -324,16 +315,16 @@ func (s *response) checkBinding(sp *saml.ServiceProvider, res *saml.Response) er
 // checkRequest ties the response to the request it answers, and that to the
 // provider as it was then. A request can be answered once.
 func (s *response) checkRequest(ctx context.Context, res *saml.Response, st *betterauth.OAuthState, hasState bool, stateErr error) (*Reference, error) {
-	p, log := s.p, s.p.auth.Logger().With("provider", s.providerID)
+	p, log := s.p, s.p.Auth().Logger().With("provider", s.providerID)
 	var requested *Reference
 	switch {
 	case p.config.SAML.DisableRequestValidation:
 	case res.InResponseTo != "":
-		take := p.auth.Verifications.Take
+		take := p.Auth().Verifications.Take
 		if stateErr != nil {
 			// The response is refused below. If it arrived twice, the other copy has
 			// the state and still needs the request.
-			take = p.auth.Verifications.Get
+			take = p.Auth().Verifications.Get
 		}
 		v, err := take(ctx, requestPrefix+res.InResponseTo)
 		if err != nil && !isMissing(err) {
@@ -400,14 +391,14 @@ func (s *response) reserve(ctx context.Context, res *saml.Response, now time.Tim
 	if err != nil {
 		return err
 	}
-	first, err := s.p.auth.Verifications.Reserve(ctx, betterauth.Reservation{
+	first, err := s.p.Auth().Verifications.Reserve(ctx, betterauth.Reservation{
 		Identifier: usedAssertionPrefix + res.AssertionID, Value: string(value), ExpiresAt: expires,
 	})
 	if err != nil {
 		return err
 	}
 	if !first {
-		s.p.auth.Logger().ErrorContext(ctx, "SAML assertion was used before", "provider", s.providerID, "assertion", res.AssertionID)
+		s.p.Auth().Logger().ErrorContext(ctx, "SAML assertion was used before", "provider", s.providerID, "assertion", res.AssertionID)
 		return s.refuse("replay_detected", "SAML assertion has already been used")
 	}
 	return nil
@@ -444,7 +435,7 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 		profile.EmailVerified, _ = oauth.ParseBool(first(m.EmailVerified))
 	}
 	if profile.Subject == "" || profile.Email == "" {
-		p.auth.Logger().ErrorContext(ctx, "the SAML assertion names no user", "provider", s.providerID)
+		p.Auth().Logger().ErrorContext(ctx, "the SAML assertion names no user", "provider", s.providerID)
 		return badRequest("Unable to extract user ID or email from SAML response")
 	}
 	profile.Name = cmp.Or(name, profile.Email)
@@ -472,15 +463,15 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 			}},
 			CallbackURL:   callback,
 			DisableSignUp: p.config.DisableImplicitSignUp && !st.RequestSignUp,
-			Source:        betterauth.ProvisioningSource{Method: "sso-saml"},
+			Source:        betterauth.ProvisioningSource{Method: betterauth.MethodSAML},
 		},
 		identity: Identity{Account: IdentityKey{Issuer: res.Issuer, AccountID: res.NameID}, Attributes: values},
 	})
 	if e, ok := errors.AsType[*betterauth.OAuthError](err); ok {
-		return betterauth.Redirect(withParams(callback, "error", e.Code))
+		return betterauth.Redirect(withParams(callback, "error", string(e.Code)))
 	}
-	if e, ok := errors.AsType[*betterauth.Error](err); ok && e.Code != "" {
-		return s.refuse(e.Code, e.Message)
+	if e, ok := errors.AsType[*betterauth.Error](err); ok && string(e.Code) != "" {
+		return s.refuse(string(e.Code), e.Message)
 	}
 	if err != nil {
 		return err

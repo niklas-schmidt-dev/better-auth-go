@@ -59,7 +59,7 @@ func TestLastSeat(t *testing.T) {
 		var accept []func() error
 		for i := range 4 {
 			p := a.person(t, "user"+strconv.Itoa(i)+"@example.com")
-			accept = append(accept, attempt(t, a.org.AcceptInvitation, p, answer(a.invite(t, a.owner, p.Email, []string{team.ID}, "member"))))
+			accept = append(accept, attempt(t, a.org.API.AcceptInvitation, p, answer(a.invite(t, a.owner, p.Email, []string{team.ID}, "member"))))
 		}
 		if won := race(t, []*betterauth.Error{organization.ErrTeamMemberLimitReached}, accept...); won != 1 {
 			t.Errorf("%d users got the last seat", won)
@@ -82,7 +82,7 @@ func TestAcceptOnce(t *testing.T) {
 		a.create(t, a.owner, "acme")
 		team := a.team(t, a.owner, "Team")
 		bob := a.person(t, "bob@example.com")
-		accept := attempt(t, a.org.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")))
+		accept := attempt(t, a.org.API.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")))
 		if won := race(t, []*betterauth.Error{organization.ErrInvitationNotFound}, accept, accept, accept); won != 1 {
 			t.Errorf("accepted %d times", won)
 		}
@@ -100,7 +100,7 @@ func TestJoinTeamAtTheSameTime(t *testing.T) {
 		team := a.team(t, a.owner, "Team")
 		bob := a.person(t, "bob@example.com")
 		a.join(t, o.ID, bob, "member")
-		add := attempt(t, a.org.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: bob.ID})
+		add := attempt(t, a.org.API.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: bob.ID})
 		if won := race(t, nil, add, add, add, add); won != 4 {
 			t.Errorf("%d of 4 calls succeeded", won)
 		}
@@ -126,10 +126,10 @@ func TestOneOwnerStays(t *testing.T) {
 		}
 		refusals := []*betterauth.Error{organization.ErrOnlyOwnerCannotLeave, organization.ErrOwnerRequired}
 		won := race(t, refusals,
-			attempt(t, a.org.LeaveOrganization, people[0], organization.LeaveOrganizationInput{OrganizationID: o.ID}),
-			attempt(t, a.org.LeaveOrganization, people[1], organization.LeaveOrganizationInput{OrganizationID: o.ID}),
-			attempt(t, a.org.UpdateMemberRole, people[2], organization.UpdateMemberRoleInput{MemberID: members[2].ID, Role: []string{"admin"}}),
-			attempt(t, a.org.UpdateMemberRole, people[3], organization.UpdateMemberRoleInput{MemberID: members[3].ID, Role: []string{"admin"}}),
+			attempt(t, a.org.API.LeaveOrganization, people[0], organization.LeaveOrganizationInput{OrganizationID: o.ID}),
+			attempt(t, a.org.API.LeaveOrganization, people[1], organization.LeaveOrganizationInput{OrganizationID: o.ID}),
+			attempt(t, a.org.API.UpdateMemberRole, people[2], organization.UpdateMemberRoleInput{MemberID: members[2].ID, Role: []string{"admin"}}),
+			attempt(t, a.org.API.UpdateMemberRole, people[3], organization.UpdateMemberRoleInput{MemberID: members[3].ID, Role: []string{"admin"}}),
 		)
 		if n := a.count[organization.Member](t, db.Eq("role", "owner")); n != 1 || won != 3 {
 			t.Errorf("%d owners are left after %d went", n, won)
@@ -140,7 +140,7 @@ func TestOneOwnerStays(t *testing.T) {
 func TestSameSlugAtTheSameTime(t *testing.T) {
 	t.Parallel()
 	onDatabases(t, organization.Config{}, func(t *testing.T, a *app, d database) {
-		create := attempt(t, a.org.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "x", Slug: "x", UserID: a.owner.ID})
+		create := attempt(t, a.org.API.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "x", Slug: "x", UserID: a.owner.ID})
 		if won := race(t, []*betterauth.Error{organization.ErrOrganizationAlreadyExists}, create, create, create); won != 1 {
 			t.Errorf("created %d times", won)
 		}

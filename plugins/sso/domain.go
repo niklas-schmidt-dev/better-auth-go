@@ -15,7 +15,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// DomainToken is the output of Plugin.RequestDomainVerification. It goes into a
+// DomainToken is the output of API.RequestDomainVerification. It goes into a
 // TXT record for the name "_<prefix>-<provider id>" below every domain, alone or
 // as "<name>=<token>".
 type DomainToken struct {
@@ -33,7 +33,7 @@ func (p *Plugin) verificationName(providerID string) string {
 
 // pendingVerification returns the token that was issued and is still valid, or "".
 func (p *Plugin) pendingVerification(ctx context.Context, name string) (string, error) {
-	v, err := p.auth.Verifications.Get(ctx, name)
+	v, err := p.Auth().Verifications.Get(ctx, name)
 	if isMissing(err) {
 		return "", nil
 	}
@@ -61,7 +61,7 @@ func (p *Plugin) requestDomainVerification(ctx context.Context, r *betterauth.Re
 	}
 	if token == "" {
 		token = secret.RandomString(24)
-		err := p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: name, Value: token, ExpiresAt: time.Now().Add(domainTokenTTL)})
+		err := p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: name, Value: token, ExpiresAt: time.Now().Add(domainTokenTTL)})
 		if err != nil {
 			return nil, vetoed(err)
 		}
@@ -101,7 +101,7 @@ func (p *Plugin) verifyDomain(ctx context.Context, r *betterauth.Request, in *Pr
 	}
 	// The condition ties the proof to the domains that were looked up: the
 	// provider may have been given another one in the meantime.
-	_, err = p.auth.DB().Update[Provider](ctx, db.Patch{verifiedColumn: true}, db.Eq("id", provider.ID), db.Eq("domain", provider.Domain))
+	_, err = p.Auth().DB().Update[Provider](ctx, db.Patch{verifiedColumn: true}, db.Eq("id", provider.ID), db.Eq("domain", provider.Domain))
 	if errors.Is(err, db.ErrNotFound) {
 		return none, ErrProviderChanged.WithMessage("SSO provider changed while domain verification was in progress. Reload the provider and try again")
 	}
@@ -120,7 +120,7 @@ func (p *Plugin) published(ctx context.Context, name, domain, token string) bool
 	}
 	records, err := lookup(ctx, name+"."+domain)
 	if err != nil {
-		p.auth.Logger().WarnContext(ctx, "DNS resolution failure while validating domain ownership", "domain", domain, "error", err)
+		p.Auth().Logger().WarnContext(ctx, "DNS resolution failure while validating domain ownership", "domain", domain, "error", err)
 		return false
 	}
 	return slices.ContainsFunc(records, func(record string) bool {

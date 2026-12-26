@@ -60,7 +60,7 @@ func errorURL(target, code, description string, state *string, issuer string, fr
 // errorPage is where errors go that must not reach the client, because nobody
 // knows whether the redirect URI is the client's.
 func (p *Plugin) errorPage(r *betterauth.Request, code, description string) (*RedirectResult, error) {
-	target := p.auth.Config().OnError.URL
+	target := p.Auth().Config().OnError.URL
 	if target == "" {
 		target = baseURL(r) + "/error"
 	}
@@ -141,7 +141,7 @@ func (p *Plugin) checkRedirect(ctx context.Context, c *Client, uri string) bool 
 	}
 	ok, err := p.config.CheckRedirect(ctx, RedirectCheck{URI: uri, Registered: slices.Clone(c.RedirectURIs), Matches: matches})
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "CheckRedirect failed, so the redirect URI is refused", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "CheckRedirect failed, so the redirect URI is refused", "error", err)
 		return false
 	}
 	return ok

@@ -43,8 +43,8 @@ func run(ctx context.Context) error {
 	cfg := betterauth.Config{
 		// The base URL and the secret come from BETTER_AUTH_URL and
 		// BETTER_AUTH_SECRET.
-		Database:      postgres.New(pool),
-		EmailPassword: betterauth.EmailPassword{Enabled: true},
+		Database:      postgres.New(pool, postgres.Options{}),
+		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true},
 	}
 	if id := os.Getenv("GITHUB_CLIENT_ID"); id != "" {
 		cfg.Social = append(cfg.Social, social.GitHub(social.Config{ClientID: id, ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET")}))

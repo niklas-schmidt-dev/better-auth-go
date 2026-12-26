@@ -278,7 +278,7 @@ func TestActive(t *testing.T) {
 	if got, err := a.billing.Active(t.Context(), "team"); err != nil || got.ID != row.ID {
 		t.Errorf("Active returns %+v, %v", got, err)
 	}
-	if p, ok := stripe.Lookup(a.Auth); !ok || p != a.billing || p.Client().Key != "sk_test" {
+	if p, ok := a.Auth.Plugin[*stripe.Plugin](); !ok || p != a.billing || p.Client().Key != "sk_test" {
 		t.Error("Lookup does not find the plugin")
 	}
 }

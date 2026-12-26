@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -250,8 +249,18 @@ func TestParse(t *testing.T) {
 			for _, p := range c.Lenient {
 				want[p[0]] = p[1]
 			}
-			if got := Parse(c.Header).values; !maps.Equal(got, want) {
-				t.Errorf("Parse(%q) = %q, want %q", c.Header, got, want)
+			for name, value := range want {
+				if got := Parse(c.Header).Get(name); got != value {
+					t.Errorf("%q in %q = %q, want %q", name, c.Header, got, value)
+				}
+			}
+			for part := range strings.SplitSeq(c.Header, ";") {
+				name, _, _ := strings.Cut(part, "=")
+				for _, name := range []string{name, trimSpace(name), "x" + trimSpace(name)} {
+					if got := Parse(c.Header).Get(name); got != want[name] {
+						t.Errorf("%q in %q = %q, want %q", name, c.Header, got, want[name])
+					}
+				}
 			}
 		}
 	})
@@ -269,7 +278,7 @@ func TestParse(t *testing.T) {
 	t.Run("several headers", func(t *testing.T) {
 		jar := FromHeader(http.Header{"Cookie": {"a=1", "b=2; c=3"}})
 		if jar.Get("a") != "1" || jar.Get("c") != "3" || jar.Get("d") != "" {
-			t.Errorf("FromHeader = %v", jar.values)
+			t.Errorf("FromHeader = %v", jar)
 		}
 	})
 	t.Run("zero value", func(t *testing.T) {

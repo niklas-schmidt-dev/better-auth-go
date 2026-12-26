@@ -46,7 +46,7 @@ func newServer(t *testing.T, c customsession.Config[session], configure ...func(
 func TestGet(t *testing.T) {
 	t.Parallel()
 	srv, p := newServer(t, customsession.Config[session]{})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	r := c.Get(t, "/get-session").Want(t, 200)
 	if got := r.Decode[session](t); got.Message != "Hello, World!" || got.User.FirstName != "test" || got.User.LastName != "user" || got.Session.UserID == "" {
 		t.Errorf("session %s", r.Body)
@@ -57,15 +57,15 @@ func TestGet(t *testing.T) {
 	}
 
 	// The value keeps its type in Go.
-	s, err := p.Get.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(c.Header()))
+	s, err := p.API.Get.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(c.Header()))
 	if err != nil || s.User.FirstName != "test" {
 		t.Errorf("Get = %+v, %v", s, err)
 	}
-	if s, err := p.Get.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(srv.Client().Header())); s != nil || err != nil {
+	if s, err := p.API.Get.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(srv.Client().Header())); s != nil || err != nil {
 		t.Errorf("signed out: %+v, %v", s, err)
 	}
 	// The regular session is still there for the application.
-	if s, err := srv.API.GetSession.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(c.Header())); err != nil || s.User.Email != betterauthtest.TestUser.Email {
+	if s, err := srv.API.GetSession.Call(t.Context(), betterauth.GetSessionInput{}, betterauth.WithHeader(c.Header())); err != nil || s.User.Email != betterauthtest.TestUser().Email {
 		t.Errorf("API.GetSession = %+v, %v", s, err)
 	}
 }
@@ -80,7 +80,7 @@ func TestHandlers(t *testing.T) {
 		}
 		return build(ctx, s)
 	}}, func(c *betterauth.Config) { c.OnError.Handle = func(context.Context, error) {} })
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	request := func(c *betterauthtest.Client) *http.Request {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/me", nil)
 		req.Header = c.Header()
@@ -116,7 +116,7 @@ func TestHandlers(t *testing.T) {
 		t.Errorf("status %d, %s", w.Code, w.Body)
 	}
 	c.Get(t, "/get-session").Want(t, 500)
-	fail = betterauth.NewError("NO_ROLE", "Ask for a role").With(403)
+	fail = betterauth.NewError("NO_ROLE", "Ask for a role").WithStatus(403)
 	if w := serve(c); w.Code != 403 || !strings.Contains(w.Body.String(), "NO_ROLE") {
 		t.Errorf("status %d, %s", w.Code, w.Body)
 	}
@@ -135,7 +135,7 @@ func TestResponseHeader(t *testing.T) {
 			r.ResponseHeader().Set("X-From-Build", "yes")
 			return build(ctx, s)
 		}})
-		r := srv.SignedIn(t).Get(t, "/get-session").Want(t, 200)
+		r := srv.SignIn(t).Get(t, "/get-session").Want(t, 200)
 		if got := r.Header.Get("Cache-Control"); got != "no-store" || r.Header.Get("X-From-Build") != "yes" {
 			t.Errorf("headers %v", r.Header)
 		}
@@ -143,12 +143,12 @@ func TestResponseHeader(t *testing.T) {
 	t.Run("cookies", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, customsession.Config[session]{}, func(c *betterauth.Config) {
-			c.Session.ExpiresIn, c.Session.AlwaysUpdate = 24*time.Hour, true
-			c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: 5 * time.Minute}
-			c.Advanced.Cookies.Secure = true
+			c.Session.ExpiresIn, c.Session.UpdateAge = 24*time.Hour, -1
+			c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: 5 * time.Minute}
+			c.Advanced.Cookies.Secure = betterauth.On
 			c.Advanced.Cookies.Customize = func(_ string, k *cookie.Cookie) { k.Partitioned, k.SameSite = true, http.SameSiteNoneMode }
 		})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		const token, data = "__Secure-better-auth.session_token", "__Secure-better-auth.session_data"
 		before := c.Cookie(token)
 		r := c.Get(t, "/get-session?disableCookieCache=true").Want(t, 200)
@@ -168,7 +168,7 @@ func TestResponseHeader(t *testing.T) {
 	t.Run("revoked session", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, customsession.Config[session]{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		if _, err := srv.DB().Delete[betterauth.Session](t.Context(), db.Everything()); err != nil {
 			t.Fatal(err)
 		}
@@ -182,10 +182,10 @@ func TestResponseHeader(t *testing.T) {
 func TestStoreFailure(t *testing.T) {
 	t.Parallel()
 	srv, p := newServer(t, customsession.Config[session]{}, func(c *betterauth.Config) { c.OnError.Handle = func(context.Context, error) {} })
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := p.Get.Call(ctx, betterauth.GetSessionInput{}, betterauth.WithHeader(c.Header()))
+	_, err := p.API.Get.Call(ctx, betterauth.GetSessionInput{}, betterauth.WithHeader(c.Header()))
 	if e, ok := errors.AsType[*betterauth.Error](err); !ok || e.Status != 500 || !errors.Is(err, betterauth.ErrFailedToGetSession) {
 		t.Errorf("error %v", err)
 	}
@@ -197,19 +197,20 @@ func TestDeviceSessions(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		list := multisession.New(multisession.Config{})
 		srv, _ := newServer(t, customsession.Config[session]{DeviceSessions: on}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, list) })
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		c.SignUp(t, betterauthtest.Credentials{Name: "Ada Lovelace", Email: "ada@example.com", Password: "password-1234"})
 		r := c.Get(t, "/multi-session/list-device-sessions").Want(t, 200)
 		sessions := r.Decode[[]session](t)
 		if len(sessions) != 2 || (sessions[1].Message != "") != on || (sessions[1].User.FirstName == "Ada") != on {
 			t.Errorf("list %s", r.Body)
 		}
-		var raw any
-		if _, err := list.List.Call(t.Context(), betterauth.None{}, betterauth.WithHeader(c.Header()), betterauth.WithResult(&raw)); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := raw.([]session); ok != on {
-			t.Errorf("result of type %T", raw)
+		own, err := list.API.List.Call(t.Context(), betterauth.None{}, betterauth.WithHeader(c.Header()))
+		if replaced, ok := errors.AsType[*betterauth.ReplacedError](err); on {
+			if !ok || len(replaced.Result.([]session)) != 2 {
+				t.Errorf("list from Go %+v, %v", own, err)
+			}
+		} else if err != nil || len(own) != 2 {
+			t.Errorf("list from Go %+v, %v", own, err)
 		}
 	}
 }
@@ -221,7 +222,7 @@ func TestOtherTypes(t *testing.T) {
 		return map[string]string{"role": "guest"}, nil
 	}})
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
-	if r := srv.SignedIn(t).Get(t, "/get-session").Want(t, 200); string(r.Body) != `{"role":"guest"}` {
+	if r := srv.SignIn(t).Get(t, "/get-session").Want(t, 200); string(r.Body) != `{"role":"guest"}` {
 		t.Errorf("session %s", r.Body)
 	}
 }
@@ -235,7 +236,7 @@ func TestHiddenColumns(t *testing.T) {
 	}}, func(c *betterauth.Config) {
 		c.User.Table.Extra = []*db.Column{{Name: "note", Kind: db.KindString, Hidden: true, Nullable: true, Default: func() any { return "secret" }}}
 	})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	c.Get(t, "/get-session").Want(t, 200)
 	if _, ok := got.User.Extra["note"]; ok {
 		t.Error("the endpoint passes a hidden column on")

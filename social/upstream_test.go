@@ -368,8 +368,8 @@ func TestUpstream(t *testing.T) {
 			if base.ID() != want.Info.ID || base.Name() != want.Info.Name {
 				t.Errorf("provider is %q %q, want %q %q", base.ID(), base.Name(), want.Info.ID, want.Info.Name)
 			}
-			if _, refreshes := base.(oauth.Refresher); refreshes != want.Info.Refreshes {
-				t.Errorf("implements Refresher: %t, want %t", refreshes, want.Info.Refreshes)
+			if _, err := base.(oauth.Refresher).Refresh(t.Context(), ""); err == nil || errors.Is(err, errors.ErrUnsupported) == want.Info.Refreshes {
+				t.Errorf("Refresh without a token: %v, supported: %t", err, want.Info.Refreshes)
 			}
 			for variant, want := range want.Variants {
 				t.Run(variant, func(t *testing.T) {
@@ -425,8 +425,8 @@ func TestUpstream(t *testing.T) {
 
 					tr := new(transport)
 					p := buildVariant(t, id, variant, tr)
-					if _, verifies := p.(oauth.IDTokenVerifier); verifies != (want.IDToken != nil) {
-						t.Errorf("implements IDTokenVerifier: %t, want %t", verifies, want.IDToken != nil)
+					if err := buildVariant(t, id, variant, new(transport)).(oauth.IDTokenVerifier).VerifyIDToken(t.Context(), "x", ""); errors.Is(err, errors.ErrUnsupported) != (want.IDToken == nil) {
+						t.Errorf("VerifyIDToken: %v, supported: %t", err, want.IDToken != nil)
 					}
 					if want.IDToken == nil {
 						return
@@ -617,13 +617,7 @@ func compareRules(t *testing.T, p oauth.Provider, issuer, audience any, algorith
 		}
 		return out
 	}
-	var rules *oauth.IDTokenRules
-	switch p := p.(type) {
-	case refreshingVerifying:
-		rules = p.idToken
-	case idTokenProfiling:
-		rules = p.idToken
-	}
+	rules := p.(*provider).idToken
 	if rules == nil {
 		if issuer != nil || audience != nil {
 			t.Error("provider has no ID token rules")

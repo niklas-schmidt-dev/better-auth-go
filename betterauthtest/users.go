@@ -13,11 +13,11 @@ import (
 )
 
 // AddUser stores a user with a verified address of its own and no password. The
-// functions may change it before. Like [LogIn] it works with any server, for
+// functions may change it before. Like [SignIn] it works with any server, for
 // example with that of an application that has its own test database.
 //
 //	u := betterauthtest.AddUser(t, srv.Auth, func(u *betterauth.User) { u.Name = "Ada" })
-//	browser := srv.SignedInAs(t, u.ID)
+//	browser := srv.SignInAs(t, u.ID)
 //
 // An error fails the test. Users.Delete removes the user, if the database outlives
 // the test.
@@ -33,8 +33,8 @@ func AddUser(tb testing.TB, auth *betterauth.Auth, change ...func(*betterauth.Us
 	return u
 }
 
-// Login is a session that began without a request to the server.
-type Login struct {
+// SignedInUser is a user with a session that began without a request to the server.
+type SignedInUser struct {
 	User    *betterauth.User
 	Session *betterauth.Session
 	// Cookie is what a browser would have. Its domain is the host of the base
@@ -43,16 +43,16 @@ type Login struct {
 	Cookie *http.Cookie
 }
 
-// LogIn starts a session for a user without signing in. The functions may change
+// SignIn starts a session for a user without signing in. The functions may change
 // it before it is stored, for example to set Extra columns or an expiry. An error
 // fails the test.
-func LogIn(tb testing.TB, auth *betterauth.Auth, userID string, change ...func(*betterauth.Session)) *Login {
+func SignIn(tb testing.TB, auth *betterauth.Auth, userID string, change ...func(*betterauth.Session)) *SignedInUser {
 	tb.Helper()
 	u, err := auth.Users.Get(tb.Context(), userID) // before there is a session without a user
 	if err != nil {
 		tb.Fatalf("log in as the user %q: %v", userID, err)
 	}
-	s, err := auth.Sessions.Create(tb.Context(), betterauth.CreateSession{UserID: userID, Customize: func(s *betterauth.Session) {
+	s, err := auth.Sessions.Create(tb.Context(), betterauth.SessionParams{UserID: userID, Customize: func(s *betterauth.Session) {
 		for _, f := range change {
 			f(s)
 		}
@@ -74,19 +74,19 @@ func LogIn(tb testing.TB, auth *betterauth.Auth, userID string, change ...func(*
 		parsed.Domain = base.Hostname()
 	}
 	parsed.Expires = s.ExpiresAt
-	return &Login{User: u, Session: s, Cookie: parsed}
+	return &SignedInUser{User: u, Session: s, Cookie: parsed}
 }
 
 // Header returns the headers of a request with the session. Pass it to
 // betterauth.WithHeader or add it to a request to the application.
-func (l *Login) Header() http.Header {
+func (l *SignedInUser) Header() http.Header {
 	return http.Header{"Cookie": {l.Cookie.Name + "=" + l.Cookie.Value}}
 }
 
-// SignedInAs returns a new browser in which a user is signed in, see [LogIn].
-func (srv *Instance) SignedInAs(tb testing.TB, userID string) *Client {
+// SignInAs returns a new browser in which a user is signed in, see [SignIn].
+func (srv *Instance) SignInAs(tb testing.TB, userID string) *Client {
 	tb.Helper()
-	l := LogIn(tb, srv.Auth, userID)
+	l := SignIn(tb, srv.Auth, userID)
 	c := srv.Client()
 	c.SetCookie(l.Cookie.Name, l.Cookie.Value)
 	return c

@@ -118,28 +118,25 @@ type ListRolesInput struct {
 	OrganizationID string `query:"organizationId" check:"optional" doc:"The id of the organization to list roles for. If not provided, the user's active organization will be used."`
 }
 
-func (p *Plugin) roleEndpoints() []betterauth.AnyEndpoint {
+func (p *Plugin) roleEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
-	session := []betterauth.Middleware{betterauth.RequireSession}
+	session := []betterauth.Middleware{betterauth.NeedSession}
 	extra := p.config.Tables.DynamicRole.Extra
-	p.CreateRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CreateRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createOrgRole", Methods: post, Path: "/organization/create-role", NeedsHeader: true, Use: session, Columns: input("additionalFields", extra, false),
 	}, p.createRole)
-	p.UpdateRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.UpdateRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updateOrgRole", Methods: post, Path: "/organization/update-role", NeedsHeader: true, Use: session, Columns: input("data", nullableExtras(p.config.Tables.DynamicRole).Extra, true),
 	}, p.updateRole)
-	p.DeleteRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.DeleteRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deleteOrgRole", Methods: post, Path: "/organization/delete-role", NeedsHeader: true, Use: session,
 	}, p.deleteRole)
-	p.GetRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getOrgRole", Methods: get, Path: "/organization/get-role", NeedsHeader: true, Use: session,
 	}, p.getRole)
-	p.ListRoles = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListRoles = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listOrgRoles", Methods: get, Path: "/organization/list-roles", NeedsHeader: true, Use: session,
 	}, p.listRoles)
-	return []betterauth.AnyEndpoint{
-		p.CreateRole, p.UpdateRole, p.DeleteRole, p.GetRole, p.ListRoles,
-	}
 }
 
 // requireControl reports a configuration without one, which only shows when
@@ -148,8 +145,8 @@ func (p *Plugin) requireControl(ctx context.Context) error {
 	if p.config.Control != nil {
 		return nil
 	}
-	p.auth.Logger().ErrorContext(ctx, "dynamic roles need organization.Config.Control")
-	return ErrMissingControl.With(http.StatusNotImplemented)
+	p.Auth().Logger().ErrorContext(ctx, "dynamic roles need organization.Config.Control")
+	return ErrMissingControl.WithStatus(http.StatusNotImplemented)
 }
 
 // roleName returns the stored form of a name. A name has to survive being part
@@ -157,15 +154,15 @@ func (p *Plugin) requireControl(ctx context.Context) error {
 func roleName(name string) (string, error) {
 	name = js.ToLower(js.TrimSpace(name))
 	if list := ParseRoles(name); len(list) != 1 || list[0] != name {
-		return "", ErrInvalidRoleName.With(http.StatusBadRequest)
+		return "", ErrInvalidRoleName.WithStatus(http.StatusBadRequest)
 	}
 	return name, nil
 }
 
-var errNameTaken = ErrRoleNameTaken.With(http.StatusBadRequest)
+var errNameTaken = ErrRoleNameTaken.WithStatus(http.StatusBadRequest)
 
 func (p *Plugin) checkRoleName(ctx context.Context, organizationID, name string) error {
-	existing, err := optional(p.auth.DB().First[DynamicRole](ctx, db.Eq("organizationId", organizationID), db.Eq("role", name)))
+	existing, err := optional(p.Auth().DB().First[DynamicRole](ctx, db.Eq("organizationId", organizationID), db.Eq("role", name)))
 	if err == nil && existing != nil {
 		return errNameTaken
 	}
@@ -175,7 +172,7 @@ func (p *Plugin) checkRoleName(ctx context.Context, organizationID, name string)
 // roleEditor returns the current member with what their roles allow, if that
 // includes the permission.
 func (p *Plugin) roleEditor(ctx context.Context, r *betterauth.Request, organizationID string, rule permission) (*Member, access.Roles, error) {
-	m, err := p.member(ctx, organizationID, r.Session().User.ID, ErrNotMember.With(http.StatusForbidden))
+	m, err := p.member(ctx, organizationID, r.Session().User.ID, ErrNotMember.WithStatus(http.StatusForbidden))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -184,7 +181,7 @@ func (p *Plugin) roleEditor(ctx context.Context, r *betterauth.Request, organiza
 		return nil, nil, err
 	}
 	if !roles.Allow(m.Roles(), rule.needed) {
-		return nil, nil, rule.refused.With(http.StatusForbidden)
+		return nil, nil, rule.refused.WithStatus(http.StatusForbidden)
 	}
 	return m, roles, nil
 }
@@ -193,7 +190,7 @@ func (p *Plugin) roleEditor(ctx context.Context, r *betterauth.Request, organiza
 func (p *Plugin) checkGrant(m *Member, roles access.Roles, granted access.Statements, refused *betterauth.Error) error {
 	for resource := range granted {
 		if !p.config.Control.HasResource(resource) {
-			return ErrInvalidResource.With(http.StatusBadRequest)
+			return ErrInvalidResource.WithStatus(http.StatusBadRequest)
 		}
 	}
 	missing := []string{}
@@ -205,7 +202,7 @@ func (p *Plugin) checkGrant(m *Member, roles access.Roles, granted access.Statem
 		}
 	}
 	if len(missing) > 0 {
-		return refused.With(http.StatusForbidden).WithExtra("missingPermissions", missing)
+		return refused.WithStatus(http.StatusForbidden).WithExtra("missingPermissions", missing)
 	}
 	return nil
 }
@@ -216,7 +213,7 @@ func (p *Plugin) createRole(ctx context.Context, r *betterauth.Request, in *Crea
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoOrganizationForRole.With(http.StatusBadRequest)
+		return nil, ErrNoOrganizationForRole.WithStatus(http.StatusBadRequest)
 	}
 	name, err := roleName(in.Role)
 	if err != nil {
@@ -243,7 +240,7 @@ func (p *Plugin) createRole(ctx context.Context, r *betterauth.Request, in *Crea
 		return nil, err
 	}
 	role := &DynamicRole{OrganizationID: id, Name: name, Permission: in.Permission, CreatedAt: now(), Extra: extra}
-	if err := p.auth.DB().Insert(ctx, role); err != nil {
+	if err := p.Auth().DB().Insert(ctx, role); err != nil {
 		return nil, err
 	}
 	return &CreateRoleResult{Success: true, RoleData: *p.public(role, roleExtra), Statements: in.Permission}, nil
@@ -259,18 +256,18 @@ func (p *Plugin) checkRoleLimit(ctx context.Context, organizationID string) erro
 	} else if limit <= 0 {
 		return nil
 	}
-	n, err := p.auth.DB().Count[DynamicRole](ctx, db.Eq("organizationId", organizationID))
+	n, err := p.Auth().DB().Count[DynamicRole](ctx, db.Eq("organizationId", organizationID))
 	if err == nil && n >= limit {
-		return ErrTooManyRoles.With(http.StatusBadRequest)
+		return ErrTooManyRoles.WithStatus(http.StatusBadRequest)
 	}
 	return err
 }
 
 // role returns a role of the organization.
 func (p *Plugin) role(ctx context.Context, organizationID string, ref *RoleRef) (*DynamicRole, error) {
-	role, err := p.auth.DB().First[DynamicRole](ctx, db.Eq("organizationId", organizationID), ref.condition())
+	role, err := p.Auth().DB().First[DynamicRole](ctx, db.Eq("organizationId", organizationID), ref.condition())
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, ErrRoleNotFound.With(http.StatusBadRequest)
+		return nil, ErrRoleNotFound.WithStatus(http.StatusBadRequest)
 	}
 	return role, err
 }
@@ -281,7 +278,7 @@ func (p *Plugin) updateRole(ctx context.Context, r *betterauth.Request, in *Upda
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	m, roles, err := p.roleEditor(ctx, r, id, permission{CanUpdateRoles, ErrNotAllowedToUpdateRole})
 	if err != nil {
@@ -315,7 +312,7 @@ func (p *Plugin) updateRole(ctx context.Context, r *betterauth.Request, in *Upda
 		}
 		set["role"], role.Name = name, name
 	}
-	if _, err := p.auth.DB().UpdateAll[DynamicRole](ctx, set, db.Eq("organizationId", id), db.Eq("id", role.ID)); err != nil {
+	if _, err := p.Auth().DB().UpdateAll[DynamicRole](ctx, set, db.Eq("organizationId", id), db.Eq("id", role.ID)); err != nil {
 		return nil, err
 	}
 	for name, v := range extra {
@@ -327,33 +324,33 @@ func (p *Plugin) updateRole(ctx context.Context, r *betterauth.Request, in *Upda
 func (p *Plugin) deleteRole(ctx context.Context, r *betterauth.Request, in *DeleteRoleInput) (*betterauth.SuccessResult, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if _, _, err := p.roleEditor(ctx, r, id, permission{CanDeleteRoles, ErrNotAllowedToDeleteRole}); err != nil {
 		return nil, err
 	}
 	if in.Name != nil && p.reservedRole(in.Name.RoleName) {
-		return nil, ErrPredefinedRole.With(http.StatusBadRequest)
+		return nil, ErrPredefinedRole.WithStatus(http.StatusBadRequest)
 	}
 	role, err := p.role(ctx, id, &in.RoleRef)
 	if err != nil {
 		return nil, err
 	}
-	candidates, err := p.auth.DB().Find[Member](ctx, db.Eq("organizationId", id), db.Contains("role", role.Name), db.NoLimit())
+	candidates, err := p.Auth().DB().Find[Member](ctx, db.Eq("organizationId", id), db.Contains("role", role.Name), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}
 	if slices.ContainsFunc(candidates, func(m Member) bool { return m.HasRole(role.Name) }) {
-		return nil, ErrRoleAssigned.With(http.StatusBadRequest)
+		return nil, ErrRoleAssigned.WithStatus(http.StatusBadRequest)
 	}
-	_, err = p.auth.DB().Delete[DynamicRole](ctx, db.Eq("organizationId", id), db.Eq("id", role.ID))
+	_, err = p.Auth().DB().Delete[DynamicRole](ctx, db.Eq("organizationId", id), db.Eq("id", role.ID))
 	return &betterauth.SuccessResult{Success: true}, err
 }
 
 func (p *Plugin) getRole(ctx context.Context, r *betterauth.Request, in *GetRoleInput) (*DynamicRole, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if _, _, err := p.roleEditor(ctx, r, id, permission{CanReadRoles, ErrNotAllowedToReadRole}); err != nil {
 		return nil, err
@@ -365,11 +362,11 @@ func (p *Plugin) getRole(ctx context.Context, r *betterauth.Request, in *GetRole
 func (p *Plugin) listRoles(ctx context.Context, r *betterauth.Request, in *ListRolesInput) ([]DynamicRole, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if _, _, err := p.roleEditor(ctx, r, id, permission{CanReadRoles, ErrNotAllowedToListRoles}); err != nil {
 		return nil, err
 	}
-	roles, err := p.auth.DB().Find[DynamicRole](ctx, db.Eq("organizationId", id))
+	roles, err := p.Auth().DB().Find[DynamicRole](ctx, db.Eq("organizationId", id))
 	return p.publicAll(roles, roleExtra), err
 }

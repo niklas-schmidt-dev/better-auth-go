@@ -49,7 +49,7 @@ type endedKey struct{ sessionID string }
 func (p *Plugin) sessionEnding(ctx context.Context, s *betterauth.Session) error {
 	e, err := p.planEnd(ctx, s)
 	if err != nil {
-		p.auth.Logger().ErrorContext(ctx, "failed to prepare the OAuth logout of a session", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to prepare the OAuth logout of a session", "error", err)
 		return nil
 	}
 	if e == nil {
@@ -74,7 +74,7 @@ func (p *Plugin) sessionEnded(ctx context.Context, s *betterauth.Session) error 
 	if e != nil {
 		// The session is gone, so this must happen also if the browser does not wait
 		// for the answer.
-		p.auth.Background(context.WithoutCancel(ctx), "end OAuth sessions", func(ctx context.Context) error { return p.applyEnd(ctx, e) })
+		p.Auth().Background(context.WithoutCancel(ctx), "end OAuth sessions", func(ctx context.Context) error { return p.applyEnd(ctx, e) })
 	}
 	return nil
 }
@@ -82,7 +82,7 @@ func (p *Plugin) sessionEnded(ctx context.Context, s *betterauth.Session) error 
 // planEnd returns nil if no client has tokens of the session. Refresh tokens with
 // offline_access outlive it (§2.7), access tokens never do.
 func (p *Plugin) planEnd(ctx context.Context, s *betterauth.Session) (*endedSession, error) {
-	conn, of := p.auth.DB(), db.Eq("sessionId", s.ID)
+	conn, of := p.Auth().DB(), db.Eq("sessionId", s.ID)
 	access, err := conn.Find[AccessToken](ctx, of, db.NoLimit())
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func (p *Plugin) planEnd(ctx context.Context, s *betterauth.Session) (*endedSess
 		}
 		subject, err := p.subject(s.UserID, c)
 		if err != nil {
-			p.auth.Logger().WarnContext(ctx, "back-channel logout: no subject for a client", "client", c.ClientID, "error", err)
+			p.Auth().Logger().WarnContext(ctx, "back-channel logout: no subject for a client", "client", c.ClientID, "error", err)
 			continue
 		}
 		e.clients = append(e.clients, endedClient{c, subject})
@@ -139,11 +139,11 @@ func (p *Plugin) issuerIn(ctx context.Context) string {
 	if p.jwt != nil && p.jwt.Config().Issuer != "" {
 		return p.jwt.Config().Issuer
 	}
-	return p.auth.BaseURL()
+	return p.Auth().BaseURL()
 }
 
 func (p *Plugin) applyEnd(ctx context.Context, e *endedSession) error {
-	conn, set, log := p.auth.DB(), db.Patch{"revoked": time.Now()}, p.auth.Logger()
+	conn, set, log := p.Auth().DB(), db.Patch{"revoked": time.Now()}, p.Auth().Logger()
 	if len(e.accessTokens) > 0 {
 		if _, err := conn.UpdateAll[AccessToken](ctx, set, db.In("id", e.accessTokens)); err != nil {
 			log.ErrorContext(ctx, "failed to revoke the access tokens of a session", "error", err)
@@ -194,7 +194,7 @@ func (p *Plugin) tellClient(ctx context.Context, e *endedSession, c endedClient,
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	client := *p.auth.HTTPClient()
+	client := *p.Auth().HTTPClient()
 	// A redirect could lead to a host the registration would have refused.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)

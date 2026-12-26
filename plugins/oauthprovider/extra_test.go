@@ -71,7 +71,7 @@ func TestAuthorizationQuery(t *testing.T) {
 	w.seen = nil
 	b := e.Client()
 	b.Post(t, "/sign-in/email", signInBody(wantPage(t, e.open(t, b, c, nil), "/login"))).Want(t, 200)
-	e.SignedIn(t)
+	e.SignIn(t)
 	if !slices.Equal(w.seen, []string{c.ClientID, "none"}) {
 		t.Errorf("saw %v", w.seen)
 	}
@@ -154,7 +154,7 @@ func TestConfirmationAfterSession(t *testing.T) {
 	t.Parallel()
 	e := start(t, nil)
 	c := e.client(t, mayEnd)
-	b := e.SignedIn(t)
+	b := e.SignIn(t)
 	b.Open(t, endPath(url.Values{"client_id": {c.ClientID}, "post_logout_redirect_uri": {afterLogout}})).Want(t, 200)
 	if err := e.Sessions.DeleteByUser(t.Context(), e.userID(t)); err != nil {
 		t.Fatal(err)

@@ -14,7 +14,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
-	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
@@ -48,7 +47,7 @@ type OAuthState struct {
 	Nonce        string
 	ExpiresAt    time.Time
 
-	// ServerData was set with [Request.AddOAuthData] and can be trusted.
+	// ServerData was set with [OAuthFlow.AddData] and can be trusted.
 	ServerData map[string]any
 	// ClientData came with the request of the browser. It must not be trusted.
 	ClientData map[string]any
@@ -59,7 +58,7 @@ type OAuthLink struct {
 	UserID string
 	Email  string
 	// SealedSession is the encrypted token of the session that asked for the
-	// link, see [Request.NewOAuthLink]. If set, the session must still be valid
+	// link, see [OAuthFlow.NewLink]. If set, the session must still be valid
 	// when the user returns.
 	SealedSession string
 }
@@ -122,23 +121,47 @@ func (st *OAuthState) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// OAuthFlow holds the steps of a sign-in or link at an identity provider, for
+// plugins with flows of their own and for hooks around those of the core.
+// [Request.OAuth] returns it.
+//
+// An endpoint that begins a flow calls Start. A callback endpoint looks like
+// this:
+//
+//	flow := r.OAuth()
+//	st, err := flow.Load(ctx, in.State, betterauth.OAuthStateOptions{})
+//	if err != nil {
+//		return nil, flow.RedirectError("", err)
+//	}
+//	id, err := flow.Exchange(ctx, provider, st, betterauth.OAuthCallback{Code: in.Code})
+//	if err != nil {
+//		return nil, flow.RedirectError(st.ErrorURL, err)
+//	}
+//	return nil, flow.Complete(ctx, st, betterauth.ExternalSignIn{Identity: id})
+type OAuthFlow struct{ r *Request }
+
+// OAuth returns the OAuth flow of the request.
+func (r *Request) OAuth() OAuthFlow { return OAuthFlow{r} }
+
 type (
 	oauthStateKey struct{}
 	oauthDataKey  struct{}
 )
 
-// OAuthState returns the state of the flow that this request starts or
+// State returns the state of the flow that this request starts or
 // finishes, or nil. Hooks use it to see what the flow is for.
-func (r *Request) OAuthState() *OAuthState {
+func (f OAuthFlow) State() *OAuthState {
+	r := f.r
 	st, _ := r.Value(oauthStateKey{}).(*OAuthState)
 	return st
 }
 
-// AddOAuthData attaches data to the flow this request is going to start. It is
+// AddData attaches data to the flow this request is going to start. It is
 // available as OAuthState.ServerData when the user returns, and the browser can
 // neither read nor change it. Values must survive encoding as JSON. Call it from
 // a before hook of an endpoint that sends the user to a provider.
-func (r *Request) AddOAuthData(name string, value any) {
+func (f OAuthFlow) AddData(name string, value any) {
+	r := f.r
 	data, _ := r.Value(oauthDataKey{}).(map[string]any)
 	data = maps.Clone(data)
 	if data == nil {
@@ -152,17 +175,18 @@ func (r *Request) AddOAuthData(name string, value any) {
 type OAuthStateOptions struct {
 	// Cookie replaces the key of the cookie, such as "relay_state".
 	Cookie string
-	// SkipCookieCheck accepts a user whose browser did not send the cookie of a
+	// DisableCookieCheck accepts a user whose browser did not send the cookie of a
 	// stored state. Without it anybody can finish the flow of somebody else, so
 	// use it only if browsers cannot send the cookie and the answer of the
 	// provider is protected in another way.
-	SkipCookieCheck bool
+	DisableCookieCheck bool
 }
 
-// SaveOAuthState stores st until the user returns. It sets State and, if they
-// are empty, CodeVerifier and ExpiresAt, and adds the data of AddOAuthData.
+// Save stores st until the user returns. It sets State and, if they
+// are empty, CodeVerifier and ExpiresAt, and adds the data of AddData.
 // Pass State on to the provider.
-func (r *Request) SaveOAuthState(ctx context.Context, st *OAuthState, opts OAuthStateOptions) error {
+func (f OAuthFlow) Save(ctx context.Context, st *OAuthState, opts OAuthStateOptions) error {
+	r := f.r
 	st.State = secret.RandomString(32)
 	if st.CodeVerifier == "" {
 		st.CodeVerifier = secret.RandomString(128)
@@ -181,7 +205,7 @@ func (r *Request) SaveOAuthState(ctx context.Context, st *OAuthState, opts OAuth
 	r.SetValue(oauthStateKey{}, st)
 	if err := r.storeOAuthState(ctx, st, opts); err != nil {
 		r.auth.log.ErrorContext(ctx, "Failed to create verification", "error", err)
-		return Status(http.StatusInternalServerError, "Unable to create verification").Because(err)
+		return StatusError(http.StatusInternalServerError, "Unable to create verification").Because(err)
 	}
 	return nil
 }
@@ -208,11 +232,12 @@ func (r *Request) storeOAuthState(ctx context.Context, st *OAuthState, opts OAut
 
 func oauthStateIdentifier(state string) string { return "auth-state:" + state }
 
-// LoadOAuthState returns the state a provider sent the user back with, and
+// Load returns the state a provider sent the user back with, and
 // removes it, so that it works once. ErrorURL is the error page of the server if
 // the flow has none of its own. The error is an [*OAuthError]; pass it to
-// [Request.RedirectOAuthError].
-func (r *Request) LoadOAuthState(ctx context.Context, state string, opts OAuthStateOptions) (*OAuthState, error) {
+// [OAuthFlow.RedirectError].
+func (f OAuthFlow) Load(ctx context.Context, state string, opts OAuthStateOptions) (*OAuthState, error) {
+	r := f.r
 	st, err := r.takeOAuthState(ctx, state, opts)
 	if err != nil {
 		r.auth.log.ErrorContext(ctx, "Failed to parse state", "error", err)
@@ -256,7 +281,7 @@ func (r *Request) takeOAuthState(ctx context.Context, state string, opts OAuthSt
 		return refuse(st, "the state belongs to another flow")
 	}
 	c := r.NewCookie(cmp.Or(opts.Cookie, "state"), 0)
-	if !opts.SkipCookieCheck && !a.config.Account.SkipStateCookieCheck {
+	if !opts.DisableCookieCheck && !a.config.Account.DisableStateCookieCheck {
 		// The state stays valid, or a third party could end the flow of a user.
 		if own, ok := r.SignedCookie(c.Name); !ok || !secret.Equal(own, state) {
 			return refuse(st, "the flow was not started by this browser")
@@ -309,11 +334,11 @@ func (r *Request) takeOAuthStateCookie(state string, opts OAuthStateOptions) (*O
 	return st, nil
 }
 
-// StartOAuth saves st and returns the URL of the provider to send the user to.
+// Start saves st and returns the URL of the provider to send the user to.
 // An empty CallbackURL becomes the origin of the server. Of req, set only what
 // this sign-in needs, such as Scopes, LoginHint and Extra; the rest is filled in.
 //
-//	target, err := r.StartOAuth(ctx, provider, &betterauth.OAuthState{CallbackURL: in.CallbackURL}, oauth.AuthorizationRequest{})
+//	target, err := r.OAuth().Start(ctx, provider, &betterauth.OAuthState{CallbackURL: in.CallbackURL}, oauth.AuthorizationRequest{})
 //	if err != nil {
 //		return nil, err
 //	}
@@ -323,28 +348,30 @@ func (r *Request) takeOAuthStateCookie(state string, opts OAuthStateOptions) (*O
 // [Request.TrustsRedirect], as those with the usual names in a request body
 // have.
 //
-// The provider sends the user to [Request.OAuthRedirectURI]. For providers
+// The provider sends the user to [OAuthFlow.RedirectURI]. For providers
 // without a CallbackPath of their own that is the endpoint callbackOAuth, which
 // finishes the flow.
-func (r *Request) StartOAuth(ctx context.Context, p oauth.Provider, st *OAuthState, req oauth.AuthorizationRequest) (*url.URL, error) {
+func (f OAuthFlow) Start(ctx context.Context, p oauth.Provider, st *OAuthState, req oauth.AuthorizationRequest) (*url.URL, error) {
+	r := f.r
 	if st.CallbackURL == "" {
-		st.CallbackURL = r.origin()
+		st.CallbackURL = r.Origin()
 	}
 	if st.CallbackURL == "" {
-		return nil, ErrCallbackURLRequired.With(http.StatusBadRequest)
+		return nil, ErrCallbackURLRequired.WithStatus(http.StatusBadRequest)
 	}
 	if p.Policy().RequireNonce {
 		st.Nonce = secret.RandomString(32)
 	}
-	if err := r.SaveOAuthState(ctx, st, OAuthStateOptions{}); err != nil {
+	if err := r.OAuth().Save(ctx, st, OAuthStateOptions{}); err != nil {
 		return nil, err
 	}
-	req.State, req.CodeVerifier, req.Nonce, req.RedirectURI = st.State, st.CodeVerifier, st.Nonce, r.OAuthRedirectURI(p)
+	req.State, req.CodeVerifier, req.Nonce, req.RedirectURI = st.State, st.CodeVerifier, st.Nonce, r.OAuth().RedirectURI(p)
 	return p.AuthorizationURL(ctx, req)
 }
 
-// OAuthRedirectURI returns the URL at which p has to send users back.
-func (r *Request) OAuthRedirectURI(p oauth.Provider) string {
+// RedirectURI returns the URL at which p has to send users back.
+func (f OAuthFlow) RedirectURI(p oauth.Provider) string {
+	r := f.r
 	path := cmp.Or(p.Policy().CallbackPath, "/callback/"+p.ID())
 	return r.baseURL + "/" + strings.TrimPrefix(path, "/")
 }
@@ -352,12 +379,3 @@ func (r *Request) OAuthRedirectURI(p oauth.Provider) string {
 // SetBaseURL replaces what BaseURL returns from here on. It is for plugins that
 // let another server receive the users a provider sends back.
 func (r *Request) SetBaseURL(url string) { r.baseURL = url }
-
-// origin returns the scheme and host of the base URL.
-func (r *Request) origin() string {
-	u, err := netx.ParseURL(r.baseURL)
-	if err != nil {
-		return ""
-	}
-	return u.Origin()
-}

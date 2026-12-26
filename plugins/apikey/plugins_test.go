@@ -22,7 +22,7 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 		mails   betterauthtest.Recorder[emailotp.Mail]
 		factors = twofactor.New(twofactor.Config{})
 		tokens  = func(s *site) (list []string) {
-			sessions, err := s.Sessions.ByUser(t.Context(), s.userID, false)
+			sessions, err := s.Sessions.AllByUser(t.Context(), s.userID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -33,7 +33,7 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 		}
 	)
 	s := newSite(t, apikey.Config{EnableSessions: true, RateLimit: apikey.RateLimit{Disabled: true}}, func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true}
 		c.Plugins = append(c.Plugins, factors,
 			phonenumber.New(phonenumber.Config{Send: sms.Record}), emailotp.New(emailotp.Config{Send: mails.Record}))
 	})
@@ -55,8 +55,8 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 		return r
 	}
 
-	s.Client().Post(t, "/email-otp/send-verification-otp", body{"email": betterauthtest.TestUser.Email, "type": "email-verification"}).Want(t, 200)
-	quiet(program.Post(t, "/email-otp/verify-email", body{"email": betterauthtest.TestUser.Email, "otp": mails.Last(t).Code}))
+	s.Client().Post(t, "/email-otp/send-verification-otp", body{"email": betterauthtest.TestUser().Email, "type": "email-verification"}).Want(t, 200)
+	quiet(program.Post(t, "/email-otp/verify-email", body{"email": betterauthtest.TestUser().Email, "otp": mails.Last(t).Code}))
 	if !user().EmailVerified {
 		t.Error("the address is not verified")
 	}
@@ -68,7 +68,7 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 	}
 
 	before := tokens(s)
-	password := body{"password": betterauthtest.TestUser.Password}
+	password := body{"password": betterauthtest.TestUser().Password}
 	uri := program.Post(t, "/two-factor/enable", password).Want(t, 200).Decode[struct {
 		URI string `json:"totpURI"`
 	}](t).URI
@@ -80,7 +80,7 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, err := factors.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: string(secret)})
+	code, err := factors.API.GenerateTOTP.Call(t.Context(), twofactor.GenerateTOTPInput{Secret: string(secret)})
 	if err != nil {
 		t.Fatal(err)
 	}

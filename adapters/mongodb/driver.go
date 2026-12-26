@@ -57,15 +57,63 @@ func (*driver) DeterministicID(_ *db.Table, digest []byte) string {
 	return base64.RawURLEncoding.EncodeToString(digest)
 }
 
-// read runs a statement outside of a transaction again if the server gives it up
-// because the collection or one of its indexes was created in the meantime, as it
-// happens during the first requests to an empty database.
-func read(op func() error) error {
+// kind says what a statement does.
+type kind uint8
+
+const (
+	reading kind = iota
+	// deleting does not need the indexes: removing duplicates must be possible
+	// before a unique one exists.
+	deleting
+	writing
+)
+
+const (
+	maxKilledAttempts = 5
+	// maxWait bounds how long a statement is repeated while the server is in
+	// trouble. If there is none, the client itself waits for one, usually longer.
+	maxWait = 5 * time.Second
+)
+
+// retry runs a statement outside of a transaction again that has not reached the
+// server, and a read also if the server or the connection went down in the middle
+// of it. Anything else may have taken effect.
+//
+// The server gives up reads and deletions while the collection or one of its
+// indexes is created, as it happens during the first requests to an empty
+// database. They are repeated, too.
+//
+// The client repeats many statements by itself, but only once, and none after it
+// has dropped the connections because of the failure of another one.
+func retry(ctx context.Context, k kind, op func() error) error {
+	start := time.Now()
 	for attempt := 1; ; attempt++ {
-		if err := op(); attempt == 5 || !hasCode(err, codeQueryPlanKilled) {
+		err := op()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		switch killed := hasCode(err, codeQueryPlanKilled); {
+		case killed && k != writing && attempt < maxKilledAttempts:
+			continue
+		case killed, time.Since(start) > maxWait, !isUnsent(err) && (k != reading || !isInterrupted(err)):
+			return err
+		}
+		select {
+		case <-time.After(time.Millisecond << min(attempt, 6)):
+		case <-ctx.Done():
 			return err
 		}
 	}
+}
+
+// isUnsent reports whether the client had no connection for a command, because it
+// was closing all of them.
+func isUnsent(err error) bool {
+	e, ok := errors.AsType[interface {
+		error
+		Retryable() bool
+	}](err)
+	return ok && e.Retryable()
 }
 
 // runner executes statements, in a transaction if tx is set.
@@ -78,27 +126,24 @@ func (*runner) Name() string { return "mongodb" }
 
 // run executes one statement. A write waits until the indexes it relies on
 // exist.
-func (r *runner) run(ctx context.Context, t *db.Table, write bool, op func(ctx context.Context, c *mongo.Collection) error) error {
+func (r *runner) run(ctx context.Context, t *db.Table, k kind, op func(ctx context.Context, c *mongo.Collection) error) error {
 	c := r.tables[t]
 	if c == nil {
 		return fmt.Errorf("mongodb: table %s is not part of the schema the driver was opened with", t.Key)
 	}
 	if r.tx == nil {
 		r.indexes.start()
-		if write {
+		if k == writing {
 			if err := c.indexes.wait(ctx); err != nil {
 				return err
 			}
 		}
-		if write {
-			return r.wrap(ctx, op(ctx, c.Collection))
-		}
-		return r.wrap(ctx, read(func() error { return op(ctx, c.Collection) }))
+		return r.wrap(ctx, retry(ctx, k, func() error { return op(ctx, c.Collection) }))
 	}
 	if err := r.tx.broken.Load(); err != nil {
 		return *err
 	}
-	if write {
+	if k == writing {
 		if err := c.indexes.inTx(); err != nil {
 			return err
 		}
@@ -131,16 +176,20 @@ func (r *runner) wrap(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	killed := hasCode(err, codeQueryPlanKilled)
+	again := hasLabel(err, transientLabel) || hasCode(err, codeQueryPlanKilled)
 	err = translate(ctx, err)
 	if r.tx != nil {
-		if killed {
-			err = fmt.Errorf("%w: %w", db.ErrTxConflict, err)
+		if again && ctx.Err() == nil {
+			err = conflict(err)
 		}
 		r.tx.broken.CompareAndSwap(nil, &err)
 	}
 	return err
 }
+
+// conflict marks an error after which the transaction may succeed when it runs
+// again from the start.
+func conflict(err error) error { return fmt.Errorf("%w: %w", db.ErrTxConflict, err) }
 
 func translate(ctx context.Context, err error) error {
 	if cause := ctx.Err(); cause != nil {
@@ -162,9 +211,6 @@ func translate(ctx context.Context, err error) error {
 			text = append(text, w.WriteConcernError.Error())
 		}
 		err = &maskedError{"write failed: " + strings.Join(text, ", "), []error{err}}
-	}
-	if hasLabel(err, transientLabel) {
-		return fmt.Errorf("%w: %w", db.ErrTxConflict, err)
 	}
 	return fmt.Errorf("mongodb: %w", err)
 }
@@ -190,7 +236,7 @@ func (r *runner) Insert(ctx context.Context, q *db.Insert) (db.Rows, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mongodb: %w", err)
 	}
-	if err := r.run(ctx, q.Table, true, func(ctx context.Context, c *mongo.Collection) error {
+	if err := r.run(ctx, q.Table, writing, func(ctx context.Context, c *mongo.Collection) error {
 		_, err := c.InsertOne(ctx, bson.Raw(raw))
 		return err
 	}); err != nil {
@@ -220,7 +266,7 @@ func (r *runner) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 		if len(sort) > 0 {
 			opts.SetSort(sort)
 		}
-		err = r.run(ctx, q.Table, false, func(ctx context.Context, c *mongo.Collection) (err error) {
+		err = r.run(ctx, q.Table, reading, func(ctx context.Context, c *mongo.Collection) (err error) {
 			out.cursor, err = c.Find(ctx, where, opts)
 			return err
 		})
@@ -230,7 +276,7 @@ func (r *runner) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 		if pipeline, err = r.join(q, where, sort); err != nil {
 			return nil, err
 		}
-		err = r.run(ctx, q.Table, false, func(ctx context.Context, c *mongo.Collection) (err error) {
+		err = r.run(ctx, q.Table, reading, func(ctx context.Context, c *mongo.Collection) (err error) {
 			out.cursor, err = c.Aggregate(ctx, pipeline)
 			return err
 		})
@@ -303,7 +349,7 @@ func (r *runner) Count(ctx context.Context, t *db.Table, where []db.Cond) (int64
 		return 0, err
 	}
 	var n int64
-	err = r.run(ctx, t, false, func(ctx context.Context, c *mongo.Collection) (err error) {
+	err = r.run(ctx, t, reading, func(ctx context.Context, c *mongo.Collection) (err error) {
 		n, err = c.CountDocuments(ctx, filter)
 		return err
 	})
@@ -321,7 +367,7 @@ func (r *runner) Update(ctx context.Context, q *db.Update) (db.Rows, int64, erro
 	}
 	if !q.One {
 		var n int64
-		err := r.run(ctx, q.Table, true, func(ctx context.Context, c *mongo.Collection) error {
+		err := r.run(ctx, q.Table, writing, func(ctx context.Context, c *mongo.Collection) error {
 			res, err := c.UpdateMany(ctx, where, change)
 			if err != nil {
 				return err
@@ -335,7 +381,7 @@ func (r *runner) Update(ctx context.Context, q *db.Update) (db.Rows, int64, erro
 		return nil, n, err
 	}
 	opts := options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(projection(q.Returning))
-	return r.one(ctx, q.Table, q.Returning, true, func(ctx context.Context, c *mongo.Collection) (bson.Raw, error) {
+	return r.one(ctx, q.Table, q.Returning, writing, func(ctx context.Context, c *mongo.Collection) (bson.Raw, error) {
 		return c.FindOneAndUpdate(ctx, where, change, opts).Raw()
 	})
 }
@@ -397,8 +443,7 @@ func (r *runner) Delete(ctx context.Context, q *db.Delete) (db.Rows, int64, erro
 	}
 	if !q.One {
 		var n int64
-		// Deleting duplicates must be possible before a unique index exists.
-		err := r.run(ctx, q.Table, false, func(ctx context.Context, c *mongo.Collection) error {
+		err := r.run(ctx, q.Table, deleting, func(ctx context.Context, c *mongo.Collection) error {
 			res, err := c.DeleteMany(ctx, where)
 			if err == nil {
 				n = res.DeletedCount
@@ -408,15 +453,15 @@ func (r *runner) Delete(ctx context.Context, q *db.Delete) (db.Rows, int64, erro
 		return nil, n, err
 	}
 	opts := options.FindOneAndDelete().SetProjection(projection(q.Returning))
-	return r.one(ctx, q.Table, q.Returning, false, func(ctx context.Context, c *mongo.Collection) (bson.Raw, error) {
+	return r.one(ctx, q.Table, q.Returning, deleting, func(ctx context.Context, c *mongo.Collection) (bson.Raw, error) {
 		return c.FindOneAndDelete(ctx, where, opts).Raw()
 	})
 }
 
 // one runs a statement that affects at most one document and returns it.
-func (r *runner) one(ctx context.Context, t *db.Table, columns []*db.Column, write bool, op func(context.Context, *mongo.Collection) (bson.Raw, error)) (db.Rows, int64, error) {
+func (r *runner) one(ctx context.Context, t *db.Table, columns []*db.Column, k kind, op func(context.Context, *mongo.Collection) (bson.Raw, error)) (db.Rows, int64, error) {
 	var doc bson.Raw
-	err := r.run(ctx, t, write, func(ctx context.Context, c *mongo.Collection) (err error) {
+	err := r.run(ctx, t, k, func(ctx context.Context, c *mongo.Collection) (err error) {
 		if doc, err = op(ctx, c); errors.Is(err, mongo.ErrNoDocuments) {
 			doc, err = nil, nil
 		}

@@ -20,7 +20,7 @@ import (
 
 type object = map[string]any
 
-var testUser = betterauthtest.TestUser
+var testUser = betterauthtest.TestUser()
 
 // server is a test server with the plugin that records links.
 type server struct {
@@ -114,13 +114,13 @@ func TestSignIn(t *testing.T) {
 		}
 	})
 	t.Run("from Go", func(t *testing.T) {
-		res, err := s.plugin.SignIn.Call(t.Context(), betterauth.None{})
+		res, err := s.plugin.API.SignIn.Call(t.Context(), betterauth.None{})
 		if err != nil || !anonymous.Is(&res.User.User) {
 			t.Errorf("SignIn = %+v, %v", res, err)
 		}
 	})
 	t.Run("from a real account", func(t *testing.T) {
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		browser.Post(t, "/sign-in/anonymous", nil).Want(t, 200)
 		if now := current(t, browser); now == nil || !anonymous.Is(&now.User) {
 			t.Errorf("session %+v", now)
@@ -175,7 +175,7 @@ func TestSignInRefused(t *testing.T) {
 	t.Run("policy", func(t *testing.T) {
 		t.Parallel()
 		s := newServer(t, anonymous.Config{}, func(c *betterauth.Config) {
-			c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 				if src.Method != "anonymous" {
 					return nil
 				}
@@ -309,10 +309,10 @@ func TestLink(t *testing.T) {
 		idp := betterauthtest.NewIdentityProvider("https://idp.test")
 		idp.SetUser(object{"id": "1", "sub": "1", "email": "ada@example.com", "email_verified": true, "name": "Ada"})
 		s := newServer(t, anonymous.Config{}, func(c *betterauth.Config) {
-			c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.ProviderConfig{
+			c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{{
 				ID: "acme", ClientID: "test", ClientSecret: "test", Scopes: []string{"email"},
 				AuthorizationURL: "https://idp.test/authorize", TokenURL: "https://idp.test/token", UserInfoURL: "https://idp.test/userinfo",
-			}))
+			}}}))
 		})
 		s.Network.Add(idp)
 		browser, id := s.visitor(t)
@@ -352,9 +352,9 @@ func TestLink(t *testing.T) {
 	})
 }
 
-// signInPlugin signs the test user in at any path.
+// signInPlugin signs the test user in with any method.
 type signInPlugin struct {
-	path string
+	betterauth.SignInOptions
 	auth *betterauth.Auth
 }
 
@@ -362,12 +362,12 @@ func (*signInPlugin) ID() string { return "sign-in-test" }
 
 func (p *signInPlugin) Register(reg *betterauth.Registry) error {
 	p.auth = reg.Auth()
-	reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{
-		Name: "signInTest", Methods: []string{http.MethodPost}, Path: p.path,
+	reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{
+		Name: "signInTest", Methods: []string{http.MethodPost}, Path: "/test",
 	}, func(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (betterauth.None, error) {
 		u, err := p.auth.Users.ByEmail(ctx, testUser.Email)
 		if err == nil {
-			_, err = r.SignIn(ctx, u, false)
+			_, err = r.SignIn(ctx, u, p.SignInOptions)
 		}
 		return betterauth.None{}, err
 	}))
@@ -375,17 +375,20 @@ func (p *signInPlugin) Register(reg *betterauth.Registry) error {
 }
 
 // Every way to sign in links, whichever plugin provides it.
-func TestLinkPaths(t *testing.T) {
+func TestLinkMethods(t *testing.T) {
 	t.Parallel()
-	for path, links := range map[string]bool{
-		"/sign-in/email-otp": true, "/magic-link/verify": true, "/email-otp/verify-email": true, "/one-tap/callback": true,
-		"/passkey/verify-authentication": true, "/phone-number/verify": true, "/siwe/verify": true, "/other/verify": false,
+	for method, links := range map[betterauth.SignInMethod]bool{
+		betterauth.MethodEmailOTP: true, betterauth.MethodMagicLink: true, betterauth.MethodEmailVerification: true, betterauth.MethodOAuth: true,
+		betterauth.MethodPasskey: true, betterauth.MethodPhoneNumber: true, betterauth.MethodSIWE: true, "of-another-plugin": true,
+		"": false, betterauth.MethodOIDC: false, betterauth.MethodSAML: false, betterauth.MethodTwoFactor: false,
 	} {
-		t.Run(path[1:], func(t *testing.T) {
+		t.Run(string(method), func(t *testing.T) {
 			t.Parallel()
-			s := newServer(t, anonymous.Config{}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, &signInPlugin{path: path}) })
+			s := newServer(t, anonymous.Config{}, func(c *betterauth.Config) {
+				c.Plugins = append(c.Plugins, &signInPlugin{SignInOptions: betterauth.SignInOptions{Method: method}})
+			})
 			browser, id := s.visitor(t)
-			browser.Post(t, path, nil).Want(t, 200)
+			browser.Post(t, "/test", nil).Want(t, 200)
 			if links {
 				s.wantLink(t, browser, id)
 			} else if s.links.Len() != 0 || !s.exists(t, id) {
@@ -409,7 +412,7 @@ func TestLinkKeepsUser(t *testing.T) {
 	t.Run("if OnLink fails", func(t *testing.T) {
 		t.Parallel()
 		refused := betterauth.NewError("CART_LOCKED", "Try again")
-		var err error = refused.With(409)
+		var err error = refused.WithStatus(409)
 		s := newServer(t, anonymous.Config{OnLink: func(context.Context, anonymous.Link) error { return err }})
 		browser, id := s.visitor(t)
 		browser.Post(t, "/sign-in/email", object{"email": testUser.Email, "password": testUser.Password}).WantError(t, 409, refused)
@@ -460,7 +463,7 @@ func TestEndedSession(t *testing.T) {
 	for _, cache := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			s := newServer(t, anonymous.Config{}, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = cache })
-			browser := s.SignedIn(t)
+			browser := s.SignIn(t)
 			if err := s.Sessions.DeleteByUser(t.Context(), current(t, browser).User.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -483,7 +486,7 @@ func TestDelete(t *testing.T) {
 	if s.exists(t, id) || current(t, browser) != nil || browser.Cookie("better-auth.session_token") != "" {
 		t.Error("the user or the session is still there")
 	}
-	s.SignedIn(t).Post(t, "/delete-anonymous-user", nil).WantError(t, 403, anonymous.ErrNotAnonymous)
+	s.SignIn(t).Post(t, "/delete-anonymous-user", nil).WantError(t, 403, anonymous.ErrNotAnonymous)
 	s.Client().Post(t, "/delete-anonymous-user", nil).Want(t, 401)
 
 	kv := db.NewMemoryKV()
@@ -559,7 +562,7 @@ func TestSecondFactor(t *testing.T) {
 					c.Plugins = []betterauth.Plugin{s.plugin, factor}
 				}
 			})
-			s.SignedIn(t).Post(t, "/two-factor/enable", object{"password": testUser.Password}).Want(t, 200)
+			s.SignIn(t).Post(t, "/two-factor/enable", object{"password": testUser.Password}).Want(t, 200)
 			signIn := func(b *betterauthtest.Client) object {
 				return b.SignIn(t, testUser.Email, testUser.Password).Decode[object](t)
 			}

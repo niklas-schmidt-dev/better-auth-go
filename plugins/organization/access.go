@@ -86,7 +86,7 @@ func (p *Plugin) resolveRoles(ctx context.Context, organizationID string, names 
 	if !p.dynamic() || len(names) == 0 {
 		return roles, nil
 	}
-	rows, err := p.auth.DB().Find[DynamicRole](ctx, db.Eq("organizationId", organizationID), db.In("role", names), db.NoLimit())
+	rows, err := p.Auth().DB().Find[DynamicRole](ctx, db.Eq("organizationId", organizationID), db.In("role", names), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}

@@ -24,11 +24,18 @@ go get github.com/niklas-schmidt-dev/better-auth-go
 
 ```go
 func main() {
-	ctx := context.Background()
-
-	database, err := postgres.Open(os.Getenv("DATABASE_URL"))
-	if err != nil {
+	if err := run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	database, err := postgres.Open(os.Getenv("DATABASE_URL"), postgres.Options{})
+	if err != nil {
+		return err
 	}
 	defer database.Close()
 
@@ -36,7 +43,7 @@ func main() {
 		BaseURL:       "http://localhost:3000",
 		Secret:        os.Getenv("BETTER_AUTH_SECRET"),
 		Database:      database,
-		EmailPassword: betterauth.EmailPassword{Enabled: true},
+		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true},
 		Social: []oauth.Provider{
 			social.GitHub(social.Config{
 				ClientID:     os.Getenv("GITHUB_CLIENT_ID"),
@@ -49,14 +56,23 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	defer auth.Close(ctx)
+	defer auth.Close(context.Background()) // waits for mails that are being sent
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/auth/", auth)
 	mux.Handle("/api/hello", auth.RequireSession(http.HandlerFunc(hello)))
-	log.Fatal(http.ListenAndServe(":3000", mux))
+
+	server := &http.Server{Addr: ":3000", Handler: mux}
+	go func() {
+		<-ctx.Done()
+		_ = server.Shutdown(context.Background())
+	}()
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 func hello(w http.ResponseWriter, r *http.Request) {
@@ -89,14 +105,18 @@ with TanStack Start, Go and PostgreSQL. It covers one origin and two.
 
 ## Calling it from Go
 
-Every endpoint is also a typed function. It runs the same hooks as a request.
+`auth.API` holds the endpoints of the core and `API` of a plugin those of the
+plugin. Each is a typed function that runs the same hooks as a request.
 
 ```go
-res, err := auth.API.SignUpEmail.Call(ctx, betterauth.SignUpEmailInput{
-	Name: "Ada", Email: "ada@example.com", Password: password,
-})
-if errors.Is(err, betterauth.ErrPasswordTooShort) {
-	// ...
+res, err := auth.API.SignInEmail.Call(ctx, betterauth.SignInEmailInput{
+	Email: "ada@example.com", Password: password,
+}, betterauth.WithRequest(r), betterauth.WithResponseWriter(w)) // reads and sets cookies
+if errors.Is(err, betterauth.ErrInvalidEmailOrPassword) {
+	...
+}
+if second, ok := errors.AsType[*twofactor.Required](err); ok {
+	... // ask for a code, see second.Methods
 }
 ```
 
@@ -109,9 +129,13 @@ err := auth.DB().InTx(ctx, func(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	auth.AfterCommit(ctx, "invoice mail", func(ctx context.Context) error { return mail(ctx, user) })
 	return auth.DB().Insert(ctx, &Invoice{UserID: user.ID})
 })
 ```
+
+The [examples on pkg.go.dev](https://pkg.go.dev/github.com/niklas-schmidt-dev/better-auth-go#pkg-examples)
+show handlers with a session, database hooks and additional columns.
 
 ## What is included
 

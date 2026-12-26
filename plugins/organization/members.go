@@ -127,41 +127,38 @@ type HasPermissionResult struct {
 	Success bool    `json:"success"`
 }
 
-func (p *Plugin) memberEndpoints() []betterauth.AnyEndpoint {
+func (p *Plugin) memberEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
-	session := []betterauth.Middleware{betterauth.RequireSession}
-	p.AddMember = betterauth.NewEndpoint(betterauth.Spec{
+	session := []betterauth.Middleware{betterauth.NeedSession}
+	p.API.AddMember = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "addMember", Methods: post, Columns: input("", p.config.Tables.Member.Extra, false),
 		Doc: betterauth.Doc{OperationID: "addOrganizationMember", Description: "Add a member to an organization"},
 	}, p.addMember)
-	p.RemoveMember = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RemoveMember = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "removeMember", Methods: post, Path: "/organization/remove-member", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Remove a member from an organization"},
 	}, p.removeMember)
-	p.UpdateMemberRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.UpdateMemberRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updateMemberRole", Methods: post, Path: "/organization/update-member-role", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{OperationID: "updateOrganizationMemberRole", Description: "Update the role of a member in an organization"},
 	}, p.updateMemberRole)
-	p.LeaveOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.LeaveOrganization = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "leaveOrganization", Methods: post, Path: "/organization/leave", NeedsHeader: true, Use: session,
 	}, p.leaveOrganization)
-	p.ListMembers = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListMembers = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listMembers", Methods: get, Path: "/organization/list-members", NeedsHeader: true, Use: session,
 	}, p.listMembers)
-	p.GetActiveMember = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetActiveMember = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getActiveMember", Methods: get, Path: "/organization/get-active-member", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Get the member details of the active organization"},
 	}, p.getActiveMember)
-	p.GetActiveMemberRole = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetActiveMemberRole = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getActiveMemberRole", Methods: get, Path: "/organization/get-active-member-role", NeedsHeader: true, Use: session,
 	}, p.getActiveMemberRole)
-	p.HasPermission = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.HasPermission = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "hasPermission", Methods: post, Path: "/organization/has-permission", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Check if the user has permission"},
 	}, p.hasPermission)
-	return []betterauth.AnyEndpoint{
-		p.AddMember, p.RemoveMember, p.UpdateMemberRole, p.LeaveOrganization, p.ListMembers, p.GetActiveMember, p.GetActiveMemberRole, p.HasPermission,
-	}
 }
 func (p *Plugin) memberLimit(ctx context.Context, u *betterauth.User, o *Organization) (int, error) {
 	if p.config.MemberLimit != nil {
@@ -176,9 +173,9 @@ func (p *Plugin) checkRoom(ctx context.Context, u *betterauth.User, o *Organizat
 	if err != nil {
 		return err
 	}
-	n, err := p.auth.DB().Count[Member](ctx, db.Eq("organizationId", o.ID))
+	n, err := p.Auth().DB().Count[Member](ctx, db.Eq("organizationId", o.ID))
 	if err == nil && n >= limit {
-		return ErrMemberLimitReached.With(http.StatusForbidden)
+		return ErrMemberLimitReached.WithStatus(http.StatusForbidden)
 	}
 	return err
 }
@@ -188,26 +185,26 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 	// none.
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		p.auth.Logger().WarnContext(ctx, "failed to load the session", "error", err)
+		p.Auth().Logger().WarnContext(ctx, "failed to load the session", "error", err)
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if in.TeamID != "" && !p.config.Teams.Enabled {
-		return nil, betterauth.Status(http.StatusBadRequest, "Teams are not enabled")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "Teams are not enabled")
 	}
-	user, err := optional(p.auth.Users.Get(ctx, in.UserID))
+	user, err := optional(p.Auth().Users.Get(ctx, in.UserID))
 	if err != nil {
 		return nil, err
 	}
 	if user == nil {
-		return nil, betterauth.ErrUserNotFound.With(http.StatusBadRequest)
+		return nil, betterauth.ErrUserNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if existing, err := optional(p.Member(ctx, id, user.ID)); err != nil {
 		return nil, err
 	} else if existing != nil {
-		return nil, ErrAlreadyMember.With(http.StatusBadRequest)
+		return nil, ErrAlreadyMember.WithStatus(http.StatusBadRequest)
 	}
 	if in.TeamID != "" {
 		if _, err := p.team(ctx, id, in.TeamID); err != nil {
@@ -230,7 +227,7 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 	if err := p.before(ctx, e, func(h *Hooks) Hook[MemberEvent] { return h.BeforeAddMember }); err != nil {
 		return nil, err
 	}
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if err := p.insertMember(ctx, m); err != nil {
 			return err
 		}
@@ -238,11 +235,11 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 			return nil
 		}
 		if session == nil && p.config.Teams.MemberLimit != nil {
-			return betterauth.Status(http.StatusUnauthorized, "")
+			return betterauth.StatusError(http.StatusUnauthorized, "")
 		}
 		_, err := p.joinTeam(ctx, id, in.TeamID, user.ID, session)
 		return p.undoWithoutTx(ctx, err, func(ctx context.Context) error {
-			_, err := p.auth.DB().Delete[Member](ctx, db.Eq("id", m.ID))
+			_, err := p.Auth().DB().Delete[Member](ctx, db.Eq("id", m.ID))
 			return err
 		})
 	})
@@ -259,10 +256,10 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 // so the default of the column must not replace it.
 func (p *Plugin) insertMember(ctx context.Context, m *Member) error {
 	role := m.Role
-	if err := p.auth.DB().Insert(ctx, m); err != nil || m.Role == role {
+	if err := p.Auth().DB().Insert(ctx, m); err != nil || m.Role == role {
 		return err
 	}
-	stored, err := p.auth.DB().Update[Member](ctx, db.Patch{"role": role}, db.Eq("id", m.ID))
+	stored, err := p.Auth().DB().Update[Member](ctx, db.Patch{"role": role}, db.Eq("id", m.ID))
 	if err == nil {
 		*m = *stored
 	}
@@ -274,7 +271,7 @@ func (p *Plugin) insertMember(ctx context.Context, m *Member) error {
 func (p *Plugin) undoWithoutTx(ctx context.Context, failure error, undo func(ctx context.Context) error) error {
 	if failure != nil {
 		if err := undo(ctx); err != nil {
-			p.auth.Logger().DebugContext(ctx, "could not undo a failed operation", "error", err)
+			p.Auth().Logger().DebugContext(ctx, "could not undo a failed operation", "error", err)
 		}
 	}
 	return failure
@@ -282,7 +279,7 @@ func (p *Plugin) undoWithoutTx(ctx context.Context, failure error, undo func(ctx
 
 // byEmail returns the member with an address and their user, or nil.
 func (p *Plugin) byEmail(ctx context.Context, organizationID, email string) (*Member, *betterauth.User, error) {
-	m, u, err := p.auth.DB().FirstJoin[Member, betterauth.User](ctx, db.On{Left: "userId", Right: "id"},
+	m, u, err := p.Auth().DB().FirstJoin[Member, betterauth.User](ctx, db.On{Left: "userId", Right: "id"},
 		db.Eq("organizationId", organizationID), db.Joined(db.Eq("email", js.ToLower(email))))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil, nil
@@ -292,7 +289,7 @@ func (p *Plugin) byEmail(ctx context.Context, organizationID, email string) (*Me
 
 // creators counts the members with the creator role.
 func (p *Plugin) creators(ctx context.Context, organizationID string) (int, error) {
-	candidates, err := p.auth.DB().Find[Member](ctx,
+	candidates, err := p.Auth().DB().Find[Member](ctx,
 		db.Eq("organizationId", organizationID), db.Contains("role", p.config.CreatorRole), db.NoLimit())
 	n := 0
 	for i := range candidates {
@@ -307,7 +304,7 @@ func (p *Plugin) creators(ctx context.Context, organizationID string) (int, erro
 // the transaction ends. Two owners who leave at the same time would otherwise
 // each see the other one stay.
 func (p *Plugin) lockCreators(ctx context.Context, organizationID string) (int, error) {
-	_, err := p.auth.DB().UpdateAll[Member](ctx, db.Patch{"organizationId": organizationID},
+	_, err := p.Auth().DB().UpdateAll[Member](ctx, db.Patch{"organizationId": organizationID},
 		db.Eq("organizationId", organizationID), db.Contains("role", p.config.CreatorRole))
 	if err != nil {
 		return 0, err
@@ -319,9 +316,9 @@ func (p *Plugin) removeMember(ctx context.Context, r *betterauth.Request, in *Re
 	session := r.Session()
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
-	notFound := ErrMemberNotFound.With(http.StatusBadRequest)
+	notFound := ErrMemberNotFound.WithStatus(http.StatusBadRequest)
 	m, err := p.member(ctx, id, session.User.ID, notFound)
 	if err != nil {
 		return nil, err
@@ -334,7 +331,7 @@ func (p *Plugin) removeMember(ctx context.Context, r *betterauth.Request, in *Re
 			shown = memberUser(u)
 		}
 	} else {
-		target, err = optional(p.auth.DB().First[Member](ctx, db.Eq("id", in.MemberIDOrEmail)))
+		target, err = optional(p.Auth().DB().First[Member](ctx, db.Eq("id", in.MemberIDOrEmail)))
 	}
 	if err != nil {
 		return nil, err
@@ -348,10 +345,10 @@ func (p *Plugin) removeMember(ctx context.Context, r *betterauth.Request, in *Re
 			return nil, err
 		}
 		if !p.IsCreator(m) || n <= 1 {
-			return nil, ErrOnlyOwnerCannotLeave.With(http.StatusBadRequest)
+			return nil, ErrOnlyOwnerCannotLeave.WithStatus(http.StatusBadRequest)
 		}
 	}
-	if err := p.require(ctx, m, CanDeleteMembers, ErrNotAllowedToDeleteMember.With(http.StatusUnauthorized)); err != nil {
+	if err := p.require(ctx, m, CanDeleteMembers, ErrNotAllowedToDeleteMember.WithStatus(http.StatusUnauthorized)); err != nil {
 		return nil, err
 	}
 	if target.OrganizationID != id {
@@ -380,9 +377,9 @@ func (p *Plugin) removeMember(ctx context.Context, r *betterauth.Request, in *Re
 
 // user loads a user another member acts on.
 func (p *Plugin) user(ctx context.Context, id string) (*betterauth.User, error) {
-	u, err := p.auth.Users.Get(ctx, id)
+	u, err := p.Auth().Users.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.Status(http.StatusBadRequest, "User not found")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "User not found")
 	}
 	return u, err
 }
@@ -390,16 +387,16 @@ func (p *Plugin) user(ctx context.Context, id string) (*betterauth.User, error) 
 // removeFrom deletes a membership and those in the teams of the organization.
 // The current session leaves the organization if it is that of the member.
 func (p *Plugin) removeFrom(ctx context.Context, r *betterauth.Request, m *Member) error {
-	return p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	return p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if p.IsCreator(m) {
 			if n, err := p.lockCreators(ctx, m.OrganizationID); err != nil {
 				return err
 			} else if n <= 1 {
-				return ErrOnlyOwnerCannotLeave.With(http.StatusBadRequest)
+				return ErrOnlyOwnerCannotLeave.WithStatus(http.StatusBadRequest)
 			}
 		}
 		// By user, since other servers may have added them twice.
-		if _, err := p.auth.DB().Delete[Member](ctx, db.Eq("organizationId", m.OrganizationID), db.Eq("userId", m.UserID)); err != nil {
+		if _, err := p.Auth().DB().Delete[Member](ctx, db.Eq("organizationId", m.OrganizationID), db.Eq("userId", m.UserID)); err != nil {
 			return err
 		}
 		if p.config.Teams.Enabled {
@@ -420,29 +417,29 @@ func (p *Plugin) updateMemberRole(ctx context.Context, r *betterauth.Request, in
 	session := r.Session()
 	roles := ParseRoles(in.Role...)
 	if len(in.Role) == 1 && in.Role[0] == "" {
-		return nil, betterauth.Status(http.StatusBadRequest, "")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "")
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if len(roles) == 0 {
-		return nil, betterauth.Status(http.StatusBadRequest, "")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "")
 	}
-	notFound := ErrMemberNotFound.With(http.StatusBadRequest)
+	notFound := ErrMemberNotFound.WithStatus(http.StatusBadRequest)
 	m, err := p.member(ctx, id, session.User.ID, notFound)
 	if err != nil {
 		return nil, err
 	}
 	target := m
 	if in.MemberID != m.ID {
-		if target, err = p.auth.DB().First[Member](ctx, db.Eq("id", in.MemberID)); errors.Is(err, db.ErrNotFound) {
+		if target, err = p.Auth().DB().First[Member](ctx, db.Eq("id", in.MemberID)); errors.Is(err, db.ErrNotFound) {
 			return nil, notFound
 		} else if err != nil {
 			return nil, err
 		}
 	}
-	refused := ErrNotAllowedToUpdateMember.With(http.StatusForbidden)
+	refused := ErrNotAllowedToUpdateMember.WithStatus(http.StatusForbidden)
 	keepsCreator := p.hasCreatorRole(roles)
 	if target.OrganizationID != id || !p.IsCreator(m) && (p.IsCreator(target) || keepsCreator) {
 		return nil, refused
@@ -454,7 +451,7 @@ func (p *Plugin) updateMemberRole(ctx context.Context, r *betterauth.Request, in
 		if n, err := p.creators(ctx, id); err != nil {
 			return nil, err
 		} else if n <= 1 {
-			return nil, ErrOwnerRequired.With(http.StatusBadRequest)
+			return nil, ErrOwnerRequired.WithStatus(http.StatusBadRequest)
 		}
 	}
 	if !p.IsCreator(m) {
@@ -462,7 +459,7 @@ func (p *Plugin) updateMemberRole(ctx context.Context, r *betterauth.Request, in
 			return nil, err
 		}
 	}
-	if err := p.checkRoles(ctx, id, roles, ErrRoleNotFound.With(http.StatusBadRequest)); err != nil {
+	if err := p.checkRoles(ctx, id, roles, ErrRoleNotFound.WithStatus(http.StatusBadRequest)); err != nil {
 		return nil, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
@@ -478,16 +475,16 @@ func (p *Plugin) updateMemberRole(ctx context.Context, r *betterauth.Request, in
 		return nil, err
 	}
 	var updated *Member
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if abdicates {
 			if n, err := p.lockCreators(ctx, id); err != nil {
 				return err
 			} else if n <= 1 {
-				return ErrOwnerRequired.With(http.StatusBadRequest)
+				return ErrOwnerRequired.WithStatus(http.StatusBadRequest)
 			}
 		}
 		var err error
-		updated, err = p.auth.DB().Update[Member](ctx, db.Patch{"role": e.NewRole}, db.Eq("id", target.ID))
+		updated, err = p.Auth().DB().Update[Member](ctx, db.Patch{"role": e.NewRole}, db.Eq("id", target.ID))
 		return err
 	})
 	if errors.Is(err, db.ErrNotFound) {
@@ -508,7 +505,7 @@ func (p *Plugin) updateMemberRole(ctx context.Context, r *betterauth.Request, in
 func (p *Plugin) checkRoles(ctx context.Context, organizationID string, names []string, refused *betterauth.Error) error {
 	unknown := slices.DeleteFunc(slices.Clone(names), p.staticRole)
 	if len(unknown) > 0 && p.config.DynamicRoles.Enabled {
-		rows, err := p.auth.DB().Find[DynamicRole](ctx, db.Eq("organizationId", organizationID), db.In("role", unknown), db.NoLimit())
+		rows, err := p.Auth().DB().Find[DynamicRole](ctx, db.Eq("organizationId", organizationID), db.In("role", unknown), db.NoLimit())
 		if err != nil {
 			return err
 		}
@@ -528,7 +525,7 @@ func (p *Plugin) leaveOrganization(ctx context.Context, r *betterauth.Request, i
 		return nil, err
 	}
 	if m == nil {
-		return nil, ErrMemberNotFound.With(http.StatusBadRequest)
+		return nil, ErrMemberNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err := p.removeFrom(ctx, r, m); err != nil {
 		return nil, err
@@ -538,7 +535,7 @@ func (p *Plugin) leaveOrganization(ctx context.Context, r *betterauth.Request, i
 
 // withUser returns a membership and its user, or nil.
 func (p *Plugin) withUser(ctx context.Context, organizationID, userID string) (*Member, *betterauth.User, error) {
-	m, u, err := p.auth.DB().FirstJoin[Member, betterauth.User](ctx, db.On{Left: "userId", Right: "id"},
+	m, u, err := p.Auth().DB().FirstJoin[Member, betterauth.User](ctx, db.On{Left: "userId", Right: "id"},
 		db.Eq("userId", userID), db.Eq("organizationId", organizationID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil, nil
@@ -557,7 +554,7 @@ func (p *Plugin) addressed(ctx context.Context, r *betterauth.Request, slug, id 
 		return o.ID, nil
 	}
 	if id = orActive(r, id); id == "" {
-		return "", ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return "", ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	return id, nil
 }
@@ -572,7 +569,7 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 	if err != nil {
 		return nil, err
 	}
-	if _, err := p.member(ctx, id, r.Session().User.ID, ErrNotMember.With(http.StatusForbidden)); err != nil {
+	if _, err := p.member(ctx, id, r.Session().User.ID, ErrNotMember.WithStatus(http.StatusForbidden)); err != nil {
 		return nil, err
 	}
 	where := []db.Query{db.Eq("organizationId", id)}
@@ -609,11 +606,11 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 	out := &ListMembersResult{}
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
-		out.Total, err = p.auth.DB().Count[Member](ctx, where...)
+		out.Total, err = p.Auth().DB().Count[Member](ctx, where...)
 		return err
 	})
 	g.Go(func() error {
-		members, err := p.auth.DB().Find[Member](ctx, page...)
+		members, err := p.Auth().DB().Find[Member](ctx, page...)
 		if err != nil {
 			return err
 		}
@@ -622,7 +619,7 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 	})
 	err = g.Wait()
 	if errors.Is(err, db.ErrInvalidValue) || errors.Is(err, db.ErrInvalidQuery) {
-		return nil, betterauth.Status(http.StatusBadRequest, "Invalid filter or sort order").Because(err)
+		return nil, betterauth.StatusError(http.StatusBadRequest, "Invalid filter or sort order").Because(err)
 	}
 	if err != nil {
 		return nil, err
@@ -633,12 +630,12 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 // checkMemberColumn refuses to filter or sort by columns that are not there or
 // hidden, whose content the answer would reveal.
 func (p *Plugin) checkMemberColumn(name string) error {
-	t, err := p.auth.DB().Table[Member]()
+	t, err := p.Auth().DB().Table[Member]()
 	if err != nil {
 		return err
 	}
 	if c := t.Column(name); c == nil || c.Hidden {
-		return betterauth.Status(http.StatusBadRequest, "Unknown field")
+		return betterauth.StatusError(http.StatusBadRequest, "Unknown field")
 	}
 	return nil
 }
@@ -647,14 +644,14 @@ func (p *Plugin) getActiveMember(ctx context.Context, r *betterauth.Request, _ *
 	session := r.Session()
 	id := ActiveOrganizationID(&session.Session)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	m, u, err := p.withUser(ctx, id, session.User.ID)
 	if err != nil {
 		return nil, err
 	}
 	if m == nil {
-		return nil, ErrMemberNotFound.With(http.StatusBadRequest)
+		return nil, ErrMemberNotFound.WithStatus(http.StatusBadRequest)
 	}
 	return &MemberWithUser{*p.public(m, memberExtra), memberUser(u)}, nil
 }
@@ -664,7 +661,7 @@ func (p *Plugin) getActiveMemberRole(ctx context.Context, r *betterauth.Request,
 	if err != nil {
 		return nil, err
 	}
-	refused := ErrNotMember.With(http.StatusForbidden)
+	refused := ErrNotMember.WithStatus(http.StatusForbidden)
 	m, err := p.member(ctx, id, r.Session().User.ID, refused)
 	if err == nil && in.UserID != "" {
 		m, err = p.member(ctx, id, in.UserID, refused)
@@ -678,9 +675,9 @@ func (p *Plugin) getActiveMemberRole(ctx context.Context, r *betterauth.Request,
 func (p *Plugin) hasPermission(ctx context.Context, r *betterauth.Request, in *HasPermissionInput) (*HasPermissionResult, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
-	m, err := p.member(ctx, id, r.Session().User.ID, ErrUserNotMember.With(http.StatusUnauthorized))
+	m, err := p.member(ctx, id, r.Session().User.ID, ErrUserNotMember.WithStatus(http.StatusUnauthorized))
 	if err != nil {
 		return nil, err
 	}

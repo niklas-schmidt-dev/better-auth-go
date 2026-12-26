@@ -178,7 +178,8 @@ func TestUsersValidate(t *testing.T) {
 	t.Parallel()
 	var seen betterauthtest.Recorder[betterauth.ProvisioningSource]
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
-		c.User.Validate = func(ctx context.Context, u *betterauth.User, src betterauth.ProvisioningSource) error {
+		c.User.Validate = func(ctx context.Context, src betterauth.Provisioning) error {
+			u := src.User
 			switch u.Name {
 			case "rejected":
 				return &betterauth.Rejection{Reason: "not_invited", Description: "Ask for an invitation"}
@@ -187,7 +188,7 @@ func TestUsersValidate(t *testing.T) {
 			case "failing":
 				return errors.New("directory at 10.0.0.1 is down")
 			}
-			return seen.Record(ctx, src)
+			return seen.Record(ctx, src.ProvisioningSource)
 		}
 	})
 	ctx := t.Context()
@@ -263,7 +264,7 @@ func TestUsersDelete(t *testing.T) {
 			ctx := t.Context()
 			u := sessionUser(t, srv, "bye@test.com")
 			s := newSession(t, srv, u.ID)
-			if err := srv.Accounts.Link(ctx, &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "1"}); err != nil {
+			if err := srv.Accounts.Create(ctx, &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "1"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := srv.Users.Delete(ctx, u.ID); err != nil {
@@ -331,13 +332,13 @@ func TestUsersDelete(t *testing.T) {
 			var late *betterauth.Session
 			srv, _ = store.server(t, func(c *betterauth.Config) {
 				c.DatabaseHooks.Account.BeforeDelete = func(ctx context.Context, a *betterauth.Account) (err error) {
-					late, err = srv.Sessions.Create(ctx, betterauth.CreateSession{UserID: a.UserID})
+					late, err = srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: a.UserID})
 					return err
 				}
 			})
 			ctx := t.Context()
 			u := sessionUser(t, srv, "between@test.com")
-			if err := srv.Accounts.Link(ctx, &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "1"}); err != nil {
+			if err := srv.Accounts.Create(ctx, &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "1"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := srv.Users.Delete(ctx, u.ID); err != nil {
@@ -393,7 +394,7 @@ func TestUsersClaimEmail(t *testing.T) {
 		srv := betterauthtest.New(t, configure...)
 		u := sessionUser(t, srv, "claim@test.com")
 		hash := "attacker"
-		if err := srv.Accounts.Link(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "credential", AccountID: u.ID, Password: &hash}); err != nil {
+		if err := srv.Accounts.Create(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "credential", AccountID: u.ID, Password: &hash}); err != nil {
 			t.Fatal(err)
 		}
 		return srv, u, newSession(t, srv, u.ID)
@@ -463,7 +464,7 @@ func TestAccounts(t *testing.T) {
 	first := "hash-1"
 	password := &betterauth.Account{UserID: u.ID, ProviderID: betterauth.CredentialProvider, AccountID: u.ID, Password: &first}
 	for _, acc := range []*betterauth.Account{google, password} {
-		if err := srv.Accounts.Link(ctx, acc); err != nil {
+		if err := srv.Accounts.Create(ctx, acc); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -521,7 +522,7 @@ func TestAccountsAmbiguousKey(t *testing.T) {
 	ctx := t.Context()
 	for _, email := range []string{"one@test.com", "two@test.com"} {
 		u := sessionUser(t, srv, email)
-		if err := srv.Accounts.Link(ctx, &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "same"}); err != nil {
+		if err := srv.Accounts.Create(ctx, &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "same"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -539,7 +540,7 @@ func TestAccountsOrphan(t *testing.T) {
 	srv := betterauthtest.Options{Database: "memory"}.New(t)
 	ctx := t.Context()
 	acc := &betterauth.Account{UserID: "gone", ProviderID: "google", AccountID: "1"}
-	if err := srv.Accounts.Link(ctx, acc); err != nil {
+	if err := srv.Accounts.Create(ctx, acc); err != nil {
 		t.Fatal(err)
 	}
 	got, u, err := srv.Accounts.Owner(ctx, betterauth.AccountKey{ProviderID: "google", AccountID: "1"})

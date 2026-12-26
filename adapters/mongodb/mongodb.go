@@ -1,7 +1,7 @@
 // Package mongodb stores Better Auth data in MongoDB.
 //
 //	client, err := mongo.Connect(options.Client().ApplyURI(uri))
-//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"))})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"), mongodb.Options{})})
 //
 // Documents are those of the npm package @better-auth/mongo-adapter, so both
 // can work on one database: ids and references to ids are ObjectIds, or BSON
@@ -39,32 +39,27 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// Option configures the adapter.
-type Option func(*opener)
+// Options configures a [Database]. The zero value is ready to use.
+type Options struct {
+	// DisableTransactions runs the steps of an operation one after another also
+	// where the deployment has transactions. A failure then leaves the completed
+	// steps in place.
+	DisableTransactions bool
+}
 
-// WithoutTransactions runs the steps of an operation one after another also
-// where the deployment has transactions. A failure then leaves the completed
-// steps in place.
-func WithoutTransactions() Option { return func(o *opener) { o.noTransactions = true } }
-
-type opener struct {
-	db             *mongo.Database
-	noTransactions bool
+// Database is the adapter. It implements [db.Opener].
+type Database struct {
+	db      *mongo.Database
+	options Options
 }
 
 // New returns an adapter that uses the database. The caller disconnects the
 // client.
-func New(database *mongo.Database, opts ...Option) db.Opener {
-	o := &opener{db: database}
-	for _, opt := range opts {
-		opt(o)
-	}
-	return o
-}
+func New(database *mongo.Database, o Options) *Database { return &Database{database, o} }
 
 // Open implements [db.Opener]. It does not connect.
-func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
-	if o.db == nil {
+func (d *Database) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
+	if d.db == nil {
 		return nil, errors.New("mongodb: nil database")
 	}
 	if opts.IDs.Serial() {
@@ -75,7 +70,7 @@ func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error)
 		log = slog.New(slog.DiscardHandler)
 	}
 	c := &config{
-		db: o.db, ids: opts.IDs, log: log, noTransactions: o.noTransactions,
+		db: d.db, ids: opts.IDs, log: log, noTransactions: d.options.DisableTransactions,
 		tables: make(map[*db.Table]*collection, len(opts.Schema)), indexes: newIndexes(log),
 	}
 	for _, t := range opts.Schema {
@@ -88,7 +83,7 @@ func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error)
 				return nil, fmt.Errorf("mongodb: %s.%s: %q is not a valid field name", t.Name, column.Name, name)
 			}
 		}
-		coll := o.db.Collection(t.Name)
+		coll := d.db.Collection(t.Name)
 		c.tables[t] = &collection{Collection: coll, indexes: c.indexes.add(coll, t)}
 	}
 	return &driver{runner{config: c}}, nil

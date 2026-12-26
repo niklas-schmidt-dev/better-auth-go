@@ -46,12 +46,12 @@ func startDynamic(t *testing.T, change func(*organization.Config), configure ...
 
 func (a *dynamicApp) role(t testing.TB, name string, permission access.Statements) *organization.DynamicRole {
 	t.Helper()
-	return &call(t, a.org.CreateRole, a.owner, organization.CreateRoleInput{Role: name, Permission: permission}).RoleData
+	return &call(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: name, Permission: permission}).RoleData
 }
 
 func (a *dynamicApp) give(t testing.TB, roles ...string) {
 	t.Helper()
-	call(t, a.org.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: a.memberID, Role: roles})
+	call(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: a.memberID, Role: roles})
 }
 
 func may(resource, action string) organization.PermissionCheck {
@@ -62,7 +62,7 @@ func TestDynamicRoles(t *testing.T) {
 	t.Parallel()
 	a := startDynamic(t, nil)
 	create := access.Statements{"project": {"create"}}
-	created := call(t, a.org.CreateRole, a.owner, organization.CreateRoleInput{Role: "Test", Permission: create})
+	created := call(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: "Test", Permission: create})
 	if !created.Success || created.RoleData.Name != "test" || !reflect.DeepEqual(created.RoleData.Permission, create) || !reflect.DeepEqual(created.Statements, create) {
 		t.Errorf("created %+v", created)
 	}
@@ -70,65 +70,65 @@ func TestDynamicRoles(t *testing.T) {
 	if a.can(t, a.member, may("project", "delete")) || !a.can(t, a.member, may("project", "create")) {
 		t.Error("the new role does not work")
 	}
-	refused(t, a.org.ListRoles, a.member, organization.ListRolesInput{}, http.StatusForbidden, organization.ErrNotAllowedToListRoles)
-	refused(t, a.org.GetRole, a.member, organization.GetRoleInput{RoleRef: organization.RoleNamed("test")}, http.StatusForbidden, organization.ErrNotAllowedToReadRole)
+	refused(t, a.org.API.ListRoles, a.member, organization.ListRolesInput{}, http.StatusForbidden, organization.ErrNotAllowedToListRoles)
+	refused(t, a.org.API.GetRole, a.member, organization.GetRoleInput{RoleRef: organization.RoleNamed("test")}, http.StatusForbidden, organization.ErrNotAllowedToReadRole)
 	a.give(t, "member")
 
 	t.Run("list and get", func(t *testing.T) {
 		permission := access.Statements{"project": {"create"}, "ac": {"read", "update", "create", "delete"}}
 		role := a.role(t, "list-test-role", permission)
 		found := false
-		for _, r := range call(t, a.org.ListRoles, a.member, organization.ListRolesInput{}) {
+		for _, r := range call(t, a.org.API.ListRoles, a.member, organization.ListRolesInput{}) {
 			found = found || r.Name == "list-test-role" && reflect.DeepEqual(r.Permission, permission)
 		}
 		if !found {
 			t.Error("the role is not in the list")
 		}
 		for _, ref := range []organization.RoleRef{organization.RoleWithID(role.ID), organization.RoleNamed(role.Name)} {
-			got := call(t, a.org.GetRole, a.member, organization.GetRoleInput{OrganizationID: a.organization, RoleRef: ref})
+			got := call(t, a.org.API.GetRole, a.member, organization.GetRoleInput{OrganizationID: a.organization, RoleRef: ref})
 			if got.ID != role.ID || got.Name != role.Name || !reflect.DeepEqual(got.Permission, permission) {
 				t.Errorf("got %+v", got)
 			}
 		}
-		refused(t, a.org.GetRole, a.member, organization.GetRoleInput{RoleRef: organization.RoleNamed("unknown")}, http.StatusBadRequest, organization.ErrRoleNotFound)
+		refused(t, a.org.API.GetRole, a.member, organization.GetRoleInput{RoleRef: organization.RoleNamed("unknown")}, http.StatusBadRequest, organization.ErrRoleNotFound)
 	})
 	t.Run("update", func(t *testing.T) {
 		role := a.role(t, "update-role", create)
 		more := access.Statements{"project": {"create", "delete"}}
-		got := call(t, a.org.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{Permission: more}})
+		got := call(t, a.org.API.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{Permission: more}})
 		if got.RoleData.Name != role.Name || !reflect.DeepEqual(got.RoleData.Permission, more) {
 			t.Errorf("updated %+v", got)
 		}
-		got = call(t, a.org.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleNamed(role.Name), Data: organization.RoleUpdate{RoleName: "Updated"}})
-		stored := call(t, a.org.GetRole, a.owner, organization.GetRoleInput{RoleRef: organization.RoleNamed("updated")})
+		got = call(t, a.org.API.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleNamed(role.Name), Data: organization.RoleUpdate{RoleName: "Updated"}})
+		stored := call(t, a.org.API.GetRole, a.owner, organization.GetRoleInput{RoleRef: organization.RoleNamed("updated")})
 		if got.RoleData.Name != "updated" || stored.ID != role.ID || !reflect.DeepEqual(stored.Permission, more) {
 			t.Errorf("updated %+v, stored %+v", got, stored)
 		}
-		refused(t, a.org.UpdateRole, a.member, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: "hijacked", Permission: access.Statements{"ac": {"create"}}}},
+		refused(t, a.org.API.UpdateRole, a.member, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: "hijacked", Permission: access.Statements{"ac": {"create"}}}},
 			http.StatusForbidden, organization.ErrNotAllowedToUpdateRole)
 		if stored := a.first[organization.DynamicRole](t, db.Eq("id", role.ID)); stored.Name != "updated" || !reflect.DeepEqual(stored.Permission, more) {
 			t.Errorf("stored %+v", stored)
 		}
-		call(t, a.org.UpdateRole, a.admin, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: "by-admin"}})
+		call(t, a.org.API.UpdateRole, a.admin, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: "by-admin"}})
 	})
 	t.Run("delete", func(t *testing.T) {
 		byID, byName := a.role(t, "by-id", create), a.role(t, "by-name", create)
-		refused(t, a.org.DeleteRole, a.member, organization.DeleteRoleInput{RoleRef: organization.RoleWithID(byID.ID)}, http.StatusForbidden, organization.ErrNotAllowedToDeleteRole)
+		refused(t, a.org.API.DeleteRole, a.member, organization.DeleteRoleInput{RoleRef: organization.RoleWithID(byID.ID)}, http.StatusForbidden, organization.ErrNotAllowedToDeleteRole)
 		for _, ref := range []organization.RoleRef{organization.RoleWithID(byID.ID), organization.RoleNamed(byName.Name)} {
-			call(t, a.org.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: ref})
-			refused(t, a.org.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: ref}, http.StatusBadRequest, organization.ErrRoleNotFound)
+			call(t, a.org.API.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: ref})
+			refused(t, a.org.API.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: ref}, http.StatusBadRequest, organization.ErrRoleNotFound)
 		}
-		refused(t, a.org.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: organization.RoleNamed("admin")}, http.StatusBadRequest, organization.ErrPredefinedRole)
+		refused(t, a.org.API.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: organization.RoleNamed("admin")}, http.StatusBadRequest, organization.ErrPredefinedRole)
 	})
 	t.Run("delete while assigned", func(t *testing.T) {
 		one := a.role(t, "assigned", create)
 		a.role(t, "assigned-too", create)
 		for _, roles := range [][]string{{"assigned"}, {"member", "assigned"}} {
 			a.give(t, roles...)
-			refused(t, a.org.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: organization.RoleWithID(one.ID)}, http.StatusBadRequest, organization.ErrRoleAssigned)
+			refused(t, a.org.API.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: organization.RoleWithID(one.ID)}, http.StatusBadRequest, organization.ErrRoleAssigned)
 		}
 		a.give(t, "assigned-too") // contains the name, but is another role
-		call(t, a.org.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: organization.RoleWithID(one.ID)})
+		call(t, a.org.API.DeleteRole, a.owner, organization.DeleteRoleInput{RoleRef: organization.RoleWithID(one.ID)})
 		a.give(t, "member")
 	})
 	t.Run("no hint about roles", func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestDynamicRoles(t *testing.T) {
 		var messages []string
 		for _, role := range []string{"hidden", "missing"} {
 			in := organization.UpdateMemberRoleInput{MemberID: a.memberID, Role: []string{role}}
-			messages = append(messages, refused(t, a.org.UpdateMemberRole, a.member, in, http.StatusForbidden, organization.ErrNotAllowedToUpdateMember).Message)
+			messages = append(messages, refused(t, a.org.API.UpdateMemberRole, a.member, in, http.StatusForbidden, organization.ErrNotAllowedToUpdateMember).Message)
 		}
 		if messages[0] != messages[1] {
 			t.Errorf("messages %q", messages)
@@ -144,9 +144,9 @@ func TestDynamicRoles(t *testing.T) {
 	})
 	t.Run("another organization", func(t *testing.T) {
 		other := a.create(t, a.owner, "other")
-		refused(t, a.org.ListRoles, a.member, organization.ListRolesInput{OrganizationID: other.ID}, http.StatusForbidden, organization.ErrNotMember)
-		refused(t, a.org.GetRole, a.owner, organization.GetRoleInput{OrganizationID: other.ID, RoleRef: organization.RoleNamed("test")}, http.StatusBadRequest, organization.ErrRoleNotFound)
-		refused(t, a.org.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: other.Members[0].ID, Role: []string{"owner", "test"}}, http.StatusBadRequest, organization.ErrRoleNotFound)
+		refused(t, a.org.API.ListRoles, a.member, organization.ListRolesInput{OrganizationID: other.ID}, http.StatusForbidden, organization.ErrNotMember)
+		refused(t, a.org.API.GetRole, a.owner, organization.GetRoleInput{OrganizationID: other.ID, RoleRef: organization.RoleNamed("test")}, http.StatusBadRequest, organization.ErrRoleNotFound)
+		refused(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: other.Members[0].ID, Role: []string{"owner", "test"}}, http.StatusBadRequest, organization.ErrRoleNotFound)
 	})
 }
 
@@ -157,32 +157,32 @@ func TestCreateRoleRefused(t *testing.T) {
 		return organization.CreateRoleInput{Role: name, Permission: permission}
 	}
 	read := access.Statements{"project": {"read"}}
-	refused(t, a.org.CreateRole, a.member, in("mine", read), http.StatusForbidden, organization.ErrNotAllowedToCreateRole)
-	err := refused(t, a.org.CreateRole, a.admin, in("too-much", access.Statements{"sales": {"create", "delete", "create", "update", "read"}}), http.StatusForbidden, organization.ErrNotAllowedToCreateRole)
+	refused(t, a.org.API.CreateRole, a.member, in("mine", read), http.StatusForbidden, organization.ErrNotAllowedToCreateRole)
+	err := refused(t, a.org.API.CreateRole, a.admin, in("too-much", access.Statements{"sales": {"create", "delete", "create", "update", "read"}}), http.StatusForbidden, organization.ErrNotAllowedToCreateRole)
 	if !reflect.DeepEqual(err.Extra["missingPermissions"], []string{"sales:delete", "sales:update"}) {
 		t.Errorf("missing permissions: %v", err.Extra)
 	}
-	refused(t, a.org.CreateRole, a.owner, in("strange", access.Statements{"unknown": {"read"}}), http.StatusBadRequest, organization.ErrInvalidResource)
-	refused(t, a.org.CreateRole, a.owner, in("strange", access.Statements{"project": {"explode"}}), http.StatusForbidden, organization.ErrNotAllowedToCreateRole)
+	refused(t, a.org.API.CreateRole, a.owner, in("strange", access.Statements{"unknown": {"read"}}), http.StatusBadRequest, organization.ErrInvalidResource)
+	refused(t, a.org.API.CreateRole, a.owner, in("strange", access.Statements{"project": {"explode"}}), http.StatusForbidden, organization.ErrNotAllowedToCreateRole)
 
 	for _, name := range []string{"auditor,owner", ",owner", "owner,", ",", " ", ""} {
-		refused(t, a.org.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrInvalidRoleName)
+		refused(t, a.org.API.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrInvalidRoleName)
 	}
 	for _, name := range []string{"admin", " owner", "owner ", "\tOwner\n"} {
-		refused(t, a.org.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrRoleNameTaken)
+		refused(t, a.org.API.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrRoleNameTaken)
 	}
 	role := a.role(t, "  Padded ", read)
-	if stored := call(t, a.org.GetRole, a.owner, organization.GetRoleInput{RoleRef: organization.RoleNamed("padded")}); stored.ID != role.ID || role.Name != "padded" {
+	if stored := call(t, a.org.API.GetRole, a.owner, organization.GetRoleInput{RoleRef: organization.RoleNamed("padded")}); stored.ID != role.ID || role.Name != "padded" {
 		t.Errorf("stored as %q", stored.Name)
 	}
 	for _, name := range []string{"padded", " PADDED "} {
-		refused(t, a.org.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrRoleNameTaken)
+		refused(t, a.org.API.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrRoleNameTaken)
 	}
 	rename := func(name string) organization.UpdateRoleInput {
 		return organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: name}}
 	}
-	refused(t, a.org.UpdateRole, a.owner, rename("padded,owner"), http.StatusBadRequest, organization.ErrInvalidRoleName)
-	refused(t, a.org.UpdateRole, a.owner, rename(" owner "), http.StatusBadRequest, organization.ErrRoleNameTaken)
+	refused(t, a.org.API.UpdateRole, a.owner, rename("padded,owner"), http.StatusBadRequest, organization.ErrInvalidRoleName)
+	refused(t, a.org.API.UpdateRole, a.owner, rename(" owner "), http.StatusBadRequest, organization.ErrRoleNameTaken)
 	if stored := a.first[organization.DynamicRole](t); stored.Name != "padded" {
 		t.Errorf("renamed to %q", stored.Name)
 	}
@@ -198,14 +198,14 @@ func TestDynamicRoleLimit(t *testing.T) {
 			t.Parallel()
 			a := startDynamic(t, func(c *organization.Config) { c.DynamicRoles = limit })
 			a.role(t, "one", access.Statements{})
-			refused(t, a.org.CreateRole, a.owner, organization.CreateRoleInput{Role: "two", Permission: access.Statements{}}, http.StatusBadRequest, organization.ErrTooManyRoles)
+			refused(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: "two", Permission: access.Statements{}}, http.StatusBadRequest, organization.ErrTooManyRoles)
 		})
 	}
 	t.Run("without a control", func(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{DynamicRoles: organization.DynamicRoles{Enabled: true}})
 		a.create(t, a.owner, "acme")
-		refused(t, a.org.CreateRole, a.owner, organization.CreateRoleInput{Role: "x", Permission: access.Statements{}}, http.StatusNotImplemented, organization.ErrMissingControl)
+		refused(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: "x", Permission: access.Statements{}}, http.StatusNotImplemented, organization.ErrMissingControl)
 	})
 }
 
@@ -236,7 +236,7 @@ func TestDynamicRolesAreFresh(t *testing.T) {
 	var reads atomic.Int32
 	trace := func(c *betterauth.Config) {
 		c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
-			if op.Attributes[betterauth.AttrDBCollection] == "organizationRole" && op.Attributes[betterauth.AttrDBOperation] == "findMany" {
+			if op.Attribute(betterauth.AttrDBCollection) == "organizationRole" && op.Attribute(betterauth.AttrDBOperation) == "findMany" {
 				reads.Add(1)
 			}
 			return ctx, func(betterauth.Outcome) {}
@@ -250,7 +250,7 @@ func TestDynamicRolesAreFresh(t *testing.T) {
 	}
 	reads.Store(0)
 	in := organization.CreateRoleInput{Role: "junior", Permission: access.Statements{"project": {"update"}, "ac": {"read"}}}
-	call(t, a.org.CreateRole, a.member, in)
+	call(t, a.org.API.CreateRole, a.member, in)
 	if n := reads.Load(); n != 1 {
 		t.Errorf("checking three permissions has read the roles %d times", n)
 	}

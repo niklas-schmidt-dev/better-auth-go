@@ -19,7 +19,7 @@ func newServer(t *testing.T, c bearer.Config) *betterauthtest.Instance {
 // token signs the test user in and returns the token of the response.
 func token(t *testing.T, srv *betterauthtest.Instance) string {
 	t.Helper()
-	r := srv.Client().SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+	r := srv.Client().SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 	if exposed := r.Header.Get("Access-Control-Expose-Headers"); exposed != "set-auth-token" {
 		t.Errorf("exposed headers %q", exposed)
 	}
@@ -97,7 +97,7 @@ func TestWrites(t *testing.T) {
 func TestCookieBesideHeader(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, bearer.Config{})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	c.SetHeader("Authorization", "Bearer invalid.token")
 	if !signedIn(t, c) {
 		t.Error("an unrelated header hides the cookie")
@@ -126,7 +126,7 @@ func TestFromGo(t *testing.T) {
 			_, _ = w.Write([]byte(s.User.Email))
 		}
 	}))
-	for authorization, want := range map[string]string{"Bearer " + signed: betterauthtest.TestUser.Email, "Bearer unknown": ""} {
+	for authorization, want := range map[string]string{"Bearer " + signed: betterauthtest.TestUser().Email, "Bearer unknown": ""} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/me", nil)
 		req.Header.Set("Authorization", authorization)
 		w := httptest.NewRecorder()

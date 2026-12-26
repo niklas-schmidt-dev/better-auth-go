@@ -27,7 +27,7 @@ func newServer(t *testing.T, c onetap.Config, more ...func(*betterauth.Config)) 
 
 func google(edit func(*social.GoogleConfig)) func(*betterauth.Config) {
 	return func(c *betterauth.Config) {
-		g := social.GoogleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test"}}
+		g := social.GoogleConfig{ClientID: "test", ClientSecret: "test"}
 		edit(&g)
 		c.Social = []oauth.Provider{social.Google(g)}
 	}
@@ -83,7 +83,7 @@ func TestSignIn(t *testing.T) {
 			browser := srv.Client()
 			idToken := token(t, srv, map[string]any{"email": "Google-User@Example.com"})
 			res := browser.Post(t, "/one-tap/callback", map[string]any{"idToken": idToken, "callbackURL": "/dashboard"}).
-				Want(t, 200).Decode[onetap.CallbackResult](t)
+				Want(t, 200).Decode[betterauth.SignInResult](t)
 			u := res.User
 			if res.Token == "" || u.Email != googleEmail || !u.EmailVerified || u.Name != "Google User" || *u.Image != "https://lh3.googleusercontent.com/photo.jpg" {
 				t.Errorf("result %+v", res)
@@ -91,7 +91,7 @@ func TestSignIn(t *testing.T) {
 			if s := browser.Get(t, "/get-session").Decode[*betterauth.SessionUser](t); s == nil || s.User.ID != u.ID {
 				t.Errorf("session %+v", s)
 			}
-			again := tap(t, srv, nil).Want(t, 200).Decode[onetap.CallbackResult](t)
+			again := tap(t, srv, nil).Want(t, 200).Decode[betterauth.SignInResult](t)
 			accounts := googleAccounts(t, srv)
 			if again.User.ID != u.ID || len(accounts) != 1 {
 				t.Fatalf("user %s, accounts %+v", again.User.ID, accounts)
@@ -195,7 +195,7 @@ func TestLinking(t *testing.T) {
 				}
 				return
 			}
-			if got := r.Decode[onetap.CallbackResult](t).User.ID; got != u.ID || len(googleAccounts(t, srv)) != 1 {
+			if got := r.Decode[betterauth.SignInResult](t).User.ID; got != u.ID || len(googleAccounts(t, srv)) != 1 {
 				t.Errorf("signed in %s, want %s", got, u.ID)
 			}
 		})
@@ -204,10 +204,10 @@ func TestLinking(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, onetap.Config{})
 		other, u := localUser(t, srv, "other@example.com", true), localUser(t, srv, googleEmail, true)
-		if err := srv.Accounts.Link(t.Context(), &betterauth.Account{UserID: other.ID, ProviderID: "github", AccountID: "google-1234567890"}); err != nil {
+		if err := srv.Accounts.Create(t.Context(), &betterauth.Account{UserID: other.ID, ProviderID: "github", AccountID: "google-1234567890"}); err != nil {
 			t.Fatal(err)
 		}
-		if got := tap(t, srv, nil).Want(t, 200).Decode[onetap.CallbackResult](t).User.ID; got != u.ID {
+		if got := tap(t, srv, nil).Want(t, 200).Decode[betterauth.SignInResult](t).User.ID; got != u.ID {
 			t.Errorf("signed in %s, want %s", got, u.ID)
 		}
 	})
@@ -217,10 +217,10 @@ func TestLinking(t *testing.T) {
 		srv := newServer(t, onetap.Config{})
 		owner := localUser(t, srv, "owner@example.com", true)
 		localUser(t, srv, googleEmail, true)
-		if err := srv.Accounts.Link(t.Context(), &betterauth.Account{UserID: owner.ID, ProviderID: "google", AccountID: "google-1234567890"}); err != nil {
+		if err := srv.Accounts.Create(t.Context(), &betterauth.Account{UserID: owner.ID, ProviderID: "google", AccountID: "google-1234567890"}); err != nil {
 			t.Fatal(err)
 		}
-		if got := tap(t, srv, nil).Want(t, 200).Decode[onetap.CallbackResult](t).User.ID; got != owner.ID {
+		if got := tap(t, srv, nil).Want(t, 200).Decode[betterauth.SignInResult](t).User.ID; got != owner.ID {
 			t.Errorf("signed in %s, want %s", got, owner.ID)
 		}
 	})
@@ -228,7 +228,7 @@ func TestLinking(t *testing.T) {
 
 func TestVerifiedEmailRequired(t *testing.T) {
 	t.Parallel()
-	srv := newServer(t, onetap.Config{}, google(func(c *social.GoogleConfig) { c.RequireEmailVerified = true }))
+	srv := newServer(t, onetap.Config{}, google(func(c *social.GoogleConfig) { c.RequireEmailVerification = true }))
 	tap(t, srv, map[string]any{"email_verified": false}).WantError(t, 403, betterauth.ErrEmailNotVerified)
 	tap(t, srv, map[string]any{"sub": "2", "email": "other@example.com"}).Want(t, 200)
 }
@@ -260,10 +260,10 @@ func TestDisableSignUp(t *testing.T) {
 				t.Errorf("a user was created: %v", err)
 			}
 			u := localUser(t, srv, "known@example.com", false)
-			if err := srv.Accounts.Link(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "google-1234567890"}); err != nil {
+			if err := srv.Accounts.Create(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "google", AccountID: "google-1234567890"}); err != nil {
 				t.Fatal(err)
 			}
-			if got := tap(t, srv, nil).Want(t, 200).Decode[onetap.CallbackResult](t); got.User.ID != u.ID {
+			if got := tap(t, srv, nil).Want(t, 200).Decode[betterauth.SignInResult](t); got.User.ID != u.ID {
 				t.Errorf("signed in %+v", got.User)
 			}
 		})
@@ -275,7 +275,7 @@ func TestProfile(t *testing.T) {
 	t.Run("mapped", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, onetap.Config{}, google(func(c *social.GoogleConfig) {
-			c.UpdateUserInfoOnSignIn = true
+			c.UpdateUserInfo = true
 			c.MapProfile = func(_ context.Context, p *oauth.Profile) error {
 				p.Name = "Mapped " + p.Name
 				p.Extra["firstName"] = p.Raw["given_name"]
@@ -284,12 +284,12 @@ func TestProfile(t *testing.T) {
 		}), func(c *betterauth.Config) {
 			c.User.Table.Extra = []*db.Column{{Name: "firstName", Kind: db.KindString, Nullable: true}}
 		})
-		u := tap(t, srv, map[string]any{"given_name": "Mary Jane"}).Want(t, 200).Decode[onetap.CallbackResult](t).User
+		u := tap(t, srv, map[string]any{"given_name": "Mary Jane"}).Want(t, 200).Decode[betterauth.SignInResult](t).User
 		if u.Name != "Mapped Google User" || u.Extra["firstName"] != "Mary Jane" {
 			t.Errorf("user %+v", u)
 		}
 		// Settings of the provider apply to users who return.
-		if u := tap(t, srv, map[string]any{"name": "Renamed"}).Want(t, 200).Decode[onetap.CallbackResult](t).User; u.Name != "Mapped Renamed" {
+		if u := tap(t, srv, map[string]any{"name": "Renamed"}).Want(t, 200).Decode[betterauth.SignInResult](t).User; u.Name != "Mapped Renamed" {
 			t.Errorf("user %+v", u)
 		}
 	})
@@ -300,7 +300,7 @@ func TestProfile(t *testing.T) {
 				return &oauth.Profile{Subject: "ignored", Name: "Custom", Email: "custom@example.com", EmailVerified: true, Raw: map[string]any{}}, nil
 			}
 		}))
-		u := tap(t, srv, nil).Want(t, 200).Decode[onetap.CallbackResult](t).User
+		u := tap(t, srv, nil).Want(t, 200).Decode[betterauth.SignInResult](t).User
 		if u.Name != "Custom" || u.Email != "custom@example.com" || googleAccounts(t, srv)[0].AccountID != "google-1234567890" {
 			t.Errorf("user %+v, account %+v", u, googleAccounts(t, srv))
 		}
@@ -332,11 +332,11 @@ func TestCall(t *testing.T) {
 	t.Parallel()
 	p := onetap.New(onetap.Config{})
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
-	res, err := p.Callback.Call(t.Context(), onetap.CallbackInput{IDToken: token(t, srv, nil)})
+	res, err := p.API.Callback.Call(t.Context(), onetap.CallbackInput{IDToken: token(t, srv, nil)})
 	if err != nil || res.User.Email != googleEmail {
 		t.Errorf("%+v, %v", res, err)
 	}
-	_, err = p.Callback.Call(t.Context(), onetap.CallbackInput{IDToken: "garbage"})
+	_, err = p.API.Callback.Call(t.Context(), onetap.CallbackInput{IDToken: "garbage"})
 	if e, ok := errors.AsType[*betterauth.Error](err); !ok || e.Status != 400 {
 		t.Errorf("error %v", err)
 	}

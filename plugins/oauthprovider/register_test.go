@@ -460,7 +460,7 @@ func TestInitialAccessToken(t *testing.T) {
 		if c := e.register(t, e.user, object{"redirect_uris": []string{callback}}).Want(t, 201).Decode[object](t); c["user_id"] != e.userID(t) || c["reference_id"] != nil {
 			t.Errorf("client is %v", c)
 		}
-		token := e.Client().Post(t, "/sign-in/email", object{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password}).Header.Get("Set-Auth-Token")
+		token := e.Client().Post(t, "/sign-in/email", object{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password}).Header.Get("Set-Auth-Token")
 		if c := e.register(t, nil, object{"redirect_uris": []string{callback}}, withToken(token)).Want(t, 201).Decode[object](t); c["user_id"] != e.userID(t) {
 			t.Errorf("client is %v", c)
 		}

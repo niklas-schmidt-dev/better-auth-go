@@ -27,7 +27,7 @@ func TestRevocationPrecision(t *testing.T) {
 		start := func(t *testing.T) (*betterauthtest.Instance, *db.MemoryKV) {
 			pool, kv := newDB(t, nil), db.NewMemoryKV()
 			srv := betterauthtest.New(t, func(c *betterauth.Config) {
-				c.Database, c.SecondaryStorage, c.Session.StoreInDatabase = mysql.New(pool), kv, true
+				c.Database, c.SecondaryStorage, c.Session.StoreInDatabase = mysql.New(pool, mysql.Options{}), kv, true
 			})
 			if _, err := pool.ExecContext(t.Context(), "ALTER TABLE session MODIFY createdAt "+columnType+" NOT NULL"); err != nil {
 				t.Fatal(err)
@@ -48,9 +48,9 @@ func TestRevocationPrecision(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				srv, kv := start(t)
-				owner := srv.SignedIn(t)
+				owner := srv.SignIn(t)
 				time.Sleep(600 * time.Millisecond) // rounded up to a second
-				lost := srv.SignedIn(t)
+				lost := srv.SignIn(t)
 				s := current(t, lost)
 				index := "active-sessions-" + s.UserID
 				value, _, err := kv.Get(t.Context(), index)
@@ -84,10 +84,10 @@ func TestRevocationPrecision(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				srv, kv := start(t)
-				owner, other := srv.SignedIn(t), srv.SignedIn(t)
+				owner, other := srv.SignIn(t), srv.SignIn(t)
 				time.Sleep(1200 * time.Millisecond) // rounded down to a second
 				owner.Post(t, "/change-password", map[string]any{
-					"currentPassword": betterauthtest.TestUser.Password, "newPassword": "password-654321", "revokeOtherSessions": true,
+					"currentPassword": betterauthtest.TestUser().Password, "newPassword": "password-654321", "revokeOtherSessions": true,
 				}).Want(t, 200)
 				s := current(t, owner)
 				if s.Token == "" || current(t, other).Token != "" {
@@ -107,7 +107,7 @@ func TestRevocationPrecision(t *testing.T) {
 // The default collation of MySQL ignores case and accents.
 func TestLookalikeAddress(t *testing.T) {
 	t.Parallel()
-	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Database = mysql.New(newDB(t, nil)) })
+	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Database = mysql.New(newDB(t, nil), mysql.Options{}) })
 	u := &betterauth.User{Name: "Ada", Email: "ada@example.com"}
 	if err := srv.Users.Create(t.Context(), u, betterauth.ProvisioningSource{Action: "create-user", Method: "admin"}); err != nil {
 		t.Fatal(err)

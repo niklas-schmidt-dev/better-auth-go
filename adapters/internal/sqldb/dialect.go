@@ -81,6 +81,9 @@ type Syntax struct {
 	AddColumn string
 	// NullsCollide is set where a unique index accepts one NULL only.
 	NullsCollide bool
+	// TimeOperator is applied to the time columns that are read. It must not change
+	// the value.
+	TimeOperator string
 	// Now is the default of a timestamp column. Databases without one leave
 	// it empty.
 	Now string

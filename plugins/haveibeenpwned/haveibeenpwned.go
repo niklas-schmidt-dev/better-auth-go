@@ -20,7 +20,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -48,14 +47,19 @@ var defaultPaths = []string{
 var ErrCompromised = betterauth.NewError("PASSWORD_COMPROMISED", "The password you entered has been compromised. Please choose a different password.")
 
 // Plugin is the have-i-been-pwned plugin. Create it with [New].
-type Plugin struct{ config Config }
+type Plugin struct {
+	betterauth.Base
+
+	config Config
+	guards betterauth.Matcher
+}
 
 // New returns the plugin.
 func New(c Config) *Plugin {
 	if len(c.Paths) == 0 {
 		c.Paths = defaultPaths
 	}
-	return &Plugin{config: c}
+	return &Plugin{config: c, guards: betterauth.Paths(c.Paths...)}
 }
 
 // ID implements betterauth.Plugin.
@@ -80,13 +84,13 @@ type hasher struct {
 }
 
 func (h *hasher) Hash(ctx context.Context, password string) (string, error) {
-	if r, ok := betterauth.RequestFrom(ctx); ok && slices.Contains(h.p.config.Paths, r.Path) {
+	if r, ok := betterauth.RequestFrom(ctx); ok && h.p.guards(r) {
 		found, err := Compromised(ctx, h.client, password)
 		if err != nil {
 			return "", err
 		}
 		if found {
-			refused := ErrCompromised.With(http.StatusBadRequest)
+			refused := ErrCompromised.WithStatus(http.StatusBadRequest)
 			if h.p.config.Message != "" {
 				refused = refused.WithMessage(h.p.config.Message)
 			}
@@ -113,9 +117,9 @@ func Compromised(ctx context.Context, client *http.Client, password string) (boo
 		return found, nil
 	}
 	if status, ok := errors.AsType[statusError](err); ok {
-		return false, betterauth.Status(http.StatusInternalServerError, "Failed to check password. "+status.Error())
+		return false, betterauth.StatusError(http.StatusInternalServerError, "Failed to check password. "+status.Error())
 	}
-	return false, betterauth.Status(http.StatusInternalServerError, "Failed to check password. Please try again later.").Because(err)
+	return false, betterauth.StatusError(http.StatusInternalServerError, "Failed to check password. Please try again later.").Because(err)
 }
 
 type statusError int

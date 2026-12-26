@@ -156,7 +156,7 @@ func TestIndexDefinitions(t *testing.T) {
 	partial("partnerId", "$type", bson.A{"string", "objectId", "binData"})
 
 	database := newDatabase(t)
-	d := open(t, mongodb.New(database), schema, db.RandomIDs, nil)
+	d := open(t, mongodb.New(database, mongodb.Options{}), schema, db.RandomIDs, nil)
 	m := migrate(t, d)
 	got := liveIndexes(t, database.Collection("members"))
 	if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, slices.Sorted(maps.Keys(want))) {
@@ -177,7 +177,7 @@ func TestIndexDefinitions(t *testing.T) {
 		}
 	}
 	// A driver that finds everything in place creates nothing.
-	if again := migrate(t, open(t, mongodb.New(database), schema, db.RandomIDs, nil)); len(again.Statements)+len(again.Problems) != 0 {
+	if again := migrate(t, open(t, mongodb.New(database, mongodb.Options{}), schema, db.RandomIDs, nil)); len(again.Statements)+len(again.Problems) != 0 {
 		t.Errorf("second migration: %+v", again)
 	}
 
@@ -218,7 +218,7 @@ func watch(t *testing.T, seed bool) *watched {
 			}
 		}
 	}
-	w.Driver = open(t, mongodb.New(w.database), w.schema, db.RandomIDs, w.logs.logger())
+	w.Driver = open(t, mongodb.New(w.database, mongodb.Options{}), w.schema, db.RandomIDs, w.logs.logger())
 	return w
 }
 
@@ -509,15 +509,16 @@ func TestIndexRetries(t *testing.T) {
 
 			// A transaction does not start another one.
 			w.settle(t)
-			tx, err := w.Begin(t.Context())
+			conn, err := db.NewConn(w, w.schema, db.ConnOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			before := attempts()
-			if err := insert(t.Context(), tx, w.table("user"), "email", "tx"); err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.Commit(t.Context()); err != nil {
+			before := 0
+			if err := conn.InTx(t.Context(), func(ctx context.Context) error {
+				// Again if the failure above has cost it the connection.
+				before = attempts()
+				return conn.Insert(ctx, &person{Email: "tx"})
+			}); err != nil {
 				t.Fatal(err)
 			}
 			w.settle(t)
@@ -555,7 +556,7 @@ func TestRetriesPerDriver(t *testing.T) {
 	t.Parallel()
 	p := &proxy{}
 	database := newDatabase(t, p.client())
-	adapter := mongodb.New(database)
+	adapter := mongodb.New(database, mongodb.Options{})
 	count := map[string]func(){}
 	for _, name := range []string{"first", "second"} {
 		schema := people(t, db.SchemaOptions{Tables: map[string]db.TableOptions{"user": {Name: name}, "employee": {Name: name + "_employee"}}})

@@ -37,12 +37,12 @@ func TestAccountKeyCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := srv.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := srv.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"Subject", "SUBJECT"} {
-		if err := srv.Accounts.Link(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "github", AccountID: id}); err != nil {
+		if err := srv.Accounts.Create(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "github", AccountID: id}); err != nil {
 			t.Fatal(err)
 		}
 	}

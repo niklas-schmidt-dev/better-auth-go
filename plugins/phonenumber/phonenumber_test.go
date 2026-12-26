@@ -27,7 +27,7 @@ const (
 	other  = "+0123456789"
 )
 
-var testUser = betterauthtest.TestUser
+var testUser = betterauthtest.TestUser()
 
 type server struct {
 	*betterauthtest.Instance
@@ -53,7 +53,7 @@ func newServerOn(t *testing.T, database string, c phonenumber.Config, configure 
 	}
 	c.SendReset, c.OnVerify = s.resets.Record, s.verified.Record
 	s.plugin = phonenumber.New(c)
-	s.Instance = betterauthtest.Options{Database: database}.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
+	s.Instance = betterauthtest.Options{Database: betterauthtest.Database(database)}.New(t, append([]func(*betterauth.Config){func(c *betterauth.Config) {
 		c.Plugins = append(c.Plugins, s.plugin)
 	}}, configure...)...)
 	return s
@@ -234,7 +234,7 @@ func TestVerify(t *testing.T) {
 		})
 	})
 	t.Run("additional columns", func(t *testing.T) {
-		s := betterauthtest.Options{NoTestUser: true}
+		s := betterauthtest.Options{DisableTestUser: true}
 		var sent betterauthtest.Recorder[phonenumber.Message]
 		srv := s.New(t, func(c *betterauth.Config) {
 			c.Plugins = []betterauth.Plugin{phonenumber.New(phonenumber.Config{Send: sent.Record, SignUp: signUp})}
@@ -256,7 +256,7 @@ func TestVerify(t *testing.T) {
 	})
 	t.Run("sign-up refused by policy", func(t *testing.T) {
 		s := newServer(t, phonenumber.Config{SignUp: signUp}, func(c *betterauth.Config) {
-			c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 				if src.Method != "phone-number" {
 					return nil
 				}
@@ -280,7 +280,7 @@ func TestVerify(t *testing.T) {
 		}
 		s := newServer(t, phonenumber.Config{SignUp: signUp}, func(c *betterauth.Config) {
 			c.DatabaseHooks.User.BeforeCreate = func(context.Context, *betterauth.User) error { return veto("user") }
-			c.DatabaseHooks.User.BeforeUpdate = func(context.Context, db.Patch) error { return veto("update") }
+			c.DatabaseHooks.User.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.User]) error { return veto("update") }
 			c.DatabaseHooks.Session.BeforeCreate = func(context.Context, *betterauth.Session) error { return veto("session") }
 		})
 		refuse = "user"
@@ -313,12 +313,12 @@ func TestUpdateNumber(t *testing.T) {
 	wantNumber(t, s.verified.Last(t), other, true)
 
 	update(browser, other).WantError(t, 400, phonenumber.ErrPhoneNumberExists)
-	update(s.SignedIn(t), other).WantError(t, 400, phonenumber.ErrPhoneNumberExists)
+	update(s.SignIn(t), other).WantError(t, 400, phonenumber.ErrPhoneNumberExists)
 	update(s.Client(), "+15550000000").WantError(t, 401, betterauth.ErrUserNotFound)
 
 	t.Run("revoked session in the cookie cache", func(t *testing.T) {
 		s := newServer(t, phonenumber.Config{}, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = true })
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		if err := s.Sessions.DeleteByUser(t.Context(), current(t, browser).User.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -354,13 +354,13 @@ func TestUpdateNumber(t *testing.T) {
 			t.Errorf("verified %v", v)
 		}
 		wantNumber(t, &u, "", false)
-		claimer := s.SignedIn(t)
+		claimer := s.SignIn(t)
 		update(claimer, other).Want(t, 200)
 		wantNumber(t, &current(t, claimer).User, other, true)
 		wantNumber(t, &current(t, browser).User, "", false)
 	})
 	t.Run("request without a body", func(t *testing.T) {
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		for _, body := range []any{nil, betterauthtest.Raw{ContentType: "application/json", Data: "null"}, betterauthtest.Raw{ContentType: "application/json", Data: `"phoneNumber"`}} {
 			browser.Post(t, "/update-user", body).Want(t, 400)
 		}
@@ -446,7 +446,9 @@ func TestSendCode(t *testing.T) {
 				used.Value = "000000:3"
 				return s.DB().InsertWithID(ctx, &used)
 			}
-			c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, db.Patch) error { return betterauth.ErrCancelWrite }
+			c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Verification]) error {
+				return betterauth.ErrCancelWrite
+			}
 		})
 		s.Client().Post(t, "/phone-number/send-otp", object{"phoneNumber": number}).WantError(t, 500, betterauth.ErrFailedToCreateVerification)
 		if collide || s.sent.Len() != 0 {
@@ -460,7 +462,7 @@ func TestConsumeCode(t *testing.T) {
 	s := newServer(t, phonenumber.Config{})
 	consume := func(s *server, number, code string) error {
 		t.Helper()
-		res, err := s.plugin.ConsumeCode.Call(t.Context(), phonenumber.ConsumeCodeInput{PhoneNumber: number, Code: code})
+		res, err := s.plugin.API.ConsumeCode.Call(t.Context(), phonenumber.ConsumeCodeInput{PhoneNumber: number, Code: code})
 		if (err == nil) != res.Status {
 			t.Errorf("status %v, error %v", res.Status, err)
 		}
@@ -623,10 +625,10 @@ func TestNumbersAreProved(t *testing.T) {
 	s := newServer(t, phonenumber.Config{}, func(c *betterauth.Config) {
 		c.Plugins = append(c.Plugins, emailotp.New(emailotp.Config{Send: mails.Record}))
 		c.Account.Linking.UpdateUserInfo = true
-		c.Social = []oauth.Provider{social.Google(social.GoogleConfig{Config: social.Config{
+		c.Social = []oauth.Provider{social.Google(social.GoogleConfig{
 			ClientID: "test", ClientSecret: "test",
 			MapProfile: func(_ context.Context, p *oauth.Profile) error { p.Extra = object{"phoneNumber": mapped}; return nil },
-		}})}
+		})}
 	})
 	post := func(path string, body object) *betterauthtest.Reply { return s.Client().Post(t, path, body) }
 	post("/sign-up/email", object{"email": "claimant@test.com", "password": "password123", "name": "X", "phoneNumber": number}).
@@ -692,7 +694,7 @@ func TestAdmin(t *testing.T) {
 		c.Advanced.IDs = db.SerialIDs
 		c.Plugins = append(c.Plugins, admin.New(admin.Config{AdminUserIDs: []string{"1"}}))
 	})
-	root := s.SignedIn(t) // the first user
+	root := s.SignIn(t) // the first user
 	browser := s.Client()
 	browser.SignUp(t, betterauthtest.Credentials{Name: "Ada", Email: "ada@example.com", Password: "password1234"})
 	update := func(set object) *betterauthtest.Reply {
@@ -825,7 +827,7 @@ func TestCustomVerify(t *testing.T) {
 	want("+5555555555", "external-code")
 	browser.Post(t, "/phone-number/verify", object{"phoneNumber": "+1111111111", "code": "1", "updatePhoneNumber": true}).Want(t, 200)
 	wantNumber(t, &current(t, browser).User, "+1111111111", true)
-	if _, err := s.plugin.ConsumeCode.Call(t.Context(), phonenumber.ConsumeCodeInput{PhoneNumber: "+12223334444", Code: "x"}); err != nil {
+	if _, err := s.plugin.API.ConsumeCode.Call(t.Context(), phonenumber.ConsumeCodeInput{PhoneNumber: "+12223334444", Code: "x"}); err != nil {
 		t.Error(err)
 	}
 	want("+12223334444", "x")
@@ -852,7 +854,7 @@ func TestRateLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newServer(t, phonenumber.Config{}, func(c *betterauth.Config) {
-			c.RateLimit.Mode = betterauth.RateLimitOn
+			c.RateLimit.Enabled = betterauth.On
 			c.Advanced.Development = true // for a client address
 		})
 		for i := range 11 {

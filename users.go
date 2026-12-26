@@ -25,13 +25,6 @@ func newUsers(a *Auth) *Users {
 	return &Users{a, newWriter(a, func(h *DatabaseHooks) Hooks[User] { return h.User }), extraColumns[User](a.schema.Table("user"))}
 }
 
-// Actions of a [ProvisioningSource].
-const (
-	ActionCreateUser  = "create-user"
-	ActionLinkAccount = "link-account"
-	ActionSignIn      = "sign-in"
-)
-
 // Validate asks UserConfig.Validate whether a user may be created, linked or
 // signed in. A refusal is an [*Error] with status 403. Create and
 // CreateWithAccount call it themselves.
@@ -46,12 +39,12 @@ func (s *Users) Validate(ctx context.Context, u *User, src ProvisioningSource) e
 	switch {
 	case src.Method == "":
 		return refuse("validation_source_missing", "User validation source is required")
-	case src.Method == "oauth" && src.ProviderID == "":
+	case src.Method == MethodOAuth && src.ProviderID == "":
 		return refuse("validation_source_missing", "OAuth user validation source requires oauth.providerId")
-	case (src.Method == "sso-oidc" || src.Method == "sso-saml") && src.ProviderID == "":
+	case (src.Method == MethodOIDC || src.Method == MethodSAML) && src.ProviderID == "":
 		return refuse("validation_source_missing", "SSO user validation source requires sso.providerId")
 	}
-	err := validate(ctx, u, src)
+	err := validate(ctx, Provisioning{User: u, ProvisioningSource: src})
 	if err == nil {
 		return nil
 	}
@@ -74,7 +67,7 @@ func (s *Users) Create(ctx context.Context, u *User, src ProvisioningSource) err
 	if err := s.Validate(ctx, u, src); err != nil {
 		return err
 	}
-	return s.insert(ctx, u)
+	return s.insert(withSource(ctx, src), u)
 }
 
 func (s *Users) prepare(u *User) {
@@ -103,6 +96,7 @@ func (s *Users) CreateWithAccount(ctx context.Context, u *User, acc *Account, sr
 	if err := s.Validate(ctx, u, src); err != nil {
 		return err
 	}
+	ctx = withSource(ctx, src)
 	user, account := *u, *acc
 	return s.a.conn.InTx(ctx, func(ctx context.Context) error {
 		*u, *acc = user, account // an earlier attempt may have changed them
@@ -110,7 +104,7 @@ func (s *Users) CreateWithAccount(ctx context.Context, u *User, acc *Account, sr
 			return err
 		}
 		acc.UserID = u.ID
-		return s.a.Accounts.Link(ctx, acc)
+		return s.a.Accounts.Create(ctx, acc)
 	})
 }
 
@@ -161,7 +155,8 @@ func (s *Users) Update(ctx context.Context, id string, set db.Patch, guard ...db
 		set = maps.Clone(set)
 		set["email"] = js.ToLower(email)
 	}
-	u, err := s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*User, error) {
+	load := func(ctx context.Context) (*User, error) { return s.a.conn.First[User](ctx, db.Eq("id", id)) }
+	u, err := s.w.update(ctx, set, load, func(ctx context.Context, set db.Patch) (*User, error) {
 		return s.a.conn.Update[User](ctx, set, append([]db.Query{db.Eq("id", id)}, guard...)...)
 	})
 	if u == nil {
@@ -198,7 +193,7 @@ func (s *Users) Delete(ctx context.Context, id string) error {
 			// A row-level policy or trigger can skip the deletion silently.
 			switch _, err := s.Get(ctx, id); {
 			case err == nil:
-				return ErrFailedToDeleteUser.With(http.StatusBadRequest)
+				return ErrFailedToDeleteUser.WithStatus(http.StatusBadRequest)
 			case !errors.Is(err, db.ErrNotFound):
 				return err
 			}

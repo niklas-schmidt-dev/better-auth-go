@@ -29,7 +29,7 @@ func init() {
 			TrustDeviceFor:     time.Hour,
 			ChallengeExpiresIn: 2 * time.Minute,
 		})}
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: time.Minute}
 	}))
 }
 

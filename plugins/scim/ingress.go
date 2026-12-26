@@ -27,75 +27,108 @@ const (
 //   - In a resource, null means that an attribute is not assigned (section 2.5),
 //     so these members are dropped. PATCH operations keep them, see expandNulls.
 //   - Microsoft Entra ID sends some booleans as strings and an extra schema.
-func (p *Plugin) intercept(ctx context.Context, req *http.Request) (*http.Request, *betterauth.Response, error) {
+func (p *Plugin) prepare(ctx context.Context, req *http.Request) (*http.Request, error) {
 	path := req.URL.EscapedPath()
 	if !strings.Contains(path, basePath) {
-		return nil, nil, nil
+		return req, nil
 	}
 	if err := p.requireTransactions(ctx); err != nil {
-		return reply(err)
+		return nil, err
 	}
 	switch req.Method {
 	case http.MethodDelete:
 		// Some clients announce a body and send none.
 		out := req.Clone(ctx)
 		out.Body, out.ContentLength = http.NoBody, 0
-		return out, nil, nil
+		return out, nil
 	case http.MethodPost, http.MethodPut, http.MethodPatch:
 	default:
-		return nil, nil, nil
+		return req, nil
 	}
 
 	media, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";")
 	if media = strings.ToLower(strings.TrimSpace(media)); media != "application/json" && media != mediaType {
-		return reply(refuse(http.StatusUnsupportedMediaType, "", "SCIM requests must use application/scim+json or application/json"))
+		return nil, refuse(http.StatusUnsupportedMediaType, "", "SCIM requests must use application/scim+json or application/json")
 	}
 	var text []byte
 	if req.Body != nil {
 		var err error
 		text, err = io.ReadAll(http.MaxBytesReader(nil, req.Body, p.maxBody))
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-			return reply(refuse(http.StatusRequestEntityTooLarge, "", "SCIM request body is too large"))
+			return nil, refuse(http.StatusRequestEntityTooLarge, "", "SCIM request body is too large")
 		}
 		if err != nil {
-			return reply(invalid("", "SCIM request body could not be read"))
+			return nil, invalid("", "SCIM request body could not be read")
 		}
 	}
 	body, err := jsonx.Parse(text)
 	if err != nil {
-		return reply(invalid(InvalidSyntax, "SCIM request body must contain valid JSON"))
+		return nil, invalid(InvalidSyntax, "SCIM request body must contain valid JSON")
 	}
 	if r := mutated(req.Method, path); r != nil {
 		if body, err = r.normalize(req.Method, body, p.config.AcceptEntraGroupSchema); err != nil {
-			return reply(err)
+			return nil, err
 		}
 		if text, err = jsonx.Stringify(body); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	out := req.Clone(ctx)
 	out.Body, out.ContentLength = io.NopCloser(bytes.NewReader(text)), int64(len(text))
 	out.Header.Del("Content-Length")
-	return out, nil, nil
+	return out, nil
 }
 
 // reply sends an error of this package without calling an endpoint.
-func reply(err error) (*http.Request, *betterauth.Response, error) {
+func (p *Plugin) reply(w http.ResponseWriter, req *http.Request, err error) {
 	e, ok := errors.AsType[*betterauth.Error](err)
 	if !ok {
-		return nil, nil, err
+		p.Auth().ServeError(w, req, err)
+		return
 	}
 	res, err := betterauth.JSON(e.Status, e.Extra)
 	if err != nil {
-		return nil, nil, err
+		p.Auth().ServeError(w, req, err)
+		return
 	}
 	res.Header.Set("Content-Type", mediaType)
-	return nil, res, nil
+	res.ServeHTTP(w, req)
+}
+
+// wrap prepares the requests of directories and sets the media type of the
+// answers.
+func (p *Plugin) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r, ok := betterauth.RequestFrom(req.Context())
+		if !ok {
+			next.ServeHTTP(w, req)
+			return
+		}
+		prepared, err := p.prepare(req.Context(), req)
+		if err != nil {
+			p.reply(w, req, err)
+			return
+		}
+		next.ServeHTTP(&protocolWriter{w, r}, prepared)
+	})
+}
+
+// protocolWriter sets the media type of responses for directories.
+type protocolWriter struct {
+	http.ResponseWriter
+	r *betterauth.Request
+}
+
+func (w *protocolWriter) WriteHeader(status int) {
+	if w.r.Value(protocolKey{}) != nil {
+		w.Header().Set("Content-Type", mediaType)
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 // mutated returns the resource type a request writes, or nil.
 func mutated(method, path string) *resource {
-	_, path, _ = cutLast(path, basePath)
+	_, path, _ = strings.CutLast(path, basePath)
 	for _, r := range resources {
 		id, ok := strings.CutPrefix("/"+path, r.typ.Endpoint)
 		collection := id == ""
@@ -105,13 +138,6 @@ func mutated(method, path string) *resource {
 		}
 	}
 	return nil
-}
-
-func cutLast(s, sep string) (before, after string, found bool) {
-	if i := strings.LastIndex(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return s, "", false
 }
 
 // normalize changes the body of a request that creates, replaces or patches a

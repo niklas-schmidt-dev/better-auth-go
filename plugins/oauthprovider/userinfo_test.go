@@ -250,7 +250,7 @@ func TestUserInfoWithoutBaseURL(t *testing.T) {
 		c.OpaqueTokens = true
 	}, options{noUser: true, server: func(c *betterauth.Config) { c.BaseURL = "" }})
 	e.user = e.Client()
-	e.user.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+	e.user.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 	c := e.client(t, machine("read:posts"), func(in *clientInput) { in.AuthMethod = ptr("client_secret_post") })
 	tokens, err := e.p.API.Token.Call(t.Context(), oauthprovider.TokenInput{GrantType: "client_credentials", ClientCredentials: oauthprovider.ClientCredentials{ClientID: &c.ClientID, ClientSecret: &c.Secret}})
 	if err != nil {

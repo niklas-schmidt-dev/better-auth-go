@@ -11,18 +11,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// GroupAPI holds the endpoints for Groups. Calls from Go need the credential of a
-// connection as well, see [betterauth.WithHeader].
-type GroupAPI struct {
-	CreateGroup *betterauth.Endpoint[CreateGroupInput, *Group]
-	GetGroup    *betterauth.Endpoint[GetGroupInput, *Group]
-	ListGroups  *betterauth.Endpoint[ListInput, *List[*Group]]
-	// ReplaceGroup removes all members that the input does not have.
-	ReplaceGroup *betterauth.Endpoint[ReplaceGroupInput, *Group]
-	PatchGroup   *betterauth.Endpoint[PatchGroupInput, *Group]
-	DeleteGroup  *betterauth.Endpoint[DeleteGroupInput, betterauth.None]
-}
-
 // CreateGroupInput describes a new Group.
 type CreateGroupInput struct {
 	GroupBody
@@ -54,16 +42,14 @@ type DeleteGroupInput struct {
 	GroupID string `path:"groupId"`
 }
 
-func newGroupAPI(p *Plugin) GroupAPI {
+func (p *Plugin) groupEndpoints() {
 	read, write := p.authenticate(GroupsRead), p.authenticate(GroupsWrite)
-	return GroupAPI{
-		CreateGroup:  betterauth.NewEndpoint(spec("createSCIMGroup", http.MethodPost, "/Groups", "Create SCIM Group", write), p.createGroup),
-		GetGroup:     betterauth.NewEndpoint(spec("getSCIMGroup", http.MethodGet, "/Groups/{groupId}", "Get SCIM Group", read), p.getGroup),
-		ListGroups:   betterauth.NewEndpoint(spec("listSCIMGroups", http.MethodGet, "/Groups", "List SCIM Groups", read), p.listGroups),
-		ReplaceGroup: betterauth.NewEndpoint(spec("replaceSCIMGroup", http.MethodPut, "/Groups/{groupId}", "Replace SCIM Group", write), p.replaceGroup),
-		PatchGroup:   betterauth.NewEndpoint(spec("patchSCIMGroup", http.MethodPatch, "/Groups/{groupId}", "Patch SCIM Group", write), p.patchGroup),
-		DeleteGroup:  betterauth.NewEndpoint(spec("deleteSCIMGroup", http.MethodDelete, "/Groups/{groupId}", "Delete SCIM Group", write), p.deleteGroup),
-	}
+	p.API.CreateGroup = betterauth.NewEndpoint(spec("createSCIMGroup", http.MethodPost, "/Groups", "Create SCIM Group", write), p.createGroup)
+	p.API.GetGroup = betterauth.NewEndpoint(spec("getSCIMGroup", http.MethodGet, "/Groups/{groupId}", "Get SCIM Group", read), p.getGroup)
+	p.API.ListGroups = betterauth.NewEndpoint(spec("listSCIMGroups", http.MethodGet, "/Groups", "List SCIM Groups", read), p.listGroups)
+	p.API.ReplaceGroup = betterauth.NewEndpoint(spec("replaceSCIMGroup", http.MethodPut, "/Groups/{groupId}", "Replace SCIM Group", write), p.replaceGroup)
+	p.API.PatchGroup = betterauth.NewEndpoint(spec("patchSCIMGroup", http.MethodPatch, "/Groups/{groupId}", "Patch SCIM Group", write), p.patchGroup)
+	p.API.DeleteGroup = betterauth.NewEndpoint(spec("deleteSCIMGroup", http.MethodDelete, "/Groups/{groupId}", "Delete SCIM Group", write), p.deleteGroup)
 }
 
 func (p *Plugin) groupRow(ctx context.Context, c *Principal, id string) (*GroupRow, error) {

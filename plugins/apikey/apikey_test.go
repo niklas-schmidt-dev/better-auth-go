@@ -35,12 +35,12 @@ func newSite(t *testing.T, c apikey.Config, configure ...func(*betterauth.Config
 	s := &site{keys: apikey.New(c)}
 	configure = append([]func(*betterauth.Config){func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{s.keys} }}, configure...)
 	s.Instance = betterauthtest.New(t, configure...)
-	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.userID = u.ID
-	s.user = s.SignedIn(t)
+	s.user = s.SignIn(t)
 	return s
 }
 
@@ -50,7 +50,7 @@ func (s *site) create(t *testing.T, in apikey.CreateInput) *apikey.CreatedKey {
 	if in.UserID == "" {
 		in.UserID = s.userID
 	}
-	k, err := s.keys.CreateKey.Call(t.Context(), in)
+	k, err := s.keys.API.CreateKey.Call(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestCreateFromGo(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, apikey.Config{EnableMetadata: true, Permissions: access.Statements{"files": {"read"}}})
 	call := func(in apikey.CreateInput, opts ...betterauth.CallOption) error {
-		_, err := s.keys.CreateKey.Call(t.Context(), in, opts...)
+		_, err := s.keys.API.CreateKey.Call(t.Context(), in, opts...)
 		return err
 	}
 	wantError(t, call(apikey.CreateInput{}), 401, apikey.ErrUnauthorizedSession)
@@ -245,7 +245,7 @@ func TestCreateDefaults(t *testing.T) {
 func TestCreateNeedsLiveSession(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, apikey.Config{}, func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: 5 * time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: 5 * time.Minute}
 	})
 	id := s.post(t, body{}).Want(t, 200).Decode[apikey.Key](t).ID
 	if err := s.Sessions.DeleteByUser(t.Context(), s.userID); err != nil {
@@ -301,7 +301,7 @@ func TestUpdateFromGo(t *testing.T) {
 	k := s.create(t, apikey.CreateInput{Remaining: new(int64(100))})
 	update := func(in apikey.UpdateInput) (*apikey.Key, error) {
 		in.KeyID, in.UserID = k.ID, s.userID
-		return s.keys.UpdateKey.Call(t.Context(), in)
+		return s.keys.API.UpdateKey.Call(t.Context(), in)
 	}
 	must := func(in apikey.UpdateInput) *apikey.Key {
 		t.Helper()
@@ -326,7 +326,7 @@ func TestUpdateFromGo(t *testing.T) {
 	wantError(t, err, 400, apikey.ErrRefillAmountRequired)
 	_, err = update(apikey.UpdateInput{RefillAmount: new(int64(1000))})
 	wantError(t, err, 400, apikey.ErrRefillIntervalRequired)
-	_, err = s.keys.UpdateKey.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, Name: new("x")})
+	_, err = s.keys.API.UpdateKey.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, Name: new("x")})
 	wantError(t, err, 401, apikey.ErrUnauthorizedSession)
 
 	s = newSite(t, apikey.Config{DisableCustomExpiry: true})
@@ -359,7 +359,7 @@ func TestGetAndDelete(t *testing.T) {
 	s.user.Get(t, "/api-key/get?id=unknown").WantError(t, 404, apikey.ErrKeyNotFound)
 
 	s.Client().Post(t, "/api-key/delete", body{"keyId": k.ID}).Want(t, 401)
-	if _, err := s.keys.DeleteKey.Call(t.Context(), apikey.DeleteInput{KeyID: k.ID}); err == nil {
+	if _, err := s.keys.API.DeleteKey.Call(t.Context(), apikey.DeleteInput{KeyID: k.ID}); err == nil {
 		t.Error("deleted without a session")
 	}
 	if r := s.user.Post(t, "/api-key/delete", body{"keyId": k.ID}).Want(t, 200); string(r.Body) != `{"success":true}` {
@@ -426,10 +426,10 @@ func TestList(t *testing.T) {
 				s.user.Get(t, "/api-key/list?limit=x").WantError(t, 400, betterauth.ErrValidationError)
 				s.user.Get(t, "/api-key/list?limit=-1").WantError(t, 400, betterauth.ErrValidationError)
 				s.Client().Get(t, "/api-key/list").Want(t, 401)
-				if _, err := s.keys.ListKeys.Call(t.Context(), apikey.ListInput{}); err == nil {
+				if _, err := s.keys.API.ListKeys.Call(t.Context(), apikey.ListInput{}); err == nil {
 					t.Error("listed without a session")
 				}
-				if res, err := s.keys.ListKeys.Call(t.Context(), apikey.ListInput{Limit: new(1)}, betterauth.WithHeader(s.user.Header())); err != nil || len(res.Keys) != 1 {
+				if res, err := s.keys.API.ListKeys.Call(t.Context(), apikey.ListInput{Limit: new(1)}, betterauth.WithHeader(s.user.Header())); err != nil || len(res.Keys) != 1 {
 					t.Errorf("%+v, %v", res, err)
 				}
 			})
@@ -517,7 +517,7 @@ func TestDeleteExpired(t *testing.T) {
 		if n := count(); n != 1 {
 			t.Errorf("%d keys are left", n)
 		}
-		if res, err := s.keys.DeleteExpiredKeys.Call(t.Context(), betterauth.None{}); err != nil || !res.Success || res.Error != nil {
+		if res, err := s.keys.API.DeleteExpiredKeys.Call(t.Context(), betterauth.None{}); err != nil || !res.Success || res.Error != nil {
 			t.Errorf("%+v, %v", res, err)
 		}
 	})

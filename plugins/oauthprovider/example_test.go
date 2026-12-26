@@ -32,7 +32,7 @@ func Example() {
 			return a.User != nil && a.User.Email == "admin@example.com", nil
 		},
 	})
-	database, err := postgres.Open(os.Getenv("DATABASE_URL"))
+	database, err := postgres.Open(os.Getenv("DATABASE_URL"), postgres.Options{})
 	if err != nil {
 		log.Fatal(err)
 	}

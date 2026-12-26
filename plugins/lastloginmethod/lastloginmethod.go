@@ -13,7 +13,6 @@ package lastloginmethod
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
@@ -46,8 +45,9 @@ func Of(u *betterauth.User) string { s, _ := u.Extra[column].(string); return s 
 
 // Plugin is the last-login-method plugin. Create it with [New].
 type Plugin struct {
+	betterauth.Base
+
 	config Config
-	auth   *betterauth.Auth
 }
 
 // New returns the plugin. A value belongs to one server.
@@ -66,53 +66,63 @@ func (*Plugin) ID() string { return "last-login-method" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
-	p.auth = reg.Auth()
 	reg.After(betterauth.Always, p.setCookie)
+	hooks := betterauth.DatabaseHooks{Session: betterauth.Hooks[betterauth.Session]{AfterCreate: p.record}}
 	if p.config.StoreInDatabase {
 		reg.Tables(&db.Table{Key: "user", Columns: []*db.Column{{Name: column, Kind: db.KindString, Nullable: true, ReadOnly: true}}})
-		reg.DatabaseHooks(betterauth.DatabaseHooks{
-			User:    betterauth.Hooks[betterauth.User]{BeforeCreate: p.markUser},
-			Session: betterauth.Hooks[betterauth.Session]{AfterCreate: p.updateUser},
-		})
+		hooks.User.BeforeCreate = p.markUser
 	}
+	reg.DatabaseHooks(hooks)
 	return nil
 }
 
-func (p *Plugin) method(r *betterauth.Request) string {
+// methodKey stores the method of a sign-in in its request. The session may be gone
+// at the end, for example because a second factor is missing.
+type methodKey struct{}
+
+// method returns the method of the write that ctx belongs to, or "".
+func (p *Plugin) method(ctx context.Context, r *betterauth.Request) string {
 	if p.config.Method != nil {
 		if m := p.config.Method(r); m != "" {
 			return m
 		}
 	}
-	switch path := r.Path; {
-	case strings.HasPrefix(path, "/callback/"):
-		if id := r.Params["id"]; id != "" {
-			return id
-		}
-		return path[strings.LastIndexByte(path, '/')+1:]
-	case path == "/one-tap/callback":
-		return "google"
-	case path == "/sign-in/email", path == "/sign-up/email":
-		return "email"
-	case strings.Contains(path, "siwe"):
-		return "siwe"
-	case strings.Contains(path, "/passkey/verify-authentication"):
-		return "passkey"
-	case strings.HasPrefix(path, "/magic-link/verify"):
-		return "magic-link"
-	case path == "/sign-in/email-otp", path == "/sign-in/username", path == "/sign-in/phone-number":
-		return strings.TrimPrefix(path, "/sign-in/")
+	src, ok := betterauth.SourceFrom(ctx)
+	if !ok {
+		return ""
 	}
-	return ""
+	switch src.Method {
+	case betterauth.MethodEmailPassword:
+		return "email"
+	case betterauth.MethodOAuth:
+		if r.Path == "/sign-in/social" {
+			return "" // with an ID token, see below
+		}
+		return src.ProviderID
+	case betterauth.MethodPhoneNumber:
+		if !src.Password {
+			return ""
+		}
+	case betterauth.MethodPasskey:
+		if src.Action != betterauth.ActionSignIn {
+			return ""
+		}
+	// The TypeScript plugin does not name these. Clients and servers in both
+	// languages may share the value.
+	case betterauth.MethodAnonymous, betterauth.MethodEmailVerification, betterauth.MethodTwoFactor,
+		betterauth.MethodOIDC, betterauth.MethodSAML, betterauth.MethodAdmin, betterauth.MethodSCIM:
+		return ""
+	}
+	return string(src.Method)
 }
 
 // setCookie runs after every endpoint. The session cookie tells whether it has
 // signed somebody in.
 func (p *Plugin) setCookie(ctx context.Context, r *betterauth.Request) error {
-	method := p.method(r)
+	method := p.method(ctx, r) // only what Config.Method says, since ctx belongs to no write
+	if recorded, ok := r.Value(methodKey{}).(string); ok && method == "" {
+		method = recorded
+	}
 	if method == "" {
 		return nil
 	}
@@ -127,7 +137,7 @@ func (p *Plugin) setCookie(ctx context.Context, r *betterauth.Request) error {
 	if p.config.AllowCookie != nil {
 		ok, err := p.config.AllowCookie(ctx, r, method)
 		if err != nil {
-			p.auth.Logger().ErrorContext(ctx, "the check whether the last login method may be stored failed", "error", err)
+			p.Auth().Logger().ErrorContext(ctx, "the check whether the last login method may be stored failed", "error", err)
 		}
 		if !ok || err != nil {
 			return nil
@@ -139,25 +149,29 @@ func (p *Plugin) setCookie(ctx context.Context, r *betterauth.Request) error {
 
 func (p *Plugin) markUser(ctx context.Context, u *betterauth.User) error {
 	if r, ok := betterauth.RequestFrom(ctx); ok {
-		if method := p.method(r); method != "" {
+		if method := p.method(ctx, r); method != "" {
 			u.Extra[column] = method
 		}
 	}
 	return nil
 }
 
-// updateUser runs when the session exists, so a failure must not reach the user.
-func (p *Plugin) updateUser(ctx context.Context, s *betterauth.Session) error {
+// record runs when the session exists, so a failure must not reach the user.
+func (p *Plugin) record(ctx context.Context, s *betterauth.Session) error {
 	r, ok := betterauth.RequestFrom(ctx)
 	if !ok {
 		return nil
 	}
-	method := p.method(r)
+	method := p.method(ctx, r)
 	if method == "" {
 		return nil
 	}
-	if _, err := p.auth.Users.Update(ctx, s.UserID, db.Patch{column: method}); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "failed to update the last login method", "error", err)
+	r.SetValue(methodKey{}, method)
+	if !p.config.StoreInDatabase {
+		return nil
+	}
+	if _, err := p.Auth().Users.Update(ctx, s.UserID, db.Patch{column: method}); err != nil {
+		p.Auth().Logger().ErrorContext(ctx, "failed to update the last login method", "error", err)
 	}
 	return nil
 }

@@ -2,12 +2,12 @@ package cookie
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
@@ -34,9 +34,11 @@ func SealCompact(keys *secret.Keyring, payload any, expiresAt time.Time) (string
 	if len(raw) <= 2 || raw[0] != '{' {
 		return "", errors.New("cookie: a compact payload must be a non-empty JSON object")
 	}
-	expiry := strconv.FormatInt(expiresAt.UnixMilli(), 10)
-	mac := base64.RawURLEncoding.EncodeToString(keys.Sign(compactMessage(raw, expiry)))
-	return base64.RawURLEncoding.EncodeToString([]byte(compactPayload + string(raw) + compactExpiry + expiry + compactSignature + mac + `"}`)), nil
+	expiry := strconv.AppendInt([]byte(compactExpiry), expiresAt.UnixMilli(), 10)
+	text := make([]byte, 0, len(compactPayload)+len(raw)+len(expiry)+len(compactSignature)+macLength+2)
+	text = append(append(append(append(text, compactPayload...), raw...), expiry...), compactSignature...)
+	text = base64.RawURLEncoding.AppendEncode(text, keys.SignParts(compactMessage(raw, expiry)...))
+	return base64.RawURLEncoding.EncodeToString(append(text, `"}`...)), nil
 }
 
 // OpenCompact verifies a value made by [SealCompact] and decodes its payload
@@ -68,24 +70,26 @@ func openCompact(keys *secret.Keyring, value string) (jsontext.Value, time.Time,
 	if !isCompact || !isClosed || at < 0 {
 		return nil, time.Time{}, false
 	}
-	encoded := strings.TrimRight(string(rest[at+len(compactSignature):]), "=")
+	encoded := bytes.TrimRight(rest[at+len(compactSignature):], "=")
 	rest = rest[:at]
-	if at = bytes.LastIndex(rest, []byte(compactExpiry)); at < 0 {
+	if at = bytes.LastIndex(rest, []byte(compactExpiry)); at < 0 || len(encoded) != macLength {
 		return nil, time.Time{}, false
 	}
-	raw, expiry := rest[:at], string(rest[at+len(compactExpiry):])
-	mac, macErr := base64.RawURLEncoding.DecodeString(encoded)
-	ms, msErr := strconv.ParseInt(expiry, 10, 64)
-	if macErr != nil || msErr != nil || len(raw) <= 2 || raw[len(raw)-1] != '}' || !keys.Verify(compactMessage(raw, expiry), mac) {
+	raw, expiry := rest[:at], rest[at:]
+	var mac [sha256.Size]byte
+	_, macErr := base64.RawURLEncoding.Decode(mac[:], encoded)
+	ms, msErr := strconv.ParseInt(string(expiry[len(compactExpiry):]), 10, 64)
+	if macErr != nil || msErr != nil || len(raw) <= 2 || raw[len(raw)-1] != '}' || !keys.VerifyParts(mac[:], compactMessage(raw, expiry)...) {
 		return nil, time.Time{}, false
 	}
 	return raw, time.UnixMilli(ms), true
 }
 
-func compactMessage(object []byte, expiry string) []byte {
-	message := make([]byte, 0, len(object)+len(compactExpiry)+len(expiry)+1)
-	message = append(message, object[:len(object)-1]...)
-	message = append(message, compactExpiry...)
-	message = append(message, expiry...)
-	return append(message, '}')
+const macLength = 43 // of 32 bytes in unpadded base64
+
+// compactMessage returns the parts of the signed text: the members of an object,
+// the expiry as another one, and the end of the object.
+func compactMessage(object, expiry []byte) [][]byte {
+	last := len(object) - 1
+	return [][]byte{object[:last], expiry, object[last:]}
 }

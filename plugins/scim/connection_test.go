@@ -300,7 +300,7 @@ func TestVerifyToken(t *testing.T) {
 		f, v := setup(t)
 		v.set("a", tenant("tenant", "workspace"))
 		f.as("a").get(t, "/Users")
-		if _, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "tenant"}); err != nil {
+		if _, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "tenant"}); err != nil {
 			t.Fatal(err)
 		}
 		wantError(t, f.as("a").send(t, "GET", "/Users", nil), 401, "", "SCIM connection is decommissioned")
@@ -310,7 +310,7 @@ func TestVerifyToken(t *testing.T) {
 		f, v := setup(t)
 		v.set("a", tenant("tenant", "workspace"))
 		v.called = func() {
-			if _, err := f.scim.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "tenant", ProvisioningDomainID: "workspace"}); err != nil {
+			if _, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: "tenant", ProvisioningDomainID: "workspace"}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -327,7 +327,7 @@ func TestFirstRequests(t *testing.T) {
 	for _, name := range []string{"memory", "postgres"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := startWith(t, betterauthtest.Options{Database: name, NoTestUser: true}, configure(scim.Config{}))
+			f := startWith(t, betterauthtest.Options{Database: betterauthtest.Database(name), DisableTestUser: true}, configure(scim.Config{}))
 			var wg sync.WaitGroup
 			for range 8 {
 				wg.Go(func() {
@@ -386,38 +386,38 @@ func TestDatabaseWithoutTransactions(t *testing.T) {
 	wantError(t, f.client.Do(t, "POST", "/scim/v2/Users", betterauthtest.Raw{ContentType: "text/plain", Data: "x"}), 501, "", detail)
 	ctx := t.Context()
 	in := scim.CreateUserInput{UserBody: scim.UserBody{Schemas: []string{scim.UserSchema}, UserName: "a@example.com"}}
-	_, err := f.scim.CreateUser.Call(ctx, in, credentials(token))
+	_, err := f.scim.API.CreateUser.Call(ctx, in, credentials(token))
 	if e, ok := asSCIM(err); !ok || e.Status != http.StatusNotImplemented {
 		t.Errorf("CreateUser: %v", err)
 	}
-	if _, err := f.scim.ListConnections.Call(ctx, scim.ListConnectionsInput{ProvisioningDomainID: "x"}); err != nil {
+	if _, err := f.scim.API.ListConnections.Call(ctx, scim.ListConnectionsInput{ProvisioningDomainID: "x"}); err != nil {
 		t.Errorf("reading the catalog: %v", err)
 	}
 	ref := scim.ConnectionRef{ConnectionID: "ba_scim_connection_x", ProvisioningDomainID: "x"}
 	policy := scim.Policy{Scopes: scim.AllScopes(), ExpiresAt: time.Now().Add(time.Hour)}
 	for name, call := range map[string]func() error{
 		"CreateConnection": func() error {
-			_, err := f.scim.CreateConnection.Call(ctx, scim.CreateConnectionInput{CreationRequestID: "0123456789abcdef", ProvisioningDomainID: "x", ActorID: "a", Policy: policy})
+			_, err := f.scim.API.CreateConnection.Call(ctx, scim.CreateConnectionInput{CreationRequestID: "0123456789abcdef", ProvisioningDomainID: "x", ActorID: "a", Policy: policy})
 			return err
 		},
 		"RotateCredential": func() error {
-			_, err := f.scim.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy})
+			_, err := f.scim.API.RotateCredential.Call(ctx, scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "a", Policy: policy})
 			return err
 		},
 		"RevokeCredential": func() error {
-			_, err := f.scim.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: "ba_scim_credential_x"})
+			_, err := f.scim.API.RevokeCredential.Call(ctx, scim.RevokeCredentialInput{ConnectionRef: ref, ActorID: "a", CredentialID: "ba_scim_credential_x"})
 			return err
 		},
 		"RetireConnection": func() error {
-			_, err := f.scim.RetireConnection.Call(ctx, scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
+			_, err := f.scim.API.RetireConnection.Call(ctx, scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "a"})
 			return err
 		},
 		"Decommission": func() error {
-			_, err := f.scim.Decommission.Call(ctx, scim.DecommissionInput{ConnectionID: "workforce", ProvisioningDomainID: "x"})
+			_, err := f.scim.API.Decommission.Call(ctx, scim.DecommissionInput{ConnectionID: "workforce", ProvisioningDomainID: "x"})
 			return err
 		},
 		"Reconcile": func() error {
-			_, err := f.scim.Reconcile.Call(ctx, scim.ReconcileInput{ProvisioningDomainID: "x"})
+			_, err := f.scim.API.Reconcile.Call(ctx, scim.ReconcileInput{ProvisioningDomainID: "x"})
 			return err
 		},
 	} {

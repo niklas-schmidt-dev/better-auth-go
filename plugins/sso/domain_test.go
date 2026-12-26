@@ -89,7 +89,7 @@ func TestDomainVerification(t *testing.T) {
 			t.Parallel()
 			z := &zone{}
 			s := verifying(t, z)
-			owner := s.SignedIn(t)
+			owner := s.SignIn(t)
 			token := registerToken(t, owner, object{"domain": c.domain})
 			for name, records := range c.records {
 				for i := range records {
@@ -132,7 +132,7 @@ func TestDomainToken(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				z := &zone{}
 				s := verifying(t, z, configure)
-				owner := s.SignedIn(t)
+				owner := s.SignIn(t)
 				token := registerToken(t, owner, nil)
 				again := func() string {
 					return owner.Post(t, "/sso/request-domain-verification", object{"providerId": "corp"}).Want(t, 201).Decode[sso.DomainToken](t).Token
@@ -142,7 +142,7 @@ func TestDomainToken(t *testing.T) {
 				}
 				z.set("_better-auth-token-corp.example.com", token)
 				time.Sleep(7*24*time.Hour + time.Second)
-				owner = s.SignedIn(t)
+				owner = s.SignIn(t)
 				owner.Post(t, "/sso/verify-domain", object{"providerId": "corp"}).WantError(t, 404, sso.ErrNoPendingVerification)
 				renewed := again()
 				if renewed == token || len(renewed) != 24 {
@@ -159,7 +159,7 @@ func TestDomainVerificationRefusals(t *testing.T) {
 	t.Parallel()
 	z := &zone{}
 	s := verifying(t, z, withOrganizations)
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	organizationID := s.organization(t, owner, "acme")
 	registerToken(t, owner, nil)
 	registerToken(t, owner, object{"providerId": "acme", "organizationId": organizationID})
@@ -191,7 +191,7 @@ func TestDomainTokenPrefix(t *testing.T) {
 	t.Parallel()
 	z := &zone{}
 	s := start(t, sso.Config{DomainVerification: sso.DomainVerification{Enabled: true, TokenPrefix: "auth-prefix", LookupTXT: z.lookup}})
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	z.set("_auth-prefix-corp.example.com", "_auth-prefix-corp="+registerToken(t, owner, nil))
 	owner.Post(t, "/sso/verify-domain", object{"providerId": "corp"}).Want(t, 204)
 }
@@ -225,7 +225,7 @@ func TestDomainVerificationRace(t *testing.T) {
 			t.Parallel()
 			z := &zone{}
 			s := verifying(t, z)
-			owner := s.SignedIn(t)
+			owner := s.SignIn(t)
 			z.set("_better-auth-token-corp.example.com", registerToken(t, owner, nil))
 			z.hold = sync.OnceFunc(func() {
 				z.mu.Lock()
@@ -254,7 +254,7 @@ func TestDomainVerificationRace(t *testing.T) {
 // nobody can verify must not stay.
 func TestDomainTokenNotStored(t *testing.T) {
 	t.Parallel()
-	for name, options := range map[string][]sqlite.Option{"with transactions": nil, "without transactions": {sqlite.WithoutTransactions()}} {
+	for name, options := range map[string]sqlite.Options{"with transactions": {}, "without transactions": {DisableTransactions: true}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			veto, broken := false, false
@@ -264,7 +264,7 @@ func TestDomainTokenNotStored(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = pool.Close() })
-				c.Database = sqlite.New(pool, options...)
+				c.Database = sqlite.New(pool, options)
 				c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error {
 					if veto {
 						return betterauth.ErrCancelWrite
@@ -278,7 +278,7 @@ func TestDomainTokenNotStored(t *testing.T) {
 					return nil
 				}
 			})
-			owner := s.SignedIn(t)
+			owner := s.SignIn(t)
 			veto = true
 			if r := owner.Post(t, "/sso/register", oidc(nil, nil)).Want(t, 500); r.Code() != "FAILED_TO_CREATE_VERIFICATION" {
 				t.Errorf("code %q", r.Code())
@@ -313,15 +313,15 @@ func TestDomainVerificationTurnedOnLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
-	shared := func(c *betterauth.Config) { c.Database = sqlite.New(pool) }
+	shared := func(c *betterauth.Config) { c.Database = sqlite.New(pool, sqlite.Options{}) }
 	before := start(t, sso.Config{}, shared)
 	before.register(t, oidc(nil, nil))
 	z := &zone{}
 	s := &server{}
 	p := sso.New(sso.Config{DomainVerification: sso.DomainVerification{Enabled: true, LookupTXT: z.lookup}})
-	s.Instance = betterauthtest.Options{NoTestUser: true}.New(t, shared, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
+	s.Instance = betterauthtest.Options{DisableTestUser: true}.New(t, shared, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
 	owner := s.Client()
-	owner.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+	owner.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 	if r := owner.Post(t, "/sign-in/sso", object{"providerId": "corp", "callbackURL": "/x"}); r.Status != 401 {
 		t.Errorf("status %d", r.Status)
 	}
@@ -353,7 +353,7 @@ func TestDomainTokenLookupFails(t *testing.T) {
 			return nil
 		}
 	})
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	*database.selecting = func(table string) error {
 		if table == "verification" {
 			return errors.New("lookup failed")

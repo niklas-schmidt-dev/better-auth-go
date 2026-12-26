@@ -52,7 +52,7 @@ func (s *resourceStore) get(ctx context.Context, identifier string) (*Resource, 
 			return &c, nil
 		}
 	}
-	res, err := s.p.auth.DB().First[Resource](ctx, db.Eq("identifier", identifier))
+	res, err := s.p.Auth().DB().First[Resource](ctx, db.Eq("identifier", identifier))
 	if errors.Is(err, db.ErrNotFound) || err == nil && res.Identifier != identifier { // some databases ignore case
 		return nil, nil
 	}
@@ -97,7 +97,7 @@ func (s *resourceStore) seed(ctx context.Context) error {
 		if problem, err := s.p.checkIdentifier(ctx, c.Identifier); err != nil {
 			return err
 		} else if problem != "" {
-			s.p.auth.Logger().WarnContext(ctx, "a configured OAuth resource is left out", "resource", c.Identifier, "problem", problem)
+			s.p.Auth().Logger().WarnContext(ctx, "a configured OAuth resource is left out", "resource", c.Identifier, "problem", problem)
 		} else if err := s.seedOne(ctx, &c); err != nil {
 			return err
 		}
@@ -120,10 +120,10 @@ func (s *resourceStore) isSeeded(identifier string) bool {
 
 func (s *resourceStore) seedOne(ctx context.Context, c *ResourceConfig) error {
 	if c.Algorithm != "" && !slices.Contains(signingAlgorithms, c.Algorithm) {
-		s.p.auth.Logger().WarnContext(ctx, "an OAuth resource asks for an algorithm that is not supported and gets the default", "resource", c.Identifier, "algorithm", c.Algorithm)
+		s.p.Auth().Logger().WarnContext(ctx, "an OAuth resource asks for an algorithm that is not supported and gets the default", "resource", c.Identifier, "algorithm", c.Algorithm)
 		c.Algorithm = ""
 	}
-	conn, same := s.p.auth.DB(), db.Eq("identifier", c.Identifier)
+	conn, same := s.p.Auth().DB(), db.Eq("identifier", c.Identifier)
 	_, err := conn.First[Resource](ctx, same)
 	if errors.Is(err, db.ErrNotFound) {
 		row := c.row()
@@ -301,7 +301,7 @@ func (p *Plugin) policy(ctx context.Context, r *betterauth.Request, clientID str
 }
 
 func (p *Plugin) requireLinks(ctx context.Context, clientID string, rows []*Resource) error {
-	links, err := p.auth.DB().Find[ClientResource](ctx, db.Eq("clientId", clientID), db.NoLimit())
+	links, err := p.Auth().DB().Find[ClientResource](ctx, db.Eq("clientId", clientID), db.NoLimit())
 	if err != nil {
 		return err
 	}
@@ -322,7 +322,7 @@ func (p *Plugin) linkedToAny(ctx context.Context, clientID string, resources []s
 	if len(resources) == 0 {
 		return false, nil
 	}
-	links, err := p.auth.DB().Find[ClientResource](ctx, db.Eq("clientId", clientID), db.In("resourceId", resources), db.Limit(1))
+	links, err := p.Auth().DB().Find[ClientResource](ctx, db.Eq("clientId", clientID), db.In("resourceId", resources), db.Limit(1))
 	return len(links) > 0, err
 }
 
@@ -350,7 +350,7 @@ func (p *Plugin) resourceClaims(ctx context.Context, resources []string) (map[st
 	if len(resources) == 0 {
 		return claims, nil
 	}
-	rows, err := p.auth.DB().Find[Resource](ctx, db.In("identifier", resources), db.NoLimit())
+	rows, err := p.Auth().DB().Find[Resource](ctx, db.In("identifier", resources), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,7 @@ func (p *Plugin) authorizeResource(ctx context.Context, r *betterauth.Request, s
 	switch {
 	case s == nil:
 		return bare(http.StatusUnauthorized)
-	case r.Header == nil:
+	case r.Trusted():
 		return bare(http.StatusBadRequest)
 	case p.config.AuthorizeResource == nil:
 		return nil

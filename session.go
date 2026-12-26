@@ -4,19 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
-	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
 // AuthenticateOptions says how Request.Authenticate finds the session.
 type AuthenticateOptions struct {
-	// SkipCache asks the store even if the cookie cache is valid.
-	SkipCache bool
-	// SkipRefresh does not extend the session.
-	SkipRefresh bool
+	// DisableCookieCache asks the store even if the cookie cache is valid.
+	DisableCookieCache bool
+	// DisableRefresh does not extend the session.
+	DisableRefresh bool
 }
 
 // Authenticate returns the session of the request, or nil if there is none. The
@@ -32,8 +32,8 @@ func (r *Request) Authenticate(ctx context.Context, opts AuthenticateOptions) (*
 	before := r.response["Set-Cookie"]
 	// The query of any endpoint can make the check stricter, never weaker.
 	res, err := r.lookupSession(ctx, sessionLookup{
-		skipCache:   opts.SkipCache || js.Bool(r.Query["disableCookieCache"]),
-		skipRefresh: opts.SkipRefresh || js.Bool(r.Query["disableRefresh"]),
+		skipCache:   opts.DisableCookieCache || r.asks("disableCookieCache"),
+		skipRefresh: opts.DisableRefresh || r.asks("disableRefresh"),
 	})
 	if err != nil {
 		if before != nil {
@@ -51,6 +51,11 @@ func (r *Request) Authenticate(ctx context.Context, opts AuthenticateOptions) (*
 	return r.session, nil
 }
 
+// asks reports whether the query has a flag, whatever its value.
+func (r *Request) asks(name string) bool {
+	return slices.ContainsFunc(r.Query[name], func(v string) bool { return v != "" })
+}
+
 // AuthenticateStored is Authenticate without the cookie cache, also if an
 // earlier hook has used it, for operations that must notice a revoked session. In
 // a stateless server the cookie is the store.
@@ -62,7 +67,7 @@ func (r *Request) AuthenticateStored(ctx context.Context) (*SessionUser, error) 
 		return r.Authenticate(ctx, AuthenticateOptions{})
 	}
 	r.session = nil
-	return r.Authenticate(ctx, AuthenticateOptions{SkipCache: true})
+	return r.Authenticate(ctx, AuthenticateOptions{DisableCookieCache: true})
 }
 
 type sessionLookup struct {
@@ -114,7 +119,7 @@ func (r *Request) lookupSession(ctx context.Context, o sessionLookup) (sessionRe
 			}
 		}
 		if su != nil {
-			if c.CookieCache.Refresh && !o.readOnly && time.Until(cached.ExpiresAt) < c.CookieCache.RefreshAge {
+			if c.CookieCache.Refresh == On && !o.readOnly && time.Until(cached.ExpiresAt) < c.CookieCache.RefreshAge {
 				return sessionResult{session: su}, r.renewCachedSession(ctx, su, temporary)
 			}
 			return sessionResult{session: su}, nil
@@ -146,7 +151,7 @@ func (r *Request) lookupSession(ctx context.Context, o sessionLookup) (sessionRe
 		return sessionResult{session: su}, nil
 	}
 
-	due := !c.DisableRefresh && !su.Session.ExpiresAt.Add(c.UpdateAge-c.ExpiresIn).After(time.Now())
+	due := !c.DisableRefresh && !su.Session.ExpiresAt.Add(max(c.UpdateAge, 0)-c.ExpiresIn).After(time.Now())
 	if c.DeferRefresh && !o.post {
 		return sessionResult{su, &due}, r.CacheSession(ctx, su)
 	}
@@ -156,13 +161,13 @@ func (r *Request) lookupSession(ctx context.Context, o sessionLookup) (sessionRe
 	t := now()
 	updated, err := a.Sessions.Update(ctx, token, db.Patch{"expiresAt": t.Add(c.ExpiresIn), "updatedAt": t})
 	if errors.Is(err, db.ErrNotFound) || errors.Is(err, ErrCancelWrite) {
-		return none, ErrFailedToGetSession.With(http.StatusUnauthorized)
+		return none, ErrFailedToGetSession.WithStatus(http.StatusUnauthorized)
 	}
 	if err != nil {
 		return none, err
 	}
 	su = &SessionUser{*updated, su.User}
-	return sessionResult{session: su}, r.StartSession(ctx, su, true)
+	return sessionResult{session: su}, r.StartSession(ctx, su)
 }
 
 var errUnauthorized = &Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "Unauthorized"}
@@ -180,26 +185,26 @@ func (r *Request) authorize(ctx context.Context, s *SessionUser, err error) erro
 	return nil
 }
 
-// RequireSession is endpoint middleware that answers 401 without a session.
-func RequireSession(ctx context.Context, r *Request) error {
+// NeedSession is endpoint middleware that answers 401 without a session.
+func NeedSession(ctx context.Context, r *Request) error {
 	s, err := r.Authenticate(ctx, AuthenticateOptions{})
 	return r.authorize(ctx, s, err)
 }
 
-// RequireStoredSession is RequireSession without the cookie cache, for
+// NeedStoredSession is [NeedSession] without the cookie cache, for
 // operations that must notice a revoked session.
-func RequireStoredSession(ctx context.Context, r *Request) error {
+func NeedStoredSession(ctx context.Context, r *Request) error {
 	s, err := r.AuthenticateStored(ctx)
 	return r.authorize(ctx, s, err)
 }
 
-// RequireFreshSession also demands a recent sign-in, see SessionConfig.FreshAge.
-func RequireFreshSession(ctx context.Context, r *Request) error {
-	if err := RequireSession(ctx, r); err != nil {
+// NeedFreshSession also demands a recent sign-in, see SessionConfig.FreshAge.
+func NeedFreshSession(ctx context.Context, r *Request) error {
+	if err := NeedSession(ctx, r); err != nil {
 		return err
 	}
 	if !r.auth.fresh(&r.session.Session) {
-		return ErrSessionNotFresh.With(http.StatusForbidden)
+		return ErrSessionNotFresh.WithStatus(http.StatusForbidden)
 	}
 	return nil
 }
@@ -207,14 +212,14 @@ func RequireFreshSession(ctx context.Context, r *Request) error {
 // fresh reports whether the user has signed in recently.
 func (a *Auth) fresh(s *Session) bool {
 	age := a.config.Session.FreshAge
-	return age == 0 || time.Since(s.CreatedAt) < age
+	return age < 0 || time.Since(s.CreatedAt) < age
 }
 
-// RequireSessionOverHTTP is RequireSession for HTTP requests. Calls from Go
+// NeedSessionOverHTTP is [NeedSession] for HTTP requests. Calls from Go
 // without headers pass, since the application is trusted.
-func RequireSessionOverHTTP(ctx context.Context, r *Request) error {
+func NeedSessionOverHTTP(ctx context.Context, r *Request) error {
 	s, err := r.Authenticate(ctx, AuthenticateOptions{})
-	if s == nil && err == nil && r.HTTP == nil && r.Header == nil {
+	if s == nil && err == nil && r.Trusted() {
 		return nil
 	}
 	return r.authorize(ctx, s, err)
@@ -299,7 +304,7 @@ func (r *Request) authenticate(ctx context.Context, o sessionLookup) (*SessionUs
 // see [Auth.RequireSession] for that.
 //
 // With the cookie cache a revoked session is found until its copy expires. Call
-// API.GetSession with DisableCookieCache where that matters.
+// [API.GetSession] with DisableCookieCache where that matters.
 func (a *Auth) Session(req *http.Request) (*SessionUser, error) {
 	ctx, r, err := a.newRequest(req)
 	if err != nil {
@@ -312,7 +317,7 @@ func (a *Auth) Session(req *http.Request) (*SessionUser, error) {
 // server. An error that is no [*Error] is logged and becomes a 500 without
 // details.
 func (a *Auth) ServeError(w http.ResponseWriter, req *http.Request, err error) {
-	a.report(req.Context(), err).writeTo(w)
+	a.report(req.Context(), err).ServeHTTP(w, req)
 }
 
 type sessionKey struct{}
@@ -334,7 +339,7 @@ func (a *Auth) RequireSession(next http.Handler) http.Handler {
 		}
 		mergeHeader(w.Header(), r.response)
 		if s == nil {
-			errUnauthorized.response().writeTo(w)
+			errUnauthorized.response().ServeHTTP(w, req)
 			return
 		}
 		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), sessionKey{}, s)))

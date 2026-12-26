@@ -35,7 +35,7 @@ func TestRevokedDuringChange(t *testing.T) {
 			t.Parallel()
 			hasher := &busyHasher{}
 			s := newServer(t, twofactor.Config{}, storage, func(c *betterauth.Config) { c.EmailPassword.Hasher = hasher })
-			thief := s.SignedIn(t)
+			thief := s.SignIn(t)
 			hasher.meanwhile = func() {
 				if err := s.Sessions.DeleteByUser(t.Context(), s.user(t).ID); err != nil {
 					t.Fatal(err)

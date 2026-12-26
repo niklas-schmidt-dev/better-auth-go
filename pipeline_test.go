@@ -40,7 +40,7 @@ func pipeWith(register func(reg *betterauth.Registry)) func(*betterauth.Config) 
 	return func(c *betterauth.Config) { c.Plugins = append(c.Plugins, &pipePlugin{"test", register}) }
 }
 
-var pipeNoUser = betterauthtest.Options{Database: "memory", NoTestUser: true}
+var pipeNoUser = betterauthtest.Options{Database: "memory", DisableTestUser: true}
 
 type pipeResult map[string]any
 
@@ -80,13 +80,13 @@ func TestBeforeHookChangesRequest(t *testing.T) {
 			}
 			body["name"], body["tags"] = "hook", []any{"x"}
 			r.SetBody(body)
-			r.Query["q"] = "hook"
+			r.Query.Set("q", "hook")
 			r.Params["id"] = r.Params["id"] + "!"
 			r.SetRequestCookie("a", "b c")
 			r.Header.Set("X-Hook", "yes")
 			return nil
 		}
-	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoints(echo) }))
+	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoint(echo) }))
 
 	want := pipeResult{"name": "hook", "tags": []any{"x"}, "q": "hook", "id": "1!", "path": "/echo/{id}", "header": "yes", "cookie": "b c", "http": ""}
 	for _, body := range []any{nil, map[string]any{"name": "client", "tags": []string{"a", "b"}}} {
@@ -107,7 +107,7 @@ func TestBeforeHookAnswers(t *testing.T) {
 			if err := r.SetCookie(pipeCookie("from_before", "1")); err != nil {
 				return err
 			}
-			switch r.Query["mode"] {
+			switch r.Query.Get("mode") {
 			case "value":
 				r.Respond(pipeResult{"before": true})
 			case "response":
@@ -116,7 +116,7 @@ func TestBeforeHookAnswers(t *testing.T) {
 			return nil
 		}
 		c.Hooks.After = func(context.Context, *betterauth.Request) error { after++; return nil }
-	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoints(reached) }))
+	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoint(reached) }))
 
 	r := srv.Client().Get(t, "/guarded?mode=value").Want(t, 200)
 	if string(r.Body) != `{"before":true}` || r.Header.Get("X-Before") != "yes" || len(r.Cookies()) != 1 || after != 0 {
@@ -142,7 +142,7 @@ func TestHandlerWinsOverBeforeHook(t *testing.T) {
 			return errors.Join(r.SetCookie(pipeCookie("from_before", "1")), r.SetCookie(pipeCookie("shared", "hook")))
 		}
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(pipeEndpoint("/overlap", func(_ context.Context, r *betterauth.Request) (any, error) {
+		reg.Endpoint(pipeEndpoint("/overlap", func(_ context.Context, r *betterauth.Request) (any, error) {
 			r.ResponseHeader().Set("X-Shared", "handler")
 			return nil, r.SetCookie(pipeCookie("shared", "handler"))
 		}))
@@ -159,7 +159,7 @@ func TestHandlerWinsOverBeforeHook(t *testing.T) {
 func TestBeforeHookRefuses(t *testing.T) {
 	t.Parallel()
 	var reported betterauthtest.Recorder[error]
-	denied := betterauth.NewError("DENIED", "no").With(http.StatusForbidden).WithHeader("X-Reason", "policy")
+	denied := betterauth.NewError("DENIED", "no").WithStatus(http.StatusForbidden).WithHeader("X-Reason", "policy")
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.OnError.Handle = func(ctx context.Context, err error) { _ = reported.Record(ctx, err) }
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error { return r.SetCookie(pipeCookie("first", "1")) }
@@ -169,7 +169,7 @@ func TestBeforeHookRefuses(t *testing.T) {
 			if err := r.SetCookie(pipeCookie("second", "2")); err != nil {
 				return err
 			}
-			switch r.Query["mode"] {
+			switch r.Query.Get("mode") {
 			case "redirect":
 				return betterauth.Redirect("/login")
 			case "crash":
@@ -197,8 +197,8 @@ func TestBeforeHookRefuses(t *testing.T) {
 
 func TestAfterHook(t *testing.T) {
 	t.Parallel()
-	teapot := betterauth.NewError("TEAPOT", "short and stout").With(http.StatusTeapot)
-	late := betterauth.NewError("LATE", "from after hook").With(http.StatusConflict)
+	teapot := betterauth.NewError("TEAPOT", "short and stout").WithStatus(http.StatusTeapot)
+	late := betterauth.NewError("LATE", "from after hook").WithStatus(http.StatusConflict)
 	endpoints := []betterauth.AnyEndpoint{
 		pipeEndpoint("/value", func(_ context.Context, r *betterauth.Request) (any, error) {
 			return pipeResult{"n": 1}, r.SetCookie(pipeCookie("handler", "1"))
@@ -290,7 +290,7 @@ func TestAfterHook(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := pipeNoUser.New(t, func(c *betterauth.Config) { c.Hooks.After = tc.hook },
-				pipeWith(func(reg *betterauth.Registry) { reg.Endpoints(endpointsCopy(endpoints)...) }))
+				pipeWith(func(reg *betterauth.Registry) { reg.Endpoint(endpointsCopy(endpoints)...) }))
 			r := srv.Client().Get(t, tc.path).Want(t, tc.status)
 			if string(r.Body) != tc.body {
 				t.Errorf("body %s, want %s", r.Body, tc.body)
@@ -338,20 +338,20 @@ func TestHookOrder(t *testing.T) {
 	}
 	plugin := func(id string) betterauth.Plugin {
 		return &pipePlugin{id, func(reg *betterauth.Registry) {
-			reg.OnRequest(func(ctx context.Context, r *http.Request) (*http.Request, *betterauth.Response, error) {
-				_ = note("request "+id)(ctx, nil)
-				next := r.Clone(ctx)
-				next.Header.Add("X-Seen", id)
-				return next, nil, nil
+			reg.Wrap(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_ = note("request "+id)(r.Context(), nil)
+					r = r.Clone(r.Context())
+					r.Header.Add("X-Seen", id)
+					w.Header().Add("X-Response", id+":"+strings.Join(r.Header["X-Seen"], ","))
+					next.ServeHTTP(w, r)
+					_ = note("response "+id)(r.Context(), nil)
+				})
 			})
-			reg.Middleware("/**", betterauth.Middleware(note("middleware "+id)))
+			reg.Middleware(betterauth.Paths("/**"), betterauth.Middleware(note("middleware "+id)))
 			reg.Before(betterauth.Paths("/ok"), note("before "+id))
 			reg.Before(betterauth.Paths("/other"), note("wrong path"))
 			reg.After(betterauth.Always, note("after "+id))
-			reg.OnResponse(func(ctx context.Context, r *http.Request, res *betterauth.Response) error {
-				res.Header.Add("X-Response", id+":"+strings.Join(r.Header["X-Seen"], ","))
-				return note("response "+id)(ctx, nil)
-			})
 		}}
 	}
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
@@ -361,18 +361,18 @@ func TestHookOrder(t *testing.T) {
 	r := srv.Client().Get(t, "/ok").Want(t, 200)
 	want := []string{
 		"request a", "request b", "middleware a", "middleware b", "before user", "before a", "before b",
-		"after user", "after a", "after b", "response a", "response b",
+		"after user", "after a", "after b", "response b", "response a",
 	}
 	if !slices.Equal(order, want) {
 		t.Errorf("order %q", order)
 	}
-	if string(r.Body) != `{"last":"after b"}` || !slices.Equal(r.Header["X-Response"], []string{"a:a,b", "b:a,b"}) {
+	if string(r.Body) != `{"last":"after b"}` || !slices.Equal(r.Header["X-Response"], []string{"a:a", "b:a,b"}) {
 		t.Errorf("%s %v", r.Body, r.Header)
 	}
 
 	// Calls from Go skip what belongs to HTTP.
 	order = nil
-	if _, err := srv.API.OK.Call(t.Context(), betterauth.None{}); err != nil {
+	if _, err := srv.API.OK.Call(t.Context(), betterauth.None{}); !errors.As(err, new(*betterauth.ReplacedError)) {
 		t.Fatal(err)
 	}
 	if want := []string{"before user", "before a", "before b", "after user", "after a", "after b"}; !slices.Equal(order, want) {
@@ -380,39 +380,44 @@ func TestHookOrder(t *testing.T) {
 	}
 }
 
-func TestInterceptorAnswers(t *testing.T) {
+func TestWrapAnswers(t *testing.T) {
 	t.Parallel()
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.Plugins = []betterauth.Plugin{
 			&pipePlugin{"a", func(reg *betterauth.Registry) {
-				reg.OnRequest(func(ctx context.Context, r *http.Request) (*http.Request, *betterauth.Response, error) {
-					state, ok := betterauth.RequestFrom(ctx)
-					if !ok || state.Endpoint() != nil || state.BaseURL() != "http://localhost:3000/api/auth" {
-						return nil, nil, errors.New("no request state")
-					}
-					switch state.Path {
-					case "/blocked":
-						return nil, &betterauth.Response{Status: 403, Body: []byte("Blocked by a")}, nil
-					case "/refused":
-						return nil, nil, betterauth.ErrInvalidToken.With(401)
-					}
-					return nil, nil, nil
-				})
-				reg.OnResponse(func(_ context.Context, _ *http.Request, res *betterauth.Response) error {
-					res.Header.Set("X-Response", "yes")
-					return nil
+				reg.Wrap(func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						state, ok := betterauth.RequestFrom(r.Context())
+						if !ok || state.Endpoint().Name != "" || state.BaseURL() != "http://localhost:3000/api/auth" {
+							t.Error("no request state")
+						}
+						switch state.Path {
+						case "/blocked":
+							(&betterauth.Response{Status: 403, Body: []byte("Blocked by a")}).ServeHTTP(w, r)
+						case "/refused":
+							reg.Auth().ServeError(w, r, betterauth.ErrInvalidToken.WithStatus(401))
+						case "/lost":
+							next.ServeHTTP(w, r.WithContext(t.Context()))
+						default:
+							w.Header().Set("X-Response", "yes")
+							next.ServeHTTP(w, r)
+						}
+					})
 				})
 			}},
 			&pipePlugin{"b", func(reg *betterauth.Registry) {
-				reg.OnRequest(func(_ context.Context, r *http.Request) (*http.Request, *betterauth.Response, error) {
-					if strings.HasSuffix(r.URL.Path, "/blocked") {
-						t.Error("the chain went on")
-					}
-					return nil, nil, nil
+				reg.Wrap(func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if strings.HasSuffix(r.URL.Path, "/blocked") {
+							t.Error("the chain went on")
+						}
+						next.ServeHTTP(w, r)
+					})
 				})
 			}},
 		}
 	})
+	srv.Client().Get(t, "/lost").Want(t, 500)
 	r := srv.Client().Get(t, "/blocked/").Want(t, 403)
 	if string(r.Body) != "Blocked by a" || r.Header.Get("X-Response") != "" {
 		t.Errorf("%s %v", r.Body, r.Header)
@@ -430,27 +435,27 @@ func TestMiddleware(t *testing.T) {
 	t.Parallel()
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error {
-			if r.Path == "/files/{id}" && r.Query["token"] != "t" {
+			if r.Path == "/files/{id}" && r.Query.Get("token") != "t" {
 				t.Error("a hook ran before the middleware")
 			}
 			return nil
 		}
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: "file", Methods: []string{"GET"}, Path: "/files/{id}"},
+		reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: "file", Methods: []string{"GET"}, Path: "/files/{id}"},
 			func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (string, error) {
 				return r.Params["id"], nil
 			}))
-		reg.Middleware("/files/*", func(_ context.Context, r *betterauth.Request) error {
+		reg.Middleware(betterauth.Paths("/files/*"), func(_ context.Context, r *betterauth.Request) error {
 			if r.Path != "/files/1" || r.Endpoint().Name != "file" {
 				t.Error(r.Path, r.Endpoint())
 			}
-			switch r.Query["token"] {
+			switch r.Query.Get("token") {
 			case "t":
 				return nil
 			case "old":
 				return betterauth.Redirect("/refresh")
 			}
-			return betterauth.ErrInvalidToken.With(401)
+			return betterauth.ErrInvalidToken.WithStatus(401)
 		})
 	}))
 	srv.Client().Get(t, "/files/1").WantError(t, 401, betterauth.ErrInvalidToken)
@@ -465,12 +470,12 @@ func TestMiddleware(t *testing.T) {
 
 func TestExposedHeaders(t *testing.T) {
 	t.Parallel()
-	challenge := betterauth.Status(401, "no token").
+	challenge := betterauth.StatusError(401, "no token").
 		WithHeader("WWW-Authenticate", "Bearer").WithHeader("Access-Control-Expose-Headers", "WWW-Authenticate, x-request-id")
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error { r.ExposeHeaders("X-Request-Id"); return nil }
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(pipeEndpoint("/protected", func(_ context.Context, r *betterauth.Request) (any, error) {
+		reg.Endpoint(pipeEndpoint("/protected", func(_ context.Context, r *betterauth.Request) (any, error) {
 			r.ExposeHeaders("Set-Auth-Token")
 			return nil, challenge
 		}))
@@ -523,9 +528,9 @@ func TestResultTypes(t *testing.T) {
 	}
 	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) {
 		for path, res := range results {
-			reg.Endpoints(pipeEndpoint(path, func(context.Context, *betterauth.Request) (any, error) { return res.value, nil }))
+			reg.Endpoint(pipeEndpoint(path, func(context.Context, *betterauth.Request) (any, error) { return res.value, nil }))
 		}
-		reg.Endpoints(pipeEndpoint("/invalid", func(context.Context, *betterauth.Request) (any, error) { return func() {}, nil }))
+		reg.Endpoint(pipeEndpoint("/invalid", func(context.Context, *betterauth.Request) (any, error) { return func() {}, nil }))
 	}))
 	for path, want := range results {
 		r := srv.Client().Get(t, path).Want(t, 200)
@@ -539,10 +544,10 @@ func TestResultTypes(t *testing.T) {
 func TestNoStore(t *testing.T) {
 	t.Parallel()
 	add := func(reg *betterauth.Registry, name string, noStore bool, use ...betterauth.Middleware) {
-		reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{"GET"}, Path: "/" + name, NoStore: noStore, Use: use},
+		reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{"GET"}, Path: "/" + name, NoStore: noStore, Use: use},
 			func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (string, error) {
-				if r.Query["fail"] != nil {
-					return "", betterauth.ErrInvalidToken.With(400)
+				if r.Query.Has("fail") {
+					return "", betterauth.ErrInvalidToken.WithStatus(400)
 				}
 				return "token", nil
 			}))
@@ -550,7 +555,7 @@ func TestNoStore(t *testing.T) {
 	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) {
 		add(reg, "token", true)
 		add(reg, "plain", false)
-		add(reg, "refused", true, func(context.Context, *betterauth.Request) error { return betterauth.ErrInvalidToken.With(401) })
+		add(reg, "refused", true, func(context.Context, *betterauth.Request) error { return betterauth.ErrInvalidToken.WithStatus(401) })
 	}))
 	for path, want := range map[string]string{"/token": "no-store", "/token?fail=1": "no-store", "/plain": "", "/refused": ""} {
 		h := srv.Client().Get(t, path).Header
@@ -571,7 +576,7 @@ func TestCall(t *testing.T) {
 	greet := betterauth.NewEndpoint(betterauth.Spec{Name: "greet", Methods: []string{"POST"}, Path: "/greet"},
 		func(_ context.Context, r *betterauth.Request, in *input) (*output, error) {
 			if in.Name == "x" {
-				return nil, betterauth.ErrInvalidUser.With(422).WithHeader("X-Err", "1")
+				return nil, betterauth.ErrInvalidUser.WithStatus(422).WithHeader("X-Err", "1")
 			}
 			return &output{in.Name}, r.SetCookie(pipeCookie("greeted", in.Name))
 		})
@@ -590,7 +595,7 @@ func TestCall(t *testing.T) {
 			}
 			return nil
 		}
-	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoints(greet, internal, withRequest) }))
+	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoint(greet, internal, withRequest) }))
 
 	if _, err := betterauth.NewEndpoint(betterauth.Spec{Name: "loose"}, func(context.Context, *betterauth.Request, *betterauth.None) (betterauth.None, error) {
 		return betterauth.None{}, nil
@@ -659,7 +664,7 @@ func TestNestedCalls(t *testing.T) {
 			case "redirect":
 				return nil, betterauth.Redirect("https://client.example.com/cb")
 			case "refuse":
-				return nil, betterauth.ErrInvalidToken.With(401).WithHeader("Set-Cookie", "error=1")
+				return nil, betterauth.ErrInvalidToken.WithStatus(401).WithHeader("Set-Cookie", "error=1")
 			}
 			return &pipeResult{"client": in.Client, "cookie": r.Cookie("a"), "path": r.Path}, nil
 		})
@@ -686,7 +691,7 @@ func TestNestedCalls(t *testing.T) {
 			return hooks.Record(ctx, r.Path)
 		}
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(inner,
+		reg.Endpoint(inner,
 			outer("invoke", func(ctx context.Context, r *betterauth.Request, in resumeInput) (*pipeResult, error) {
 				return inner.Invoke(ctx, r, &in)
 			}),
@@ -731,10 +736,10 @@ func TestOnError(t *testing.T) {
 	t.Parallel()
 	bug := errors.New("table user does not exist")
 	fail := pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(
+		reg.Endpoint(
 			pipeEndpoint("/fail", func(context.Context, *betterauth.Request) (any, error) { return nil, bug }),
 			pipeEndpoint("/refuse", func(context.Context, *betterauth.Request) (any, error) {
-				return nil, betterauth.ErrInvalidToken.With(400)
+				return nil, betterauth.ErrInvalidToken.WithStatus(400)
 			}),
 			pipeEndpoint("/wait", func(ctx context.Context, _ *betterauth.Request) (any, error) { return nil, ctx.Err() }),
 			pipeEndpoint("/move", func(context.Context, *betterauth.Request) (any, error) { return nil, betterauth.Redirect("/x") }),
@@ -816,8 +821,8 @@ func TestErrorCause(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("connection to 10.0.0.1 refused")
 	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(pipeEndpoint("/fail", func(context.Context, *betterauth.Request) (any, error) {
-			return nil, betterauth.ErrFailedToGetSession.With(500).Because(cause)
+		reg.Endpoint(pipeEndpoint("/fail", func(context.Context, *betterauth.Request) (any, error) {
+			return nil, betterauth.ErrFailedToGetSession.WithStatus(500).Because(cause)
 		}))
 	}))
 	r := srv.Client().Get(t, "/fail").WantError(t, 500, betterauth.ErrFailedToGetSession)
@@ -837,12 +842,13 @@ func TestRequestsAreIsolated(t *testing.T) {
 	type key struct{}
 	started, release := make(chan struct{}), make(chan struct{})
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
-		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"*.example.com"}, Protocol: "https"}
-		c.TrustedOriginsFunc = func(_ context.Context, r *http.Request) ([]string, error) {
-			if r == nil {
+		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"*.example.com"}, Protocol: "https"}
+		c.TrustedOriginsFunc = func(ctx context.Context) ([]string, error) {
+			r, _ := betterauth.RequestFrom(ctx)
+			if r.HTTP == nil {
 				return nil, nil
 			}
-			return []string{"https://" + r.Host + ".partner.test"}, nil
+			return []string{"https://" + r.HTTP.Host + ".partner.test"}, nil
 		}
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error {
 			tenant := r.HTTP.Header.Get("X-Tenant")
@@ -867,12 +873,14 @@ func TestRequestsAreIsolated(t *testing.T) {
 			return nil
 		}
 	}, pipeWith(func(reg *betterauth.Registry) {
-		reg.OnRequest(func(_ context.Context, r *http.Request) (*http.Request, *betterauth.Response, error) {
-			if r.Host == "slow.example.com" {
-				close(started)
-				<-release
-			}
-			return nil, nil, nil
+		reg.Wrap(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host == "slow.example.com" {
+					close(started)
+					<-release
+				}
+				next.ServeHTTP(w, r)
+			})
 		})
 	}))
 	check := func(tenant string) {
@@ -907,12 +915,12 @@ func TestBodies(t *testing.T) {
 	}
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) { c.Advanced.MaxBodyBytes = 200 }, pipeWith(func(reg *betterauth.Registry) {
 		for name, media := range map[string][]string{"json": nil, "form": {"application/x-www-form-urlencoded", "application/json"}, "scim": {"application/scim+json"}, "multipart": {"multipart/form-data"}, "text": {"text/plain"}} {
-			reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{"POST"}, Path: "/" + name, MediaTypes: media},
+			reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{"POST"}, Path: "/" + name, MediaTypes: media},
 				func(_ context.Context, r *betterauth.Request, in *input) (string, error) {
 					return in.Name + "|" + string(r.RawBody()), nil
 				}))
 		}
-		reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: "raw", Methods: []string{"POST"}, Path: "/raw", IgnoreBody: true},
+		reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: "raw", Methods: []string{"POST"}, Path: "/raw", IgnoreBody: true},
 			func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (string, error) {
 				return string(r.RawBody()), nil
 			}))
@@ -982,7 +990,7 @@ func TestRequestCookieWithoutHeader(t *testing.T) {
 	})
 	pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error { r.SetRequestCookie("a", "b"); return nil }
-	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoints(read) }))
+	}, pipeWith(func(reg *betterauth.Registry) { reg.Endpoint(read) }))
 	given := http.Header{"X": {"1"}}
 	for _, opts := range [][]betterauth.CallOption{nil, {betterauth.WithHeader(given)}} {
 		if out, err := read.Call(t.Context(), betterauth.None{}, opts...); err != nil || out != "ba=b" {
@@ -1006,7 +1014,7 @@ func TestSetNewSession(t *testing.T) {
 			return nil
 		}
 		c.Hooks.After = func(_ context.Context, r *betterauth.Request) error {
-			if r.NewSession() != s {
+			if got := r.NewSession(); got == nil || got.User.ID != s.User.ID || got.Method != "" {
 				t.Error("the new session is lost")
 			}
 			r.SetNewSession(nil)

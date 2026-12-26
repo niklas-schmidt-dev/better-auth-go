@@ -77,7 +77,7 @@ func TestWebhookRefuses(t *testing.T) {
 func TestWebhookWithoutSecret(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[string]*betterauth.Error{"": stripe.ErrWebhookSecretNotFound, " ": stripe.ErrInvalidEvent} {
-		a := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+		a := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 			c.Plugins = append(c.Plugins, stripe.New(stripe.Config{Client: client(newFake()), WebhookSecret: value}))
 		})
 		res := a.Client().Post(t, "/stripe/webhook", betterauthtest.Raw{Data: "{}"}, betterauthtest.WithHeader("Stripe-Signature", stripeapi.SignPayload([]byte("{}"), value, time.Now())))
@@ -112,14 +112,14 @@ func TestWebhookElsewhere(t *testing.T) {
 	send := func(signature string) error {
 		req := httptest.NewRequestWithContext(t.Context(), "POST", "/hooks/stripe", strings.NewReader(string(body)))
 		req.Header.Set("Stripe-Signature", signature)
-		_, err := a.billing.StripeWebhook.Call(t.Context(), betterauth.None{}, betterauth.WithRequest(req))
+		_, err := a.billing.API.StripeWebhook.Call(t.Context(), betterauth.None{}, betterauth.WithRequest(req))
 		return err
 	}
 	if err := send(stripeapi.SignPayload(body, secret, time.Now())); err != nil || events.Len() != 1 {
 		t.Errorf("the event is refused: %v", err)
 	}
 	wantError(t, send("t=1,v1=00"), http.StatusBadRequest, stripe.ErrInvalidEvent)
-	_, err := a.billing.StripeWebhook.Call(t.Context(), betterauth.None{})
+	_, err := a.billing.API.StripeWebhook.Call(t.Context(), betterauth.None{})
 	wantError(t, err, http.StatusBadRequest, stripe.ErrInvalidRequestBody)
 }
 

@@ -102,13 +102,13 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 		return nil, err
 	}
 
-	user, err := p.auth.Users.Get(ctx, grant.UserID)
+	user, err := p.Auth().Users.Get(ctx, grant.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, badRequest("invalid_user", "missing user, user may have been deleted")
 	} else if err != nil {
 		return nil, err
 	}
-	session, err := p.auth.DB().First[betterauth.Session](ctx, db.Eq("id", grant.SessionID))
+	session, err := p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", grant.SessionID))
 	if errors.Is(err, db.ErrNotFound) || err == nil && session.ExpiresAt.Before(time.Now()) {
 		return nil, badRequest(codeInvalidRequest, "session no longer exists")
 	} else if err != nil {
@@ -133,7 +133,7 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 		return nil, err
 	}
 	take := func(ctx context.Context) error {
-		v, err := p.auth.Verifications.Take(ctx, codeID)
+		v, err := p.Auth().Verifications.Take(ctx, codeID)
 		if errors.Is(err, db.ErrNotFound) || err == nil && v.ID != found.rowID {
 			return errCodeTaken
 		}
@@ -173,7 +173,7 @@ func (p *Plugin) findCode(ctx context.Context, code string) (*foundCode, error) 
 	if err != nil {
 		return nil, err
 	}
-	v, err := p.auth.Verifications.Get(ctx, id)
+	v, err := p.Auth().Verifications.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) || err == nil && v.ExpiresAt.Before(time.Now()) {
 		return nil, p.refuseCode(ctx, id)
 	}
@@ -190,10 +190,10 @@ func (p *Plugin) findCode(ctx context.Context, code string) (*foundCode, error) 
 // refuseCode refuses a code that is unknown, expired or used. Tokens issued for
 // it are revoked, since somebody else may have got them (RFC 6749 §4.1.2).
 func (p *Plugin) refuseCode(ctx context.Context, codeID string) error {
-	conn, of := p.auth.DB(), db.Eq("authorizationCodeId", codeID)
+	conn, of := p.Auth().DB(), db.Eq("authorizationCodeId", codeID)
 	report := func(err error) {
 		if err != nil {
-			p.auth.Logger().ErrorContext(ctx, "failed to revoke the tokens of a replayed authorization code", "error", err)
+			p.Auth().Logger().ErrorContext(ctx, "failed to revoke the tokens of a replayed authorization code", "error", err)
 		}
 	}
 	_, err := conn.Delete[AccessToken](ctx, of)

@@ -37,7 +37,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 	return &SignInResult{URL: target, Redirect: true}, nil
 }
 
-var errDomainNotVerified = betterauth.Status(http.StatusUnauthorized, "Provider domain has not been verified")
+var errDomainNotVerified = betterauth.StatusError(http.StatusUnauthorized, "Provider domain has not been verified")
 
 // choose finds the provider for a sign-in and the protocol to use.
 func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protocol, error) {
@@ -96,7 +96,7 @@ func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protoc
 		return nil, 0, err
 	}
 	if provider == nil {
-		return nil, 0, betterauth.Status(http.StatusNotFound, "No provider found for the issuer")
+		return nil, 0, betterauth.StatusError(http.StatusNotFound, "No provider found for the issuer")
 	}
 
 	hasOIDC, hasSAML := provider.OIDCConfig != nil && *provider.OIDCConfig != "", provider.SAMLConfig != nil && *provider.SAMLConfig != ""
@@ -151,11 +151,11 @@ func (p *Plugin) authorizationURL(ctx context.Context, r *betterauth.Request, pr
 	}
 	st.ServerData = map[string]any{referenceKey: ref}
 	if st.CallbackURL == "" {
-		if st.CallbackURL = p.auth.Config().BaseURL; st.CallbackURL == "" {
-			return "", betterauth.ErrCallbackURLRequired.With(http.StatusBadRequest)
+		if st.CallbackURL = p.Auth().Config().BaseURL; st.CallbackURL == "" {
+			return "", betterauth.ErrCallbackURLRequired.WithStatus(http.StatusBadRequest)
 		}
 	}
-	if err := r.SaveOAuthState(ctx, st, betterauth.OAuthStateOptions{}); err != nil {
+	if err := r.OAuth().Save(ctx, st, betterauth.OAuthStateOptions{}); err != nil {
 		return "", err
 	}
 	req.State = st.State
@@ -179,7 +179,7 @@ func (p *Plugin) authorizationURL(ctx context.Context, r *betterauth.Request, pr
 // relayState are the options for the state of SAML flows. The browser posts the
 // answer from the site of the identity provider, so it does not send the cookie.
 // The signature of the answer and the request it refers to take its place.
-var relayState = betterauth.OAuthStateOptions{Cookie: "relay_state", SkipCookieCheck: true}
+var relayState = betterauth.OAuthStateOptions{Cookie: "relay_state", DisableCookieCheck: true}
 
 // requestRecord remembers a request that was sent, under its id.
 type requestRecord struct {
@@ -221,7 +221,7 @@ func (p *Plugin) startSAML(ctx context.Context, r *betterauth.Request, provider 
 		CallbackURL: in.CallbackURL, ErrorURL: in.ErrorCallbackURL, NewUserURL: in.NewUserCallbackURL, RequestSignUp: in.RequestSignUp,
 		ServerData: map[string]any{referenceKey: ref},
 	}
-	if err := r.SaveOAuthState(ctx, st, relayState); err != nil {
+	if err := r.OAuth().Save(ctx, st, relayState); err != nil {
 		return "", err
 	}
 	sp, idp, err := p.entities(r, provider.ProviderID, c, false)
@@ -241,6 +241,6 @@ func (p *Plugin) startSAML(ctx context.Context, r *betterauth.Request, provider 
 	if err != nil {
 		return "", err
 	}
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: requestPrefix + req.ID, Value: string(record), ExpiresAt: expires})
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: requestPrefix + req.ID, Value: string(record), ExpiresAt: expires})
 	return req.URL, vetoed(err)
 }

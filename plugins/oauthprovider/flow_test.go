@@ -22,7 +22,7 @@ import (
 
 // signInBody signs the test user in on the page u.
 func signInBody(u *url.URL) map[string]any {
-	return map[string]any{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password, "oauth_query": u.RawQuery}
+	return map[string]any{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password, "oauth_query": u.RawQuery}
 }
 
 // result decodes the answer for a script.
@@ -246,14 +246,14 @@ func TestPrompts(t *testing.T) {
 		wantQuery(t, u, params{"error": "account_selection_required", "state": "state-1", "iss": e.BaseURL})
 	})
 	t.Run("login consent", func(t *testing.T) {
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		u := wantPage(t, e.open(t, b, c, params{"prompt": "login consent"}), "/login")
 		u = wantPage(t, result(t, b.Post(t, "/sign-in/email", signInBody(u))), "/consent")
 		wantQuery(t, u, params{"prompt": "consent"})
 		wantPage(t, consent(t, b, u, nil), callback)
 	})
 	t.Run("consent instead of login", func(t *testing.T) {
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		time.Sleep(2 * time.Millisecond) // a session of the same millisecond counts as new
 		u := wantPage(t, e.open(t, b, c, params{"prompt": "login consent"}), "/login")
 		// The session is that of before.
@@ -303,7 +303,7 @@ func withOrganizations(t *testing.T, once bool) (*env, *organization.Plugin, fun
 		}
 	}, options{plugins: []betterauth.Plugin{org}})
 	create := func(slug string) string {
-		o, err := org.CreateOrganization.Call(t.Context(), organization.CreateOrganizationInput{Name: slug, Slug: slug, UserID: e.userID(t)})
+		o, err := org.API.CreateOrganization.Call(t.Context(), organization.CreateOrganizationInput{Name: slug, Slug: slug, UserID: e.userID(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +333,7 @@ func TestPostLogin(t *testing.T) {
 
 	t.Run("select and consent", func(t *testing.T) {
 		t.Parallel()
-		b, c := e.SignedIn(t), e.client(t, needsConsent)
+		b, c := e.SignIn(t), e.client(t, needsConsent)
 		u := wantPage(t, e.open(t, b, c, change), "/select-organization")
 		wantQuery(t, u, params{"client_id": c.ClientID, "scope": "openid org:read", "state": "state-1"})
 		activate(t, b, first, nil)
@@ -360,7 +360,7 @@ func TestPostLogin(t *testing.T) {
 	})
 	t.Run("without a selection", func(t *testing.T) {
 		t.Parallel()
-		b, c := e.SignedIn(t), e.client(t, needsConsent)
+		b, c := e.SignIn(t), e.client(t, needsConsent)
 		u := wantPage(t, e.open(t, b, c, change), "/select-organization")
 		wantError(t, b.Post(t, "/oauth2/continue", map[string]any{"postLogin": true, "oauth_query": u.RawQuery}), 400, "set_organization", "")
 	})
@@ -370,24 +370,24 @@ func TestPostLogin(t *testing.T) {
 		t.Parallel()
 		e, _, create := withOrganizations(t, true)
 		id := create("first")
-		b, c := e.SignedIn(t), e.client(t, needsConsent)
+		b, c := e.SignIn(t), e.client(t, needsConsent)
 		u := wantPage(t, e.open(t, b, c, change), "/select-organization")
 		u = wantPage(t, result(t, activate(t, b, id, u)), "/consent")
 		wantQuery(t, u, params{"client_id": c.ClientID, "scope": "openid org:read", "state": "state-1"})
 		wantPage(t, consent(t, b, u), callback)
 		// Another session has not selected one.
-		wantPage(t, e.open(t, e.SignedIn(t), c, change), "/select-organization")
+		wantPage(t, e.open(t, e.SignIn(t), c, change), "/select-organization")
 	})
 	t.Run("consent cannot skip the step", func(t *testing.T) {
 		t.Parallel()
-		b, c := e.SignedIn(t), e.client(t, needsConsent)
+		b, c := e.SignIn(t), e.client(t, needsConsent)
 		activate(t, b, first, nil)
 		u := wantPage(t, e.open(t, b, c, change), "/select-organization")
 		wantQuery(t, wantPage(t, consent(t, b, u), "/select-organization"), params{"code": ""})
 	})
 	t.Run("mark of another session", func(t *testing.T) {
 		t.Parallel()
-		a, b, c := e.SignedIn(t), e.SignedIn(t), e.client(t, needsConsent)
+		a, b, c := e.SignIn(t), e.SignIn(t), e.client(t, needsConsent)
 		activate(t, a, first, nil)
 		activate(t, b, first, nil)
 		u := wantPage(t, proceed(t, a, wantPage(t, e.open(t, a, c, change), "/select-organization")), "/consent")
@@ -395,13 +395,13 @@ func TestPostLogin(t *testing.T) {
 	})
 	t.Run("without interaction", func(t *testing.T) {
 		t.Parallel()
-		b, c := e.SignedIn(t), e.client(t)
+		b, c := e.SignIn(t), e.client(t)
 		u := wantPage(t, e.open(t, b, c, params{"scope": "openid org:read", "prompt": "none"}), callback)
 		wantQuery(t, u, params{"error": "interaction_required", "state": "state-1", "iss": e.BaseURL})
 	})
 	t.Run("not needed", func(t *testing.T) {
 		t.Parallel()
-		wantPage(t, e.open(t, e.SignedIn(t), e.client(t), nil), callback)
+		wantPage(t, e.open(t, e.SignIn(t), e.client(t), nil), callback)
 	})
 }
 
@@ -637,7 +637,7 @@ func TestInterop(t *testing.T) {
 			network.Handle("op.example.com", op.Auth)
 			rp := betterauthtest.New(t, func(c *betterauth.Config) {
 				c.BaseURL, c.HTTPClient = app, network.Client()
-				c.Plugins = append(c.Plugins, genericoauth.New(pc))
+				c.Plugins = append(c.Plugins, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{pc}}))
 			})
 			b := rp.Client()
 			at := b.Post(t, "/sign-in/social", map[string]any{"provider": "op", "callbackURL": "/success"}).Want(t, 200).Decode[map[string]any](t)["url"].(string)

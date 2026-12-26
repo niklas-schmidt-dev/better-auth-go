@@ -21,19 +21,16 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
-	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // Config configures the plugin.
 type Config struct {
 	// Provider checks the tokens. It is required.
 	Provider Provider
-	// Paths are the endpoints to protect. A path may contain the wildcards of
+	// Paths are the endpoints to protect, with the wildcards of
 	// netx.Glob, as in "/sign-in/*". The default is sign-up and sign-in with
 	// email, and the request to reset a password.
 	Paths []string
@@ -90,10 +87,10 @@ const (
 
 // Plugin is the captcha plugin. Create it with [New].
 type Plugin struct {
-	config Config
-	auth   *betterauth.Auth
-	exact  []string
-	globs  []*netx.Glob
+	betterauth.Base
+
+	config   Config
+	protects betterauth.Matcher
 }
 
 // New returns the plugin. A value belongs to one server.
@@ -109,10 +106,6 @@ func (*Plugin) ID() string { return "captcha" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
-	p.auth = reg.Auth()
 	if p.config.Provider == nil {
 		return errors.New("Provider is required")
 	}
@@ -121,47 +114,53 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 			return err
 		}
 	}
-	for _, path := range p.config.Paths {
-		if strings.Contains(path, "*") {
-			p.globs = append(p.globs, netx.ParseGlob(path))
-		} else {
-			p.exact = append(p.exact, path)
-		}
-	}
+	p.protects = betterauth.Paths(p.config.Paths...)
 	reg.Errors(ErrVerificationFailed, ErrMissingResponse, ErrUnknown)
-	reg.OnRequest(p.intercept)
+	reg.Wrap(p.wrap)
 	return nil
 }
 
-func (p *Plugin) protects(path string) bool {
-	return slices.Contains(p.exact, path) || slices.ContainsFunc(p.globs, func(g *netx.Glob) bool { return g.Match(path) })
+// wrap lets only requests with a solved challenge reach the protected paths.
+func (p *Plugin) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r, ok := betterauth.RequestFrom(req.Context())
+		if !ok || !p.protects(r) {
+			next.ServeHTTP(w, req)
+			return
+		}
+		refusal, status := p.check(req, r)
+		if refusal == nil {
+			next.ServeHTTP(w, req)
+			return
+		}
+		res, err := betterauth.JSON(status, struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		}{refusal.Message, refusal.Code})
+		if err != nil {
+			p.Auth().ServeError(w, req, err)
+			return
+		}
+		res.ServeHTTP(w, req)
+	})
 }
 
-func (p *Plugin) intercept(ctx context.Context, req *http.Request) (*http.Request, *betterauth.Response, error) {
-	r, ok := betterauth.RequestFrom(ctx)
-	if !ok || !p.protects(r.Path) {
-		return nil, nil, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (p *Plugin) check(req *http.Request, r *betterauth.Request) (refusal *betterauth.Error, status int) {
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
 	defer cancel()
 	err := p.config.Provider.Check(ctx, &Attempt{
-		Request: req, Token: req.Header.Get(header), ClientIP: r.ClientIP(), Client: p.auth.HTTPClient(),
+		Request: req, Token: req.Header.Get(header), ClientIP: r.ClientIP(), Client: p.Auth().HTTPClient(),
 	})
 	if err == nil {
-		return nil, nil, nil
+		return nil, 0
 	}
-	refusal, status := ErrUnknown, http.StatusInternalServerError
 	if rejection, ok := errors.AsType[*Rejection](err); ok {
-		p.auth.Logger().WarnContext(ctx, "captcha verification failed", append([]any{"path", r.Path, "reason", rejection.Reason}, rejection.Details...)...)
-		refusal, status = ErrVerificationFailed, http.StatusForbidden
-	} else if errors.Is(err, ErrMissingResponse) {
-		refusal, status = ErrMissingResponse, http.StatusBadRequest
-	} else {
-		p.auth.Logger().ErrorContext(ctx, "the captcha could not be checked", "path", r.Path, "error", err)
+		p.Auth().Logger().WarnContext(ctx, "captcha verification failed", append([]any{"path", r.Path, "reason", rejection.Reason}, rejection.Details...)...)
+		return ErrVerificationFailed, http.StatusForbidden
 	}
-	res, err := betterauth.JSON(status, struct {
-		Message string `json:"message"`
-		Code    string `json:"code"`
-	}{refusal.Message, refusal.Code})
-	return nil, res, err
+	if errors.Is(err, ErrMissingResponse) {
+		return ErrMissingResponse, http.StatusBadRequest
+	}
+	p.Auth().Logger().ErrorContext(ctx, "the captcha could not be checked", "path", r.Path, "error", err)
+	return ErrUnknown, http.StatusInternalServerError
 }

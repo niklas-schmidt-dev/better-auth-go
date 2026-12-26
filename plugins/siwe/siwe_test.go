@@ -32,7 +32,7 @@ func config() siwe.Config {
 
 func newServer(t *testing.T, c siwe.Config, more ...func(*betterauth.Config)) *betterauthtest.Instance {
 	t.Helper()
-	return betterauthtest.Options{NoTestUser: true}.New(t, append([]func(*betterauth.Config){func(cfg *betterauth.Config) {
+	return betterauthtest.Options{DisableTestUser: true}.New(t, append([]func(*betterauth.Config){func(cfg *betterauth.Config) {
 		cfg.Plugins = append(cfg.Plugins, siwe.New(c))
 	}}, more...)...)
 }
@@ -455,7 +455,7 @@ func TestFailures(t *testing.T) {
 	t.Run("user is refused", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, required, func(c *betterauth.Config) {
-			c.User.Validate = func(_ context.Context, _ *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 				if src.Method != "siwe" {
 					t.Errorf("method %q", src.Method)
 				}

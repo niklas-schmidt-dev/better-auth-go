@@ -24,7 +24,7 @@ const secret = "a-secret-that-is-long-enough-for-the-command-line"
 type project struct {
 	db     *sql.DB
 	config betterauth.Config
-	// plugins returns those of one server. Some cannot be used twice.
+	// plugins returns those of one server.
 	plugins func() []betterauth.Plugin
 
 	// Without a terminal and variables by default.
@@ -45,11 +45,21 @@ func newProject(t *testing.T, change ...func(*betterauth.Config)) *project {
 		}
 	})
 	p := &project{db: pool, env: map[string]string{}, config: betterauth.Config{
-		BaseURL: "http://localhost:3000", Secret: secret, Database: sqlite.New(pool), Logger: slog.New(slog.DiscardHandler),
-		EmailPassword: betterauth.EmailPassword{Enabled: true},
+		BaseURL: "http://localhost:3000", Secret: secret, Database: sqlite.New(pool, sqlite.Options{}), Logger: slog.New(slog.DiscardHandler),
+		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true},
 	}}
 	for _, f := range change {
 		f(&p.config)
+	}
+	if len(p.config.Plugins) > 0 { // a plugin value belongs to one server
+		p.plugins = func() []betterauth.Plugin {
+			c := p.config
+			c.Plugins = nil
+			for _, f := range change {
+				f(&c)
+			}
+			return c.Plugins
+		}
 	}
 	return p
 }

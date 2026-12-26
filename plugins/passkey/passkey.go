@@ -18,6 +18,7 @@
 package passkey
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -227,8 +228,8 @@ var (
 	ErrUnknown                 = betterauth.NewError("UNKNOWN_ERROR", "Unknown error")
 )
 
-// Plugin is the passkey plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	RegistrationOptions   *betterauth.Endpoint[RegistrationOptionsInput, *CreationOptions]
 	VerifyRegistration    *betterauth.Endpoint[VerifyRegistrationInput, *RegistrationResult]
 	AuthenticationOptions *betterauth.Endpoint[betterauth.None, *RequestOptions]
@@ -237,9 +238,15 @@ type Plugin struct {
 	List   *betterauth.Endpoint[betterauth.None, []Passkey]
 	Delete *betterauth.Endpoint[DeleteInput, betterauth.StatusResult]
 	Update *betterauth.Endpoint[UpdateInput, UpdateResult]
+}
+
+// Plugin is the passkey plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 	// ownOrigins is false if the base URL can be that of any tenant, see
 	// Config.Origins.
 	ownOrigins bool
@@ -248,34 +255,28 @@ type Plugin struct {
 
 // New returns the plugin, which belongs to one server. Mistakes in the
 // configuration are reported by betterauth.New.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.ChallengeCookie = cmp.Or(c.ChallengeCookie, "better-auth-passkey")
+	c.Selection.ResidentKey = cmp.Or(c.Selection.ResidentKey, Preferred)
+	c.Selection.UserVerification = cmp.Or(c.Selection.UserVerification, Preferred)
+	p := &Plugin{config: c}
+	p.addEndpoints()
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "passkey" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
-	p.auth = reg.Auth()
 	c := &p.config
 	if c.RPName == "" {
-		c.RPName = p.auth.Config().AppName
-	}
-	if c.ChallengeCookie == "" {
-		c.ChallengeCookie = "better-auth-passkey"
-	}
-	if c.Selection.ResidentKey == "" {
-		c.Selection.ResidentKey = Preferred
-	}
-	if c.Selection.UserVerification == "" {
-		c.Selection.UserVerification = Preferred
+		c.RPName = p.Auth().Config().AppName
 	}
 	if err := c.check(); err != nil {
 		return err
 	}
-	p.ownOrigins = !covers(p.auth.Config().DynamicBaseURL, c.RPID)
+	p.ownOrigins = !covers(p.Auth().Config().DynamicBaseURL, c.RPID)
 
 	reg.Tables(db.TableOf[Passkey]())
 	reg.TableOptions(Passkey{}.TableKey(), c.Table)
@@ -284,10 +285,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		ErrResolvedUserInvalid, ErrPreviouslyRegistered, ErrRegistrationCancelled, ErrAuthenticationCancelled, ErrUnknown)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: p.forgetUser}})
 	reg.OnInit(func(context.Context) (err error) {
-		p.extra, err = p.auth.DB().ExtraColumns[Passkey]()
+		p.extra, err = p.Auth().DB().ExtraColumns[Passkey]()
 		return err
 	})
-	p.addEndpoints(reg)
+	reg.Endpoints(&p.API)
 	return nil
 }
 
@@ -316,55 +317,54 @@ func (c *Config) check() error {
 	return errors.Join(errs...)
 }
 
-func (p *Plugin) addEndpoints(reg *betterauth.Registry) {
+func (p *Plugin) addEndpoints() {
 	get, post := []string{http.MethodGet}, []string{http.MethodPost}
-	signedIn := []betterauth.Middleware{betterauth.RequireSession}
-	recently := []betterauth.Middleware{betterauth.RequireStoredSession, betterauth.RequireFreshSession}
+	signedIn := []betterauth.Middleware{betterauth.NeedSession}
+	recently := []betterauth.Middleware{betterauth.NeedStoredSession, betterauth.NeedFreshSession}
 	if p.config.Registration.AllowSignedOut {
 		recently = nil
 	}
-	p.RegistrationOptions = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RegistrationOptions = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "generatePasskeyRegistrationOptions", Methods: get, Path: "/passkey/generate-register-options", Use: recently,
 		Doc: betterauth.Doc{Description: "Generate registration options for a new passkey"},
 	}, p.registrationOptions)
-	p.AuthenticationOptions = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.AuthenticationOptions = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "generatePasskeyAuthenticationOptions", Methods: get, Path: "/passkey/generate-authenticate-options",
 		Doc: betterauth.Doc{OperationID: "passkeyGenerateAuthenticateOptions", Description: "Generate authentication options for a passkey"},
 	}, p.authenticationOptions)
-	p.VerifyRegistration = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.VerifyRegistration = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyPasskeyRegistration", Methods: post, Path: "/passkey/verify-registration", Use: recently,
 		Doc: betterauth.Doc{
 			OperationID: "passkeyVerifyRegistration", Description: "Verify registration of a new passkey",
 			Errors: map[int]string{http.StatusBadRequest: "Bad request"},
 		},
 	}, p.verifyRegistration)
-	p.VerifyAuthentication = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.VerifyAuthentication = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyPasskeyAuthentication", Methods: post, Path: "/passkey/verify-authentication",
 		Doc: betterauth.Doc{OperationID: "passkeyVerifyAuthentication", Description: "Verify authentication of a passkey"},
 	}, p.verifyAuthentication)
-	p.List = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.List = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listPasskeys", Methods: get, Path: "/passkey/list-user-passkeys", Use: signedIn,
 		Doc: betterauth.Doc{Description: "List all passkeys for the authenticated user"},
 	}, p.list)
-	p.Delete = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Delete = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deletePasskey", Methods: post, Path: "/passkey/delete-passkey", Use: signedIn,
 		Doc: betterauth.Doc{Description: "Delete a specific passkey"},
 	}, p.delete)
-	p.Update = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Update = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updatePasskey", Methods: post, Path: "/passkey/update-passkey", Use: signedIn,
 		Doc: betterauth.Doc{Description: "Update a specific passkey's name"},
 	}, p.update)
-	reg.Endpoints(p.RegistrationOptions, p.AuthenticationOptions, p.VerifyRegistration, p.VerifyAuthentication, p.List, p.Delete, p.Update)
 }
 
 // forgetUser removes what a database without foreign keys leaves behind.
 func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
-	_, err := p.auth.DB().Delete[Passkey](ctx, db.Eq("userId", u.ID))
+	_, err := p.Auth().DB().Delete[Passkey](ctx, db.Eq("userId", u.ID))
 	return err
 }
 
 func (p *Plugin) passkeysOf(ctx context.Context, userID string) ([]Passkey, error) {
-	return p.auth.DB().Find[Passkey](ctx, db.Eq("userId", userID))
+	return p.Auth().DB().Find[Passkey](ctx, db.Eq("userId", userID))
 }
 
 // public returns a passkey for a response, without hidden columns.
@@ -384,21 +384,21 @@ func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *betterauth.
 // owned loads a passkey of the signed-in user.
 func owned(ctx context.Context, r *betterauth.Request, id string, forbidden *betterauth.Error) (*Passkey, error) {
 	if id == "" {
-		return nil, betterauth.Status(http.StatusBadRequest, "Missing required parameter: id")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "Missing required parameter: id")
 	}
-	pk, err := betterauth.Owned(ctx, r, id, func(pk *Passkey) string { return pk.UserID })
+	pk, err := r.Owned(ctx, id, func(pk *Passkey) string { return pk.UserID })
 	if e, ok := errors.AsType[*betterauth.Error](err); ok {
 		switch e.Status {
 		case http.StatusNotFound:
-			return nil, ErrNotFound.With(http.StatusNotFound)
+			return nil, ErrNotFound.WithStatus(http.StatusNotFound)
 		case http.StatusForbidden:
-			return nil, forbidden.With(http.StatusUnauthorized)
+			return nil, forbidden.WithStatus(http.StatusUnauthorized)
 		}
 	}
 	return pk, err
 }
 
-// DeleteInput is the input of Plugin.Delete.
+// DeleteInput is the input of API.Delete.
 type DeleteInput struct {
 	ID string `json:"id" doc:"The ID of the passkey to delete. Eg: \"some-passkey-id\""`
 }
@@ -408,17 +408,17 @@ func (p *Plugin) delete(ctx context.Context, r *betterauth.Request, in *DeleteIn
 	if err != nil {
 		return betterauth.StatusResult{}, err
 	}
-	_, err = p.auth.DB().Delete[Passkey](ctx, db.Eq("id", pk.ID))
+	_, err = p.Auth().DB().Delete[Passkey](ctx, db.Eq("id", pk.ID))
 	return betterauth.StatusResult{Status: err == nil}, err
 }
 
-// UpdateInput is the input of Plugin.Update.
+// UpdateInput is the input of API.Update.
 type UpdateInput struct {
 	ID   string `json:"id" doc:"The ID of the passkey which will be updated. Eg: \"passkey-id\""`
 	Name string `json:"name" check:"trim,min=1" doc:"The new name which the passkey will be updated to. Eg: \"my-new-passkey-name\""`
 }
 
-// UpdateResult is the output of Plugin.Update.
+// UpdateResult is the output of API.Update.
 type UpdateResult struct {
 	Passkey *Passkey `json:"passkey"`
 }
@@ -428,9 +428,9 @@ func (p *Plugin) update(ctx context.Context, r *betterauth.Request, in *UpdateIn
 	if err != nil {
 		return UpdateResult{}, err
 	}
-	pk, err = p.auth.DB().Update[Passkey](ctx, db.Patch{"name": in.Name}, db.Eq("id", pk.ID))
+	pk, err = p.Auth().DB().Update[Passkey](ctx, db.Patch{"name": in.Name}, db.Eq("id", pk.ID))
 	if errors.Is(err, db.ErrNotFound) {
-		return UpdateResult{}, ErrUpdateFailed.With(http.StatusInternalServerError)
+		return UpdateResult{}, ErrUpdateFailed.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
 		return UpdateResult{}, err

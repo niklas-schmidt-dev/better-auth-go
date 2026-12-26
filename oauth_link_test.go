@@ -43,8 +43,8 @@ func TestImplicitLinking(t *testing.T) {
 		"implicit linking disabled":     {func(c *betterauth.Config) { trustGoogle(c); c.Account.Linking.DisableImplicit = true }, true, true, false, true},
 		"unverified local address okay": {func(c *betterauth.Config) { c.Account.Linking.AllowUnverifiedLocalEmail = true }, false, true, true, true},
 		"trusted per request": {func(c *betterauth.Config) {
-			c.Account.Linking.TrustedProvidersFunc = func(_ context.Context, r *http.Request) ([]string, error) {
-				if r == nil {
+			c.Account.Linking.TrustedProvidersFunc = func(ctx context.Context) ([]string, error) {
+				if r, ok := betterauth.RequestFrom(ctx); !ok || r.HTTP == nil {
 					return nil, errors.New("no request")
 				}
 				return []string{"google"}, nil
@@ -168,7 +168,7 @@ func TestSignInStoreFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var log oauthLog
-			opts := betterauthtest.Options{NoTestUser: true}
+			opts := betterauthtest.Options{DisableTestUser: true}
 			srv := opts.New(t, tt.configure, func(c *betterauth.Config) { c.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
 			if tt.existing {
 				if err := srv.Users.Create(t.Context(), &betterauth.User{Name: "Local", Email: "google-user@example.com", EmailVerified: true}, betterauth.ProvisioningSource{Method: "test"}); err != nil {
@@ -190,7 +190,7 @@ func TestSignInStoreFailures(t *testing.T) {
 	t.Run("update canceled", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) {
-			c.DatabaseHooks.Account.BeforeUpdate = func(context.Context, db.Patch) error { return betterauth.ErrCancelWrite }
+			c.DatabaseHooks.Account.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Account]) error { return betterauth.ErrCancelWrite }
 		})
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/done")
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/failed?error=unable_to_update_account")
@@ -220,7 +220,7 @@ func TestAccountIdentity(t *testing.T) {
 		_, local := oauthLocalUser(t, srv, "orphaned@example.com", true)
 		srv.Google.SetUser(googleUser("orphan", local.Email, nil))
 		orphan := &betterauth.Account{ProviderID: "google", AccountID: "orphan", UserID: "missing-account-owner"}
-		if err := srv.Accounts.Link(t.Context(), orphan); err != nil {
+		if err := srv.Accounts.Create(t.Context(), orphan); err != nil {
 			t.Fatal(err)
 		}
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/failed?error=unable_to_link_account")
@@ -233,7 +233,7 @@ func TestAccountIdentity(t *testing.T) {
 		srv := betterauthtest.New(t)
 		for _, email := range []string{"first@example.com", "second@example.com"} {
 			_, u := oauthLocalUser(t, srv, email, true)
-			if err := srv.Accounts.Link(t.Context(), &betterauth.Account{ProviderID: "google", AccountID: "shared", UserID: u.ID}); err != nil {
+			if err := srv.Accounts.Create(t.Context(), &betterauth.Account{ProviderID: "google", AccountID: "shared", UserID: u.ID}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -290,7 +290,7 @@ func TestLinkSocial(t *testing.T) {
 			for _, direct := range []bool{false, true} {
 				srv := betterauthtest.New(t, tt.configure)
 				srv.Google.SetUser(tt.google)
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				if direct {
 					token, err := srv.Google.IDToken(nil)
 					if err != nil {
@@ -319,7 +319,7 @@ func TestLinkSocial(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.Linking.AllowDifferentEmails = true })
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/done")
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		oauthWant(t, oauthLink(t, srv, browser, "google", nil), "/failed?error=account_already_linked_to_different_user")
 		token, err := srv.Google.IDToken(nil)
 		if err != nil {
@@ -334,7 +334,7 @@ func TestLinkSocial(t *testing.T) {
 	t.Run("several accounts of one provider", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.Linking.AllowDifferentEmails = true })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		for _, sub := range []string{"one", "two", "one"} {
 			srv.Google.SetUser(googleUser(sub, sub+"@example.com", nil))
 			oauthWant(t, oauthLink(t, srv, browser, "google", nil), "/done")
@@ -350,7 +350,7 @@ func TestLinkSocial(t *testing.T) {
 				c.Social = append(c.Social, &oauthStub{id: id, profile: oauth.Profile{Subject: "same", Email: "test@test.com", EmailVerified: true}})
 			}
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		for _, id := range []string{"corp-web", "corp-mobile"} {
 			browser.Post(t, "/link-social", map[string]any{"provider": id, "idToken": map[string]any{"token": "x"}}).Want(t, http.StatusOK)
 			if acc := oauthAccounts(t, srv, oauthUser(t, browser).ID, id); len(acc) != 1 || acc[0].AccountID != "same" {
@@ -383,7 +383,7 @@ func TestLinkSocial(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t)
 		srv.Client().Post(t, "/link-social", map[string]any{"provider": "google"}).Want(t, http.StatusUnauthorized)
-		srv.SignedIn(t).Post(t, "/link-social", map[string]any{"provider": "unknown"}).WantError(t, http.StatusNotFound, betterauth.ErrProviderNotFound)
+		srv.SignIn(t).Post(t, "/link-social", map[string]any{"provider": "unknown"}).WantError(t, http.StatusNotFound, betterauth.ErrProviderNotFound)
 	})
 }
 
@@ -395,7 +395,7 @@ func TestLinkSession(t *testing.T) {
 	t.Run("ends during the redirect", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, different)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		user := oauthUser(t, browser)
 		callback := oauthApprove(t, srv, oauthBegin(t, browser, "/link-social", "google", nil))
 		if err := srv.Sessions.DeleteByUser(t.Context(), user.ID); err != nil {
@@ -409,7 +409,7 @@ func TestLinkSession(t *testing.T) {
 	t.Run("is not in the state", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t, different)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		start := oauthBegin(t, browser, "/link-social", "google", nil)
 		id := "auth-state:" + start.query(t).Get("state")
 		v, err := srv.Verifications.Get(t.Context(), id)
@@ -439,18 +439,18 @@ func TestLinkSession(t *testing.T) {
 				different(c)
 				c.Secrets, c.Database = versions, shared
 				// The signature of the cookie does not survive a rotation.
-				c.Account.SkipStateCookieCheck = true
+				c.Account.DisableStateCookieCheck = true
 			}
 		}
 		before := betterauthtest.New(t, with(old))
-		browser := before.SignedIn(t)
+		browser := before.SignIn(t)
 		user := oauthUser(t, browser)
 		start := oauthBegin(t, browser, "/link-social", "google", nil)
 		v, err := before.Verifications.Get(t.Context(), "auth-state:"+start.query(t).Get("state"))
 		if err != nil || !strings.Contains(v.Value, `"encryptedSessionToken":"$ba$1$`) {
 			t.Fatalf("state %+v, %v", v, err)
 		}
-		after := betterauthtest.Options{NoTestUser: true, NoMigration: true}.New(t, with(current, old))
+		after := betterauthtest.Options{DisableTestUser: true, DisableMigration: true}.New(t, with(current, old))
 		oauthWant(t, after.Client().Open(t, oauthApprove(t, after, start)), "/done")
 		if acc := oauthAccounts(t, after, user.ID, "google"); len(acc) != 1 {
 			t.Errorf("accounts %+v", acc)
@@ -464,7 +464,7 @@ func TestLinkSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		direct := map[string]any{"provider": "google", "idToken": map[string]any{"token": token}}
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		user := oauthUser(t, browser)
 		alive := browser.Clone()
 		alive.Post(t, "/link-social", direct).Want(t, http.StatusOK)
@@ -564,7 +564,7 @@ func TestProfileOfUser(t *testing.T) {
 				srv := betterauthtest.New(t, func(c *betterauth.Config) {
 					c.Account.Linking.UpdateUserInfo, c.Account.Linking.AllowDifferentEmails = update, true
 				})
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				if direct {
 					token, err := srv.Google.IDToken(nil)
 					if err != nil {
@@ -578,7 +578,7 @@ func TestProfileOfUser(t *testing.T) {
 				if update {
 					want = "Google User"
 				}
-				if u := oauthStoredUser(t, srv, betterauthtest.TestUser.Email); u.Name != want || (u.Image != nil) != update {
+				if u := oauthStoredUser(t, srv, betterauthtest.TestUser().Email); u.Name != want || (u.Image != nil) != update {
 					t.Errorf("direct %t, update %t: user %+v", direct, update, u)
 				}
 			}
@@ -586,7 +586,7 @@ func TestProfileOfUser(t *testing.T) {
 	})
 	t.Run("every sign-in", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.New(t, mapped(func(g *social.GoogleConfig) { g.UpdateUserInfoOnSignIn = true }))
+		srv := betterauthtest.New(t, mapped(func(g *social.GoogleConfig) { g.UpdateUserInfo = true }))
 		oauthLocalUser(t, srv, "a@example.com", true)
 		srv.Google.SetUser(googleUser("SUB", "a@example.com", nil))
 		browser := srv.Client()
@@ -604,8 +604,8 @@ func TestProfileOfUser(t *testing.T) {
 	})
 	t.Run("update canceled", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.New(t, oauthGoogle(func(g *social.GoogleConfig) { g.UpdateUserInfoOnSignIn = true }), func(c *betterauth.Config) {
-			c.DatabaseHooks.User.BeforeUpdate = func(context.Context, db.Patch) error { return betterauth.ErrCancelWrite }
+		srv := betterauthtest.New(t, oauthGoogle(func(g *social.GoogleConfig) { g.UpdateUserInfo = true }), func(c *betterauth.Config) {
+			c.DatabaseHooks.User.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.User]) error { return betterauth.ErrCancelWrite }
 		})
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/done")
 		srv.Google.SetUser(googleUser("google-1234567890", "google-user@example.com", map[string]any{"name": "Changed"}))
@@ -617,7 +617,7 @@ func TestProfileOfUser(t *testing.T) {
 	})
 	t.Run("required column", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) { c.User.Table.Extra = []*db.Column{{Name: "plan", Kind: db.KindString}} })
+		srv := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) { c.User.Table.Extra = []*db.Column{{Name: "plan", Kind: db.KindString}} })
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/failed?error=MISSING_FIELD&error_description=plan+is+required")
 	})
 }
@@ -625,23 +625,24 @@ func TestProfileOfUser(t *testing.T) {
 func TestProviderRequiresVerifiedEmail(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
-		required, passwordRequires, onSignUp, onSignIn, noMail bool
-		verified                                               bool
-		first, second                                          bool // whether the sign-in works
-		firstMails, secondMails                                int
+		required, passwordRequires, onSignIn, noMail bool
+		onSignUp                                     betterauth.Switch
+		verified                                     bool
+		first, second                                bool // whether the sign-in works
+		firstMails, secondMails                      int
 	}{
 		"new user":                    {required: true, firstMails: 1},
-		"verified":                    {required: true, onSignUp: true, onSignIn: true, verified: true, first: true, second: true},
+		"verified":                    {required: true, onSignUp: betterauth.On, onSignIn: true, verified: true, first: true, second: true},
 		"returning user":              {required: true, onSignIn: true, firstMails: 1, secondMails: 1},
 		"rule of passwords":           {passwordRequires: true, first: true, second: true},
-		"mail without the rule":       {onSignUp: true, first: true, second: true, firstMails: 1},
+		"mail without the rule":       {onSignUp: betterauth.On, first: true, second: true, firstMails: 1},
 		"mails are not configured":    {required: true, noMail: true},
 		"rule off, mail after return": {onSignIn: true, first: true, second: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var mails betterauthtest.Recorder[betterauth.VerificationMail]
-			srv := betterauthtest.Options{NoTestUser: true}.New(t, oauthGoogle(func(g *social.GoogleConfig) { g.RequireEmailVerified = tt.required }), func(c *betterauth.Config) {
+			srv := betterauthtest.Options{DisableTestUser: true}.New(t, oauthGoogle(func(g *social.GoogleConfig) { g.RequireEmailVerification = tt.required }), func(c *betterauth.Config) {
 				c.EmailPassword.RequireEmailVerification = tt.passwordRequires
 				c.EmailVerification.SendOnSignUp, c.EmailVerification.SendOnSignIn = tt.onSignUp, tt.onSignIn
 				if !tt.noMail {
@@ -693,12 +694,13 @@ func TestValidateExternalUser(t *testing.T) {
 	setup := func(t *testing.T, refuse string, err error, more ...func(*betterauth.Config)) (*betterauthtest.Instance, *betterauthtest.Recorder[call]) {
 		calls := &betterauthtest.Recorder[call]{}
 		return betterauthtest.New(t, append(more, func(c *betterauth.Config) {
-			c.User.Validate = func(ctx context.Context, u *betterauth.User, src betterauth.ProvisioningSource) error {
+			c.User.Validate = func(ctx context.Context, src betterauth.Provisioning) error {
+				u := src.User
 				if src.Method != "oauth" {
 					return nil
 				}
-				_ = calls.Record(ctx, call{*u, src})
-				if src.Action == refuse {
+				_ = calls.Record(ctx, call{*u, src.ProvisioningSource})
+				if string(src.Action) == refuse {
 					return err
 				}
 				return nil
@@ -708,7 +710,7 @@ func TestValidateExternalUser(t *testing.T) {
 	actions := func(calls *betterauthtest.Recorder[call]) []string {
 		var out []string
 		for _, c := range calls.All() {
-			out = append(out, c.src.Action)
+			out = append(out, string(c.src.Action))
 		}
 		return out
 	}
@@ -776,7 +778,7 @@ func TestValidateExternalUser(t *testing.T) {
 	t.Run("explicit link refused", func(t *testing.T) {
 		t.Parallel()
 		srv, calls := setup(t, "link-account", blocked, func(c *betterauth.Config) { c.Account.Linking.AllowDifferentEmails = true })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		user := oauthUser(t, browser)
 		oauthWant(t, oauthLink(t, srv, browser, "google", nil), refused)
 		if c := calls.Last(t); c.user.ID != user.ID || c.src.ProviderID != "google" {
@@ -821,7 +823,10 @@ func TestAccountFields(t *testing.T) {
 			}
 			c.Account.Table.Extra = append(oauthColumns(), &db.Column{Name: "tagged", Kind: db.KindString, Nullable: true, Encode: prefix})
 			c.Account.Linking.AllowDifferentEmails = true
-			c.DatabaseHooks.Account.BeforeUpdate = func(ctx context.Context, set db.Patch) error { return updates.Record(ctx, set) }
+			c.DatabaseHooks.Account.BeforeUpdate = func(ctx context.Context, u *betterauth.Update[betterauth.Account]) error {
+				set := u.Set
+				return updates.Record(ctx, set)
+			}
 		}}, more...)...), updates
 	}
 	google := func(t *testing.T, srv *betterauthtest.Instance, email string) betterauth.Account {
@@ -852,13 +857,13 @@ func TestAccountFields(t *testing.T) {
 				oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/done")
 			},
 			"link": func(t *testing.T, srv *betterauthtest.Instance) {
-				oauthWant(t, oauthLink(t, srv, srv.SignedIn(t), "google", nil), "/done")
+				oauthWant(t, oauthLink(t, srv, srv.SignIn(t), "google", nil), "/done")
 			},
 			"sign-in with an id token": func(t *testing.T, srv *betterauthtest.Instance) {
 				srv.Client().Post(t, "/sign-in/social", idToken(t, srv)).Want(t, http.StatusOK)
 			},
 			"link with an id token": func(t *testing.T, srv *betterauthtest.Instance) {
-				srv.SignedIn(t).Post(t, "/link-social", idToken(t, srv)).Want(t, http.StatusOK)
+				srv.SignIn(t).Post(t, "/link-social", idToken(t, srv)).Want(t, http.StatusOK)
 			},
 			"implicit link": func(t *testing.T, srv *betterauthtest.Instance) {
 				if oauthStoredUser(t, srv, "google-user@example.com") == nil {
@@ -871,7 +876,7 @@ func TestAccountFields(t *testing.T) {
 				srv, _ := setup(t, compute)
 				email := "google-user@example.com"
 				if strings.HasPrefix(name, "link") {
-					email = betterauthtest.TestUser.Email
+					email = betterauthtest.TestUser().Email
 				}
 				for _, value = range []string{"first", "second"} { // Created, then updated.
 					run(t, srv)
@@ -949,7 +954,7 @@ func TestAccountFields(t *testing.T) {
 	t.Run("tokens are kept on sign-in", func(t *testing.T) {
 		t.Parallel()
 		value := "GOOD"
-		srv, updates := setup(t, func(*oauth.Tokens, *oauth.Profile) (fields, error) { return fields{"code": value}, nil }, func(c *betterauth.Config) { c.Account.KeepOnSignIn = true })
+		srv, updates := setup(t, func(*oauth.Tokens, *oauth.Profile) (fields, error) { return fields{"code": value}, nil }, func(c *betterauth.Config) { c.Account.DisableUpdateOnSignIn = true })
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/done")
 		value = "OTHER"
 		oauthWant(t, oauthSignIn(t, srv, srv.Client(), "google", nil), "/done")
@@ -1021,14 +1026,14 @@ func TestSignInExternal(t *testing.T) {
 				id.Account.AccessToken = new("")
 				var s *betterauth.ExternalSession
 				err := r.Auth().DB().InTx(ctx, func(ctx context.Context) (err error) {
-					s, err = r.SignInExternal(ctx, betterauth.ExternalSignIn{Identity: id, UserID: in.UserID, UpdateUser: in.Update, IgnoreTrustedProviders: true, Source: betterauth.ProvisioningSource{Method: "sso-oidc"}})
+					s, err = r.OAuth().SignIn(ctx, betterauth.ExternalSignIn{Identity: id, UserID: in.UserID, UpdateUserInfo: in.Update, IgnoreTrustedProviders: true, Source: betterauth.ProvisioningSource{Method: "sso-oidc"}})
 					if err == nil && in.Roll {
-						err = betterauth.Status(http.StatusTeapot, "rolled back")
+						err = betterauth.StatusError(http.StatusTeapot, "rolled back")
 					}
 					return err
 				})
 				if e, ok := errors.AsType[*betterauth.OAuthError](err); ok {
-					return false, &betterauth.Error{Status: http.StatusUnauthorized, Code: e.Code}
+					return false, &betterauth.Error{Status: http.StatusUnauthorized, Code: string(e.Code)}
 				}
 				if err != nil {
 					return false, err
@@ -1095,6 +1100,6 @@ type endpointPlugin struct{ endpoint betterauth.AnyEndpoint }
 func (endpointPlugin) ID() string { return "endpoint" }
 
 func (p endpointPlugin) Register(reg *betterauth.Registry) error {
-	reg.Endpoints(p.endpoint)
+	reg.Endpoint(p.endpoint)
 	return nil
 }

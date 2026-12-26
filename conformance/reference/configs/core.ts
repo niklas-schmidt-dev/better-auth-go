@@ -89,7 +89,7 @@ export const core: Record<string, Configure> = {
 			disabledPaths: ["/list-sessions", "/ok"],
 			trustedOrigins: [],
 			// Without this the production error page is a redirect.
-			onAPIError: { customizeDefaultErrorPage: { colors: { primary: "red" } } },
+			onAPIError: { customizeDefaultErrorPage: {} },
 		}),
 
 	"no-password": (env) => auth(env, { emailAndPassword: { enabled: false } }),

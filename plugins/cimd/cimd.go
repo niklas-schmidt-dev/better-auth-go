@@ -141,7 +141,11 @@ func (c *Config) complete() error {
 }
 
 // Plugin is the plugin. Create it with [New].
-type Plugin struct{ config Config }
+type Plugin struct {
+	betterauth.Base
+
+	config Config
+}
 
 // New returns the plugin. Mistakes in the configuration are reported by
 // betterauth.New.

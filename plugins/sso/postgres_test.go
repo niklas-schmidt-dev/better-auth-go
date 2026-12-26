@@ -49,7 +49,7 @@ func onPostgres(t *testing.T, c sso.Config) *pgServer {
 	if _, err := pool.Exec(t.Context(), "CREATE SCHEMA "+name); err != nil {
 		t.Fatal(err)
 	}
-	return &pgServer{start(t, c, func(b *betterauth.Config) { b.Database = postgres.New(pool) }), pool}
+	return &pgServer{start(t, c, func(b *betterauth.Config) { b.Database = postgres.New(pool, postgres.Options{}) }), pool}
 }
 
 // waitForLock returns when a connection of the server waits for another one.
@@ -92,7 +92,7 @@ func TestReplacedDuringMutation(t *testing.T) {
 				if err := s.DB().Insert(ctx, p); err != nil {
 					return err
 				}
-				if err := s.Accounts.Link(ctx, &betterauth.Account{UserID: victim.ID, ProviderID: "corp", AccountID: "x"}); err != nil {
+				if err := s.Accounts.Create(ctx, &betterauth.Account{UserID: victim.ID, ProviderID: "corp", AccountID: "x"}); err != nil {
 					return err
 				}
 				go func() { reply <- owner.Post(t, path, in) }()

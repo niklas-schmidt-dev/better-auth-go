@@ -146,7 +146,7 @@ func TestMembersAndPortal(t *testing.T) {
 	a = start(t, stripe.Config{Subscriptions: subs, Organizations: stripe.Organizations{Enabled: true}})
 	owner, member := a.customer(t, "owner@example.com", "cus_owner"), a.customer(t, "member@example.com", "cus_member")
 	id := a.organization(t, owner, "acme", "cus_acme")
-	if _, err := a.org.AddMember.Call(t.Context(), organization.AddMemberInput{UserID: member.ID, OrganizationID: id, Role: []string{"member"}}); err != nil {
+	if _, err := a.org.API.AddMember.Call(t.Context(), organization.AddMemberInput{UserID: member.ID, OrganizationID: id, Role: []string{"member"}}); err != nil {
 		t.Fatal(err)
 	}
 	portal := object{"customerType": "organization", "referenceId": id, "returnUrl": "/"}

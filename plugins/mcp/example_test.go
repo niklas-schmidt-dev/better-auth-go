@@ -28,7 +28,7 @@ func Example() {
 			Scopes: append(oauthprovider.DefaultScopes(), "tools:call"),
 		},
 	})
-	database, err := postgres.Open(os.Getenv("DATABASE_URL"))
+	database, err := postgres.Open(os.Getenv("DATABASE_URL"), postgres.Options{})
 	if err != nil {
 		log.Fatal(err)
 	}

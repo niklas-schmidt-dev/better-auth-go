@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -21,13 +22,19 @@ const (
 
 // SessionReader reads sessions from the cookie cache in a service that does not
 // run the server itself, such as a gateway. It asks no store, so a session stays
-// valid there until its cached copy expires, also if it was revoked.
-//
-//	reader := betterauth.SessionReader{Secret: os.Getenv("BETTER_AUTH_SECRET"), Secure: true}
-//	s, err := reader.Read(req)
-//
-// The fields must match the configuration of the server.
+// valid there until its cached copy expires, also if it was revoked. It is safe
+// for concurrent use.
 type SessionReader struct {
+	config SessionReaderConfig
+	name   string // of the cookie
+	keys   *secret.Keyring
+	key    *jose.Key
+	sealer *jose.Sealer
+}
+
+// SessionReaderConfig configures a [SessionReader]. It must match the
+// configuration of the server.
+type SessionReaderConfig struct {
 	// Secret is the server's. It is not needed with Keys.
 	Secret string
 	// Keys verifies CacheJWT cookies that the jwt plugin has signed, usually a
@@ -49,43 +56,56 @@ type SessionReader struct {
 	VersionFunc func(ctx context.Context, s *SessionUser) (string, error)
 }
 
+// NewSessionReader returns a reader for the cookies of a server.
+func NewSessionReader(c SessionReaderConfig) (*SessionReader, error) {
+	c.Audience = cmp.Or(c.Audience, SessionCacheAudience)
+	c.Strategy = cmp.Or(c.Strategy, CacheCompact)
+	r := &SessionReader{config: c, name: cmp.Or(c.Prefix, "better-auth") + "." + cmp.Or(c.Name, "session_data")}
+	if c.Secure {
+		r.name = cookie.SecurePrefix + r.name
+	}
+	if c.Keys != nil {
+		if c.Strategy != CacheJWT {
+			return nil, errors.New("betterauth: SessionReaderConfig.Keys are for the strategy CacheJWT")
+		}
+		return r, nil
+	}
+	if c.Secret == "" {
+		return nil, errors.New("betterauth: a SessionReader needs the Secret of the server")
+	}
+	var err error
+	if r.keys, err = secret.New(c.Secret); err != nil {
+		return nil, fmt.Errorf("betterauth: %w", err)
+	}
+	r.key, r.sealer = jose.SecretKey(r.keys), jose.NewSealer(r.keys, sessionSealSalt)
+	return r, nil
+}
+
 // Read returns the cached session of a request, or nil if there is no valid one.
-// An error means that the reader is not configured correctly or that VersionFunc
-// failed.
+// An error means that VersionFunc failed.
 //
 // Additional columns have the types of JSON values: times are strings and
 // numbers float64.
 func (r *SessionReader) Read(req *http.Request) (*CachedSession, error) {
-	ctx := req.Context()
-	name := cmp.Or(r.Prefix, "better-auth") + "." + cmp.Or(r.Name, "session_data")
-	if r.Secure {
-		name = cookie.SecurePrefix + name
-	}
-	value := cookie.FromHeader(req.Header).GetChunked(name)
+	ctx, c := req.Context(), &r.config
+	value := cookie.FromHeader(req.Header).GetChunked(r.name)
 	if value == "" {
 		return nil, nil
 	}
 	var p *CachedSession
-	if r.Strategy == CacheJWT && r.Keys != nil {
+	if c.Keys != nil {
 		p = r.verify(ctx, value)
 	} else {
-		if r.Secret == "" {
-			return nil, errors.New("betterauth: SessionReader needs the Secret of the server")
-		}
-		keys, err := secret.New(r.Secret)
-		if err != nil {
-			return nil, err
-		}
-		p = openWithSecret(ctx, value, r.Strategy, keys, jose.SecretKey(keys), nil)
+		p = openWithSecret(ctx, value, c.Strategy, r.keys, r.key, r.sealer)
 	}
 	t := time.Now()
 	if p == nil || !p.valid() || p.ExpiresAt.Before(t) || p.Session.ExpiresAt.Before(t) {
 		return nil, nil
 	}
-	want := r.Version
-	if r.VersionFunc != nil {
+	want := c.Version
+	if c.VersionFunc != nil {
 		var err error
-		if want, err = r.VersionFunc(ctx, &SessionUser{p.Session, p.User}); err != nil {
+		if want, err = c.VersionFunc(ctx, &SessionUser{p.Session, p.User}); err != nil {
 			return nil, err
 		}
 	}
@@ -96,11 +116,11 @@ func (r *SessionReader) Read(req *http.Request) (*CachedSession, error) {
 }
 
 func (r *SessionReader) verify(ctx context.Context, value string) *CachedSession {
-	want := jose.Expect{Type: SessionCacheTokenType, Audiences: []string{cmp.Or(r.Audience, SessionCacheAudience)}, Leeway: 15 * time.Second}
-	if r.Issuer != "" {
-		want.Issuers = []string{r.Issuer}
+	want := jose.Expect{Type: SessionCacheTokenType, Audiences: []string{r.config.Audience}, Leeway: 15 * time.Second}
+	if r.config.Issuer != "" {
+		want.Issuers = []string{r.config.Issuer}
 	}
-	p, err := VerifySessionToken(ctx, value, r.Keys, want)
+	p, err := VerifySessionToken(ctx, value, r.config.Keys, want)
 	if err != nil {
 		return nil
 	}
@@ -136,7 +156,7 @@ func VerifySessionToken(ctx context.Context, token string, keys jose.KeySource, 
 }
 
 // openWithSecret opens a cached session that is protected with the server
-// secret. It returns nil if that fails. The sealer may be nil.
+// secret. It returns nil if that fails.
 func openWithSecret(ctx context.Context, value string, strategy CacheStrategy, keys *secret.Keyring, key *jose.Key, sealer *jose.Sealer) *CachedSession {
 	var claims cacheClaims
 	switch strategy {
@@ -147,9 +167,6 @@ func openWithSecret(ctx context.Context, value string, strategy CacheStrategy, k
 		}
 		claims = t.Claims
 	case CacheJWE:
-		if sealer == nil {
-			sealer = jose.NewSealer(keys, sessionSealSalt)
-		}
 		t, err := sealer.Open[cacheClaims](value)
 		if err != nil {
 			return nil

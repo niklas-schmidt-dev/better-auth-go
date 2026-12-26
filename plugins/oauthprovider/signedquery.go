@@ -48,7 +48,7 @@ func (p *Plugin) signQuery(q netx.Query, postLoginSession string) string {
 	for _, name := range slices.Compact(names) {
 		q.Add(paramNames, name)
 	}
-	signature := base64.StdEncoding.EncodeToString(p.auth.Keys().Sign(canonicalQuery(q)))
+	signature := base64.StdEncoding.EncodeToString(p.Auth().Keys().Sign(canonicalQuery(q)))
 	q.Add(paramSignature, signature)
 	return q.String()
 }
@@ -70,7 +70,7 @@ func canonicalQuery(q netx.Query) []byte {
 // server has sent to a page and that has not expired. A consent page rendered on
 // the server checks it before it shows anything. It says nothing about the user.
 func (p *Plugin) VerifyQuery(oauthQuery string) bool {
-	return verifyQuery(p.auth.Keys(), netx.ParseQuery(oauthQuery))
+	return verifyQuery(p.Auth().Keys(), netx.ParseQuery(oauthQuery))
 }
 
 func verifyQuery(keys *secret.Keyring, q netx.Query) bool {

@@ -1,6 +1,7 @@
 package betterauth
 
 import (
+	"context"
 	"net/http"
 	"strings"
 )
@@ -61,7 +62,14 @@ func (a *Auth) CORS(next http.Handler) http.Handler {
 }
 
 func (a *Auth) trustsOrigin(r *http.Request, origin string) bool {
-	origins, err := a.resolveOrigins(r.Context(), r)
+	ctx := r.Context()
+	if len(a.originFuncs) > 0 {
+		state := &Request{auth: a, baseURL: a.staticBaseURL}
+		state.setHTTP(r)
+		state.Path = routePath(requestPath(r.URL), a.config.BasePath)
+		ctx = context.WithValue(ctx, requestKey{}, state)
+	}
+	origins, err := a.resolveOrigins(ctx, r)
 	if err != nil {
 		a.log.ErrorContext(r.Context(), "could not determine the trusted origins", "error", err)
 		return false

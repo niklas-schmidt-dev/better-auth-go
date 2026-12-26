@@ -50,14 +50,14 @@ func refused(t *testing.T, r *betterauthtest.Reply, message string) {
 func TestToken(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, onetimetoken.Config{})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	token := generate(t, c)
 	if len(token) != 32 {
 		t.Errorf("token %q", token)
 	}
 	other := srv.Client()
 	res := verify(t, other, token).Want(t, 200).Decode[betterauth.GetSessionResult](t)
-	if res.User.Email != betterauthtest.TestUser.Email || other.Cookie("better-auth.session_token") != c.Cookie("better-auth.session_token") {
+	if res.User.Email != betterauthtest.TestUser().Email || other.Cookie("better-auth.session_token") != c.Cookie("better-auth.session_token") {
 		t.Errorf("result %+v", res)
 	}
 	if other.Get(t, "/get-session").Decode[*betterauth.GetSessionResult](t) == nil {
@@ -78,7 +78,7 @@ func TestExpiry(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv, _ := newServer(t, onetimetoken.Config{})
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			fresh, late := generate(t, c), generate(t, c)
 			time.Sleep(3*time.Minute - time.Second)
 			verify(t, srv.Client(), fresh).Want(t, 200)
@@ -90,9 +90,9 @@ func TestExpiry(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			srv, _ := newServer(t, onetimetoken.Config{ExpiresIn: 10 * time.Minute}, func(c *betterauth.Config) {
-				c.Session.ExpiresIn, c.Session.AlwaysUpdate = time.Minute, true
+				c.Session.ExpiresIn, c.Session.UpdateAge = time.Minute, -1
 			})
-			token := generate(t, srv.SignedIn(t))
+			token := generate(t, srv.SignIn(t))
 			time.Sleep(2 * time.Minute)
 			other := srv.Client()
 			refused(t, verify(t, other, token), "Session expired")
@@ -116,7 +116,7 @@ func TestConcurrentVerify(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv, _ := newServer(t, onetimetoken.Config{}, configure)
-			c := srv.SignedIn(t)
+			c := srv.SignIn(t)
 			for range 5 {
 				token := generate(t, c)
 				var accepted atomic.Int32
@@ -153,7 +153,7 @@ func TestStorage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			srv, _ := newServer(t, onetimetoken.Config{NewToken: fixed, Storage: tt.storage})
-			if token := generate(t, srv.SignedIn(t)); token != "123456" {
+			if token := generate(t, srv.SignIn(t)); token != "123456" {
 				t.Errorf("token %q", token)
 			}
 			if _, err := srv.Verifications.Get(t.Context(), "one-time-token:"+tt.stored); err != nil {
@@ -169,7 +169,7 @@ func TestStorage(t *testing.T) {
 func TestServerOnly(t *testing.T) {
 	t.Parallel()
 	srv, p := newServer(t, onetimetoken.Config{ServerOnly: true})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	refused(t, c.Get(t, "/one-time-token/generate"), "Client requests are disabled")
 	srv.Client().Get(t, "/one-time-token/generate").Want(t, 401)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:3000/share", nil)
@@ -178,7 +178,7 @@ func TestServerOnly(t *testing.T) {
 	}
 	req.Header = c.Header()
 	for name, opt := range map[string]betterauth.CallOption{"header": betterauth.WithHeader(c.Header()), "request": betterauth.WithRequest(req)} {
-		res, err := p.Generate.Call(t.Context(), betterauth.None{}, opt)
+		res, err := p.API.Generate.Call(t.Context(), betterauth.None{}, opt)
 		if err != nil || res.Token == "" {
 			t.Errorf("%s: %+v, %v", name, res, err)
 			continue
@@ -190,7 +190,7 @@ func TestServerOnly(t *testing.T) {
 func TestNoSessionCookie(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, onetimetoken.Config{NoSessionCookie: true})
-	r := verify(t, srv.Client(), generate(t, srv.SignedIn(t))).Want(t, 200)
+	r := verify(t, srv.Client(), generate(t, srv.SignIn(t))).Want(t, 200)
 	if len(r.Cookies()) != 0 || r.Decode[betterauth.GetSessionResult](t).Session.Token == "" {
 		t.Errorf("cookies %v, body %s", r.Cookies(), r.Body)
 	}
@@ -212,7 +212,7 @@ func TestHeader(t *testing.T) {
 			}
 			verify(t, srv.Client(), token).Want(t, 200)
 		}
-		if h := srv.SignedIn(t).Get(t, "/get-session").Header.Get("set-ott"); h != "" {
+		if h := srv.SignIn(t).Get(t, "/get-session").Header.Get("set-ott"); h != "" {
 			t.Errorf("a request without a new session got %q", h)
 		}
 	})
@@ -229,7 +229,7 @@ func TestHeader(t *testing.T) {
 			c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error { return betterauth.ErrCancelWrite }
 		})
 		c := srv.Client()
-		r := c.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+		r := c.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 		if r.Header.Get("set-ott") != "" || c.Cookie("better-auth.session_token") == "" {
 			t.Error("the sign-in has to succeed without a token")
 		}
@@ -241,7 +241,7 @@ func TestHeader(t *testing.T) {
 func TestEmptyToken(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, onetimetoken.Config{NewToken: func(context.Context, *betterauth.SessionUser) (string, error) { return "", nil }})
-	if r := srv.SignedIn(t).Get(t, "/one-time-token/generate").Want(t, 200); string(r.Body) != `{"token":""}` {
+	if r := srv.SignIn(t).Get(t, "/one-time-token/generate").Want(t, 200); string(r.Body) != `{"token":""}` {
 		t.Errorf("reply %s", r.Body)
 	}
 }

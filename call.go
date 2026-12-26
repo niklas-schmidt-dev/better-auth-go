@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 )
@@ -12,7 +13,7 @@ import (
 type RawCall struct {
 	// Body is a decoded JSON value, or nil without a body.
 	Body   any
-	Query  map[string]any
+	Query  url.Values
 	Params map[string]string
 	// Header may be nil, see [Request.Header].
 	Header http.Header
@@ -27,8 +28,8 @@ func (a *Auth) CallByName(ctx context.Context, name string, in RawCall) (*Respon
 	if !ok {
 		return nil, fmt.Errorf("betterauth: no operation %q", name)
 	}
-	src := bind.Source{Body: in.Body, HasBody: in.Body != nil, Query: in.Query, Path: in.Params}
-	ctx, r, err := a.newCall(ctx, e, src, &callOptions{header: in.Header})
+	src := bind.Source{Body: in.Body, HasBody: in.Body != nil, Path: in.Params}
+	ctx, r, err := a.newCall(ctx, e, src, in.Query, &callOptions{header: in.Header})
 	if err != nil {
 		return nil, err
 	}

@@ -92,28 +92,26 @@ type SuccessResult struct {
 	Success bool `json:"success"`
 }
 
+// SignInResult is what endpoints that sign a user in return.
+type SignInResult struct {
+	Token string      `json:"token" doc:"Token of the new session"`
+	User  *PublicUser `json:"user"`
+}
+
 // NewEndpoint creates an endpoint. It panics if the tags of In are invalid,
 // which is a programming error.
 func NewEndpoint[In, Out any](spec Spec, h Handler[In, Out]) *Endpoint[In, Out] {
 	return &Endpoint[In, Out]{s: spec, path: spanPath(spec.Path), plan: bind.MustFor[In](spec.bindOptions()...), handler: h}
 }
 
-// AnyEndpoint is an *Endpoint of any type.
+// AnyEndpoint is an [*Endpoint] of any type.
 type AnyEndpoint interface {
-	// Info returns the description of the endpoint. It must not be changed.
-	Info() *Spec
-	// Plugin returns the id of the plugin that registered it, or "".
-	Plugin() string
-	// InputSchema returns the schema of the body, or nil.
-	InputSchema() *bind.Schema
-	// InputRequired reports whether a request without a body is refused.
-	InputRequired() bool
-	// Parameters returns the query and path parameters.
-	Parameters() []bind.Parameter
-	// OutputSchema returns the schema of the result.
-	OutputSchema() *bind.Schema
+	// Describe returns what tools that generate documents or clients need.
+	Describe() Description
 
 	spec() *Spec
+	// owner is the id of the plugin that registered it, or "".
+	owner() string
 	// route is the path in the notation of upstream's spans, "/callback/:id".
 	route() string
 	operationID() string
@@ -122,25 +120,34 @@ type AnyEndpoint interface {
 	run(ctx context.Context, r *Request, in any) (any, error)
 }
 
-// Info implements AnyEndpoint.
-func (e *Endpoint[In, Out]) Info() *Spec { return &e.s }
+// Description describes an endpoint and its types.
+type Description struct {
+	Spec
+	// Plugin is the id of the plugin that registered the endpoint, or "".
+	Plugin string
+	// Input is the schema of the body, or nil without one. If InputRequired is
+	// set, a request without a body is refused.
+	Input         *bind.Schema
+	InputRequired bool
+	// Parameters are those of the query and the path.
+	Parameters []bind.Parameter
+	// Output is the schema of the result.
+	Output *bind.Schema
+}
 
-// Plugin implements AnyEndpoint.
-func (e *Endpoint[In, Out]) Plugin() string { return e.plugin }
-
-// InputSchema implements AnyEndpoint.
-func (e *Endpoint[In, Out]) InputSchema() *bind.Schema { return e.plan.JSONSchema() }
-
-// InputRequired implements AnyEndpoint.
-func (e *Endpoint[In, Out]) InputRequired() bool { return e.plan.BodyRequired() }
-
-// Parameters implements AnyEndpoint.
-func (e *Endpoint[In, Out]) Parameters() []bind.Parameter { return e.plan.Parameters() }
-
-// OutputSchema implements AnyEndpoint.
-func (e *Endpoint[In, Out]) OutputSchema() *bind.Schema { return outputSchema[Out]() }
+// Describe implements [AnyEndpoint].
+func (e *Endpoint[In, Out]) Describe() Description {
+	d := Description{
+		Spec: e.s, Plugin: e.plugin, Input: e.plan.JSONSchema(), InputRequired: e.plan.BodyRequired(),
+		Parameters: e.plan.Parameters(), Output: bind.SchemaOf(reflect.TypeFor[Out]()),
+	}
+	d.Methods = slices.Clone(d.Methods)
+	return d
+}
 
 func (e *Endpoint[In, Out]) spec() *Spec { return &e.s }
+
+func (e *Endpoint[In, Out]) owner() string { return e.plugin }
 
 func (e *Endpoint[In, Out]) route() string { return e.path }
 
@@ -195,11 +202,17 @@ func (e *Endpoint[In, Out]) run(ctx context.Context, r *Request, in any) (any, e
 }
 
 // Call runs the endpoint from Go with the same hooks as over HTTP, but without
-// rate limits and origin checks. Errors are *Error values, or a redirect; see
-// [RedirectLocation].
+// rate limits and origin checks. An error is
+//
+//   - an [*Error] if the endpoint or a hook refuses,
+//   - a redirect, see [RedirectLocation],
+//   - what a plugin answers instead of the result, if that is an error. An example
+//     is the question for a second factor, see twofactor.Required,
+//   - a [*ReplacedError] for any other answer that is no Out,
+//   - or a failure of the server, such as a database that is not reachable.
 func (e *Endpoint[In, Out]) Call(ctx context.Context, in In, opts ...CallOption) (Out, error) {
 	var zero Out
-	if e.auth == nil {
+	if e == nil || e.auth == nil {
 		return zero, errDetached
 	}
 	src, err := e.plan.Encode(&in)
@@ -214,24 +227,52 @@ func (e *Endpoint[In, Out]) Call(ctx context.Context, in In, opts ...CallOption)
 	if err != nil {
 		return zero, err
 	}
-	return convert[Out](res)
+	return e.convert(res)
+}
+
+// ReplacedError reports that a hook has replaced the result of an endpoint with a
+// value that is not of its type. HTTP clients get that value as JSON.
+type ReplacedError struct {
+	// Endpoint is the name of the operation.
+	Endpoint string
+	Result   any
+}
+
+func (e *ReplacedError) Error() string {
+	return fmt.Sprintf("betterauth: a hook has replaced the result of %s with a %T", e.Endpoint, e.Result)
 }
 
 // convert returns a result as the type of the endpoint. A hook may have replaced
 // it with another type of the same shape, or with a whole response.
-func convert[Out any](result any) (out Out, err error) {
+func (e *Endpoint[In, Out]) convert(result any) (out Out, err error) {
 	if out, ok := result.(Out); ok {
 		return out, nil
 	}
+	if err, ok := result.(error); ok {
+		return out, err
+	}
+	replaced := &ReplacedError{Endpoint: e.s.Name, Result: result}
 	var b []byte
 	if res, ok := result.(*Response); ok {
-		if b = res.Body; len(b) == 0 {
-			return out, nil
-		}
+		b = res.Body
 	} else if b, err = jsonx.Marshal(result); err != nil {
 		return out, err
 	}
-	return out, jsonx.Unmarshal(b, &out)
+	if len(b) == 0 || string(b) == "null" && !nullable(reflect.TypeFor[Out]()) {
+		return out, replaced
+	}
+	if jsonx.UnmarshalStrict(b, &out) != nil {
+		return *new(Out), replaced
+	}
+	return out, nil
+}
+
+func nullable(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+		return true
+	}
+	return false
 }
 
 // Dispatch runs the endpoint within a request that is being answered, with all
@@ -240,7 +281,7 @@ func convert[Out any](result any) (out Out, err error) {
 // The endpoint sees the session, the values and the HTTP request of r.
 func (e *Endpoint[In, Out]) Dispatch(ctx context.Context, r *Request, in In) (Out, error) {
 	var zero Out
-	if e.auth == nil {
+	if e == nil || e.auth == nil {
 		return zero, errDetached
 	}
 	src, err := e.plan.Encode(&in)
@@ -251,7 +292,7 @@ func (e *Endpoint[In, Out]) Dispatch(ctx context.Context, r *Request, in In) (Ou
 	if err != nil {
 		return zero, err
 	}
-	return convert[Out](res)
+	return e.convert(res)
 }
 
 // Invoke calls the handler directly, without hooks, for endpoints that build
@@ -268,7 +309,6 @@ type callOptions struct {
 	header  http.Header
 	writer  http.ResponseWriter
 	out     *http.Header
-	result  *any
 }
 
 // WithRequest calls on behalf of an HTTP request: its headers, cookies and
@@ -288,10 +328,3 @@ func WithResponseWriter(w http.ResponseWriter) CallOption {
 
 // WithResponseHeader stores the response headers in h.
 func WithResponseHeader(h *http.Header) CallOption { return func(o *callOptions) { o.out = h } }
-
-// WithResult stores the result as it is before it becomes an Out. A hook may have
-// replaced it with a value of another type, such as the question for a second
-// factor instead of a session.
-func WithResult(v *any) CallOption { return func(o *callOptions) { o.result = v } }
-
-func outputSchema[Out any]() *bind.Schema { return bind.SchemaOf(reflect.TypeFor[Out]()) }

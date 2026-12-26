@@ -26,7 +26,7 @@ func routeTo(name, method, path string) betterauth.AnyEndpoint {
 func TestRoutes(t *testing.T) {
 	t.Parallel()
 	add := pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(
+		reg.Endpoint(
 			routeTo("static", "GET", "/items/new"), routeTo("param", "GET", "/items/{id}"), routeTo("post", "POST,PUT", "/items/{id}"),
 			routeTo("two", "GET", "/items/{a}/parts/{b}"), routeTo("backtrack", "GET", "/{a}/new/{b}"),
 			routeTo("first", "GET", "/same"), routeTo("second", "GET", "/same"),
@@ -99,7 +99,7 @@ func TestDisabledPaths(t *testing.T) {
 	t.Parallel()
 	configure := func(c *betterauth.Config) { c.DisabledPaths = []string{"/ok", "/callback/{id}", "/callback/evil"} }
 	srv := pipeNoUser.New(t, configure, pipeWith(func(reg *betterauth.Registry) {
-		reg.Endpoints(routeTo("callback", "GET", "/cb/{id}"))
+		reg.Endpoint(routeTo("callback", "GET", "/cb/{id}"))
 	}))
 	lenient := pipeNoUser.New(t, configure, func(c *betterauth.Config) { c.Advanced.IgnoreTrailingSlash = true })
 	for _, path := range []string{
@@ -124,7 +124,7 @@ func TestServerOnlyEndpoints(t *testing.T) {
 	h := func(context.Context, *betterauth.Request, *betterauth.None) (string, error) { return "secret", nil }
 	marked := betterauth.NewEndpoint(betterauth.Spec{Name: "marked", Methods: []string{"GET"}, Path: "/marked", ServerOnly: true}, h)
 	virtual := betterauth.NewEndpoint(betterauth.Spec{Name: "virtual"}, h)
-	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) { reg.Endpoints(marked, virtual) }))
+	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) { reg.Endpoint(marked, virtual) }))
 	for _, path := range []string{"/marked", "/virtual", "/"} {
 		srv.Client().Get(t, path).Want(t, 404)
 	}
@@ -132,8 +132,8 @@ func TestServerOnlyEndpoints(t *testing.T) {
 		if out, err := e.Call(t.Context(), betterauth.None{}); err != nil || out != "secret" {
 			t.Error(out, err)
 		}
-		if e.Plugin() != "test" {
-			t.Error(e.Plugin())
+		if e.Describe().Plugin != "test" {
+			t.Error(e.Describe().Plugin)
 		}
 	}
 }
@@ -162,7 +162,7 @@ func TestMountedInApplication(t *testing.T) {
 func TestEndpointConflicts(t *testing.T) {
 	t.Parallel()
 	plugin := func(id string, endpoints ...betterauth.AnyEndpoint) betterauth.Plugin {
-		return &pipePlugin{id, func(reg *betterauth.Registry) { reg.Endpoints(endpoints...) }}
+		return &pipePlugin{id, func(reg *betterauth.Registry) { reg.Endpoint(endpoints...) }}
 	}
 	hidden := func(name, path string) betterauth.AnyEndpoint {
 		return betterauth.NewEndpoint(betterauth.Spec{Name: name, Methods: []string{"GET"}, Path: path, ServerOnly: true},
@@ -205,7 +205,7 @@ func TestEndpointConflicts(t *testing.T) {
 				t.Error(got)
 			}
 			if tc.name == "replacing" {
-				if e, ok := srv.Endpoint("x"); !ok || e.Plugin() != "b" {
+				if e, ok := srv.Endpoint("x"); !ok || e.Describe().Plugin != "b" {
 					t.Error("the later plugin does not win")
 				}
 				srv.Client().Get(t, "/x").Want(t, 200)
@@ -231,7 +231,7 @@ func TestInvalidEndpoints(t *testing.T) {
 		e := betterauth.NewEndpoint(spec, h)
 		cfg := func(*testing.T) betterauth.Config {
 			return betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{
-				&pipePlugin{"test", func(reg *betterauth.Registry) { reg.Endpoints(e) }},
+				&pipePlugin{"test", func(reg *betterauth.Registry) { reg.Endpoint(e) }},
 			}}
 		}
 		_, err := betterauth.New(t.Context(), cfg(t))

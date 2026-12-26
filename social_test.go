@@ -73,7 +73,7 @@ func TestSignInSocialRequest(t *testing.T) {
 	t.Run("reserved parameters", func(t *testing.T) {
 		t.Parallel()
 		for _, path := range []string{"/sign-in/social", "/link-social"} {
-			r := srv.SignedIn(t).Post(t, path, map[string]any{"provider": "google", "additionalParams": map[string]any{"redirect_uri": "https://attacker.example/callback"}})
+			r := srv.SignIn(t).Post(t, path, map[string]any{"provider": "google", "additionalParams": map[string]any{"redirect_uri": "https://attacker.example/callback"}})
 			want := "[body.additionalParams] additionalParams cannot include reserved OAuth parameters: " +
 				"state, client_id, redirect_uri, response_type, code_challenge, code_challenge_method, nonce, scope"
 			if r.WantError(t, http.StatusBadRequest, betterauth.ErrValidationError); r.Message() != want {
@@ -190,7 +190,7 @@ func TestSignInSocial(t *testing.T) {
 	})
 	t.Run("tokens are kept", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.KeepOnSignIn = true })
+		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Account.DisableUpdateOnSignIn = true })
 		browser := srv.Client()
 		oauthWant(t, oauthSignIn(t, srv, browser, "google", nil), "/done")
 		acc := oauthAccounts(t, srv, oauthUser(t, browser).ID, "google")[0]
@@ -362,7 +362,7 @@ func TestBuiltInProviders(t *testing.T) {
 			srv.Client().Post(t, "/sign-in/social", body).WantError(t, http.StatusUnauthorized, betterauth.ErrFailedToGetUserInfo)
 			// Public clients have no secret.
 			public := betterauthtest.New(t, func(c *betterauth.Config) {
-				c.Social = []oauth.Provider{social.Microsoft(social.MicrosoftConfig{Config: social.Config{ClientID: "public"}})}
+				c.Social = []oauth.Provider{social.Microsoft(social.MicrosoftConfig{ClientID: "public"})}
 			})
 			if q := oauthBegin(t, public.Client(), "/sign-in/social", name, nil).query(t); q.Get("client_id") != "public" || q.Get("code_challenge") == "" {
 				t.Errorf("parameters %v", q)
@@ -494,7 +494,7 @@ func TestSignInWithIDToken(t *testing.T) {
 		body := map[string]any{"provider": "github", "idToken": map[string]any{"token": "x"}}
 		both := betterauthtest.New(t)
 		both.Client().Post(t, "/sign-in/social", body).WantError(t, http.StatusNotFound, betterauth.ErrIDTokenNotSupported)
-		both.SignedIn(t).Post(t, "/link-social", body).WantError(t, http.StatusNotFound, betterauth.ErrIDTokenNotSupported)
+		both.SignIn(t).Post(t, "/link-social", body).WantError(t, http.StatusNotFound, betterauth.ErrIDTokenNotSupported)
 		off := betterauthtest.New(t, oauthGoogle(func(c *social.GoogleConfig) { c.DisableIDTokenSignIn = true }))
 		body["provider"] = "google"
 		off.Client().Post(t, "/sign-in/social", body).WantError(t, http.StatusNotFound, betterauth.ErrIDTokenNotSupported)
@@ -520,13 +520,13 @@ func TestSignInWithIDToken(t *testing.T) {
 				return nil
 			}
 		}))
-		token, err := srv.Google.IDToken(googleUser("ctx", betterauthtest.TestUser.Email, nil))
+		token, err := srv.Google.IDToken(googleUser("ctx", betterauthtest.TestUser().Email, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
 		body := map[string]any{"provider": "google", "idToken": map[string]any{"token": token}}
 		android, ios := betterauthtest.WithHeader("X-Platform", "android"), betterauthtest.WithHeader("X-Platform", "ios")
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		browser.Post(t, "/link-social", body, android).WantError(t, http.StatusUnauthorized, betterauth.ErrInvalidToken)
 		browser.Post(t, "/link-social", body, ios).Want(t, http.StatusOK)
 		srv.Client().Post(t, "/sign-in/social", body, android).WantError(t, http.StatusUnauthorized, betterauth.ErrInvalidToken)
@@ -579,7 +579,7 @@ func TestSignInWithApple(t *testing.T) {
 		Authorization: "https://appleid.apple.com/auth/authorize", Token: "https://appleid.apple.com/auth/token", Keys: "https://appleid.apple.com/auth/keys",
 	}
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
-		c.Social = []oauth.Provider{social.Apple(social.AppleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test", HTTPClient: c.HTTPClient}})}
+		c.Social = []oauth.Provider{social.Apple(social.AppleConfig{ClientID: "test", ClientSecret: "test", HTTPClient: c.HTTPClient})}
 	})
 	srv.Network.Add(idp)
 	name := map[string]any{"name": map[string]any{"firstName": "Better", "lastName": "Auth"}, "email": "relay@privaterelay.appleid.com"}
@@ -704,7 +704,7 @@ func TestProviderPolicy(t *testing.T) {
 	t.Run("nonce", func(t *testing.T) {
 		t.Parallel()
 		srv, p := setup(t, oauth.Policy{RequireNonce: true})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		for _, path := range []string{"/sign-in/social", "/link-social"} {
 			state := oauthBegin(t, browser, path, "corp", nil).query(t).Get("state")
 			var st betterauth.OAuthState
@@ -770,7 +770,7 @@ func TestProviderPolicy(t *testing.T) {
 		t.Parallel()
 		srv, p := setup(t, oauth.Policy{})
 		body := map[string]any{"provider": "corp", "idToken": map[string]any{"token": "x"}}
-		signedIn := srv.SignedIn(t)
+		signedIn := srv.SignIn(t)
 		for _, subject := range []string{"", "  ", "undefined", "null"} {
 			p.profile.Subject = subject
 			browser := srv.Client()

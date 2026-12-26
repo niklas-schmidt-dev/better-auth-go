@@ -18,36 +18,10 @@ import (
 // and GetSigned accept any name and value and prefer the first of several
 // cookies with a name. All, and the chunks of GetChunked, skip cookies with
 // illegal characters and prefer the last one.
-type Jar struct {
-	header string
-	values map[string]string
-}
+type Jar struct{ header string }
 
 // Parse reads the value of a Cookie header.
-func Parse(header string) Jar {
-	j := Jar{header: header}
-	for header != "" {
-		var part string
-		part, header, _ = strings.Cut(header, ";")
-		name, value, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		name = trimSpace(name)
-		if _, exists := j.values[name]; exists {
-			continue
-		}
-		value = trimSpace(value)
-		if strings.HasPrefix(value, `"`) {
-			value = value[1:max(len(value)-1, 1)]
-		}
-		if j.values == nil {
-			j.values = make(map[string]string, 4)
-		}
-		j.values[name] = decodeComponent(value)
-	}
-	return j
-}
+func Parse(header string) Jar { return Jar{header} }
 
 // FromHeader reads the Cookie headers of a request.
 func FromHeader(h http.Header) Jar { return Parse(requestHeader(h)) }
@@ -57,17 +31,35 @@ func requestHeader(h http.Header) string { return strings.Join(h.Values("Cookie"
 func trimSpace(s string) string { return strings.Trim(s, " \t\n\v\f\r") }
 
 // Get returns the decoded value of a cookie, or "" if there is none.
-func (j Jar) Get(name string) string { return j.values[name] }
+//
+// It searches the header: a request asks for few cookies, and a browser may send
+// many large ones that belong to other applications.
+func (j Jar) Get(name string) string {
+	for rest := j.header; rest != ""; {
+		var part string
+		part, rest, _ = strings.Cut(rest, ";")
+		key, value, ok := strings.Cut(part, "=")
+		if !ok || trimSpace(key) != name {
+			continue
+		}
+		value = trimSpace(value)
+		if strings.HasPrefix(value, `"`) {
+			value = value[1:max(len(value)-1, 1)]
+		}
+		return decodeComponent(value)
+	}
+	return ""
+}
 
 // GetSigned returns the value of a signed cookie if its signature is valid.
 func (j Jar) GetSigned(keys *secret.Keyring, name string) (string, bool) {
-	return Verify(keys, j.values[name])
+	return Verify(keys, j.Get(name))
 }
 
 // GetChunked returns a value stored with [Cookie.Split], whether it was split
 // or not, or "" if there is none.
 func (j Jar) GetChunked(name string) string {
-	if value := j.values[name]; value != "" {
+	if value := j.Get(name); value != "" {
 		return value
 	}
 	type chunk struct {
@@ -226,6 +218,8 @@ func ApplyToRequest(h http.Header, setCookies ...string) {
 
 const signatureLength = 44 // of 32 bytes in padded base64
 
+var strictBase64 = base64.StdEncoding.Strict()
+
 // Sign appends the signature that [Jar.GetSigned] checks to a cookie value.
 func Sign(keys *secret.Keyring, value string) string {
 	return value + "." + base64.StdEncoding.EncodeToString(keys.Sign([]byte(value)))
@@ -238,8 +232,9 @@ func Verify(keys *secret.Keyring, signed string) (value string, ok bool) {
 	if value == "" || len(encoded) != signatureLength {
 		return "", false
 	}
-	signature, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil || !keys.Verify([]byte(value), signature) {
+	var signature [signatureLength / 4 * 3]byte
+	n, err := strictBase64.Decode(signature[:], []byte(encoded))
+	if err != nil || !keys.Verify([]byte(value), signature[:n]) {
 		return "", false
 	}
 	return value, true

@@ -74,7 +74,7 @@ func TestVerifyEndpoint(t *testing.T) {
 	k := s.create(t, apikey.CreateInput{})
 	verify := func(key string) *apikey.VerifyResult {
 		t.Helper()
-		res, err := s.keys.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: key})
+		res, err := s.keys.API.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: key})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,7 +292,7 @@ func TestConcurrentVerification(t *testing.T) {
 					return true, nil
 				}
 				s := &site{keys: apikey.New(c)}
-				s.Instance = betterauthtest.Options{Database: database}.New(t, func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{s.keys} })
+				s.Instance = betterauthtest.Options{Database: betterauthtest.Database(database)}.New(t, func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{s.keys} })
 				s.userID = "user"
 				burst := func(k *apikey.CreatedKey, want *betterauth.Error) (accepted int) {
 					t.Helper()
@@ -317,7 +317,7 @@ func TestConcurrentVerification(t *testing.T) {
 				}
 				state := func(k *apikey.CreatedKey) *apikey.Key {
 					t.Helper()
-					got, err := s.keys.UpdateKey.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, UserID: s.userID, Name: new("x")})
+					got, err := s.keys.API.UpdateKey.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, UserID: s.userID, Name: new("x")})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -366,7 +366,7 @@ func TestChangesDuringVerification(t *testing.T) {
 			update := func(k *apikey.CreatedKey, in apikey.UpdateInput) func() {
 				return func() {
 					in.KeyID, in.UserID = k.ID, s.userID
-					if _, err := s.keys.UpdateKey.Call(t.Context(), in); err != nil {
+					if _, err := s.keys.API.UpdateKey.Call(t.Context(), in); err != nil {
 						t.Error(err)
 					}
 				}
@@ -533,7 +533,7 @@ func TestValidate(t *testing.T) {
 	if _, err := s.verify(t, key); err == nil || err.Error() != "validator failed" {
 		t.Error(err)
 	}
-	if res, err := s.keys.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: key}); err != nil || res.Valid || res.Error.Code != "INVALID_API_KEY" {
+	if res, err := s.keys.API.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: key}); err != nil || res.Valid || res.Error.Code != "INVALID_API_KEY" {
 		t.Errorf("%+v, %v", res, err)
 	}
 }

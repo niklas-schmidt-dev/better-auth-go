@@ -20,7 +20,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-var signUpEmpty = betterauthtest.Options{NoTestUser: true}
+var signUpEmpty = betterauthtest.Options{DisableTestUser: true}
 
 func signUpBody(email string, more ...map[string]any) map[string]any {
 	body := map[string]any{"name": "Ada", "email": email, "password": "password123"}
@@ -64,7 +64,7 @@ func TestSignUpEmail(t *testing.T) {
 	var mails betterauthtest.Recorder[betterauth.VerificationMail]
 	srv := signUpEmpty.New(t, func(c *betterauth.Config) {
 		c.User.Table.Extra = signUpColumns
-		c.EmailVerification = betterauth.EmailVerification{Send: mails.Record, SendOnSignUp: true}
+		c.EmailVerification = betterauth.EmailVerificationConfig{Send: mails.Record, SendOnSignUp: betterauth.On}
 	})
 
 	t.Run("creates user, account and session", func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestSignUpInput(t *testing.T) {
 	})
 	t.Run("disabled", func(t *testing.T) {
 		t.Parallel()
-		for _, c := range []betterauth.EmailPassword{{}, {Enabled: true, DisableSignUp: true}} {
+		for _, c := range []betterauth.EmailPasswordConfig{{}, {Enabled: true, DisableSignUp: true}} {
 			srv := betterauthtest.New(t, func(cfg *betterauth.Config) { cfg.EmailPassword = c })
 			if r := srv.Client().Post(t, "/sign-up/email", signUpBody("a@test.com")).Want(t, http.StatusBadRequest); r.Code() != "EMAIL_PASSWORD_SIGN_UP_DISABLED" {
 				t.Errorf("%+v: %s", c, r.Body)
@@ -283,7 +283,7 @@ func TestSignUpRollsBack(t *testing.T) {
 			t.Parallel()
 			var mails betterauthtest.Recorder[betterauth.VerificationMail]
 			srv := signUpEmpty.New(t, tt.configure, func(c *betterauth.Config) {
-				c.EmailVerification = betterauth.EmailVerification{Send: mails.Record, SendOnSignUp: true}
+				c.EmailVerification = betterauth.EmailVerificationConfig{Send: mails.Record, SendOnSignUp: betterauth.On}
 			})
 			r := srv.Client().Post(t, "/sign-up/email", signUpBody("rollback@test.com")).Want(t, tt.status)
 			if len(r.Cookies()) > 0 {
@@ -358,7 +358,7 @@ func TestSignUpSessionCache(t *testing.T) {
 		})
 		got := srv.Client().Post(t, "/sign-up/email", signUpBody("a@test.com")).Want(t, http.StatusOK).Decode[signUpReply](t)
 		kv.works.Store(true)
-		sessions, err := srv.Sessions.ByUser(t.Context(), got.User["id"].(string), true)
+		sessions, err := srv.Sessions.ByUser(t.Context(), got.User["id"].(string))
 		if err != nil || len(sessions) != 1 || sessions[0].Token != *got.Token {
 			t.Errorf("sessions %+v, %v", sessions, err)
 		}
@@ -378,8 +378,9 @@ func (kv signUpCountingKV) Set(ctx context.Context, key, value string, ttl time.
 func TestSignUpValidate(t *testing.T) {
 	t.Parallel()
 	var asked betterauthtest.Recorder[string]
-	validate := func(ctx context.Context, u *betterauth.User, src betterauth.ProvisioningSource) error {
-		_ = asked.Record(ctx, src.Action+" "+src.Method+" "+u.Email)
+	validate := func(ctx context.Context, src betterauth.Provisioning) error {
+		u := src.User
+		_ = asked.Record(ctx, string(src.Action)+" "+string(src.Method)+" "+u.Email)
 		if strings.HasSuffix(u.Email, "@blocked.com") {
 			return &betterauth.Rejection{Reason: "email_not_allowed", Description: "Only company emails are allowed"}
 		}
@@ -415,10 +416,10 @@ func TestSignUpConcealsUsers(t *testing.T) {
 		{Name: "role", Kind: db.KindString, ReadOnly: true, Nullable: true},
 		{Name: "secret", Kind: db.KindString, Hidden: true, Nullable: true},
 	}
-	for name, change := range map[string]func(*betterauth.EmailPassword){
-		"verification required": func(c *betterauth.EmailPassword) { c.RequireEmailVerification = true },
-		"no sign-in":            func(c *betterauth.EmailPassword) { c.DisableAutoSignIn = true },
-		"both":                  func(c *betterauth.EmailPassword) { c.RequireEmailVerification, c.DisableAutoSignIn = true, true },
+	for name, change := range map[string]func(*betterauth.EmailPasswordConfig){
+		"verification required": func(c *betterauth.EmailPasswordConfig) { c.RequireEmailVerification = true },
+		"no sign-in":            func(c *betterauth.EmailPasswordConfig) { c.DisableAutoSignIn = true },
+		"both":                  func(c *betterauth.EmailPasswordConfig) { c.RequireEmailVerification, c.DisableAutoSignIn = true, true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -431,7 +432,7 @@ func TestSignUpConcealsUsers(t *testing.T) {
 					u.Extra["role"] = "user"
 					return nil
 				}
-				c.EmailPassword.SyntheticUser = func(u betterauth.User) (betterauth.User, error) {
+				c.EmailPassword.SyntheticUser = func(_ context.Context, u betterauth.User) (betterauth.User, error) {
 					u.Extra["role"] = "user"
 					return u, nil
 				}
@@ -473,7 +474,7 @@ func TestSignUpConcealsUsers(t *testing.T) {
 		t.Parallel()
 		var known betterauthtest.Recorder[*betterauth.User]
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.EmailPassword.OnExistingUserSignUp = known.Record })
-		srv.Client().Post(t, "/sign-up/email", signUpBody(betterauthtest.TestUser.Email)).
+		srv.Client().Post(t, "/sign-up/email", signUpBody(betterauthtest.TestUser().Email)).
 			WantError(t, http.StatusUnprocessableEntity, betterauth.ErrUserAlreadyExistsUseAnotherEmail)
 		if known.Len() != 0 {
 			t.Error("the callback ran")
@@ -485,7 +486,7 @@ func TestSignUpConcealsUsers(t *testing.T) {
 		srv := betterauthtest.New(t, func(c *betterauth.Config) {
 			c.EmailPassword.Hasher, c.EmailPassword.DisableAutoSignIn = h, true
 		})
-		for _, email := range []string{betterauthtest.TestUser.Email, "new@test.com"} {
+		for _, email := range []string{betterauthtest.TestUser().Email, "new@test.com"} {
 			before := h.hashed.Load()
 			srv.Client().Post(t, "/sign-up/email", signUpBody(email)).Want(t, http.StatusOK)
 			if n := h.hashed.Load() - before; n != 1 {
@@ -571,15 +572,15 @@ func TestSignUpOrigins(t *testing.T) {
 func TestSignUpSendsVerification(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
-		config   betterauth.EmailVerification
+		config   betterauth.EmailVerificationConfig
 		required bool
 		want     int
 	}{
-		"by default if required": {betterauth.EmailVerification{}, true, 1},
-		"by default":             {betterauth.EmailVerification{}, false, 0},
-		"turned off":             {betterauth.EmailVerification{NoSendOnSignUp: true}, true, 0},
-		"turned on":              {betterauth.EmailVerification{SendOnSignUp: true}, false, 1},
-		"turned on and required": {betterauth.EmailVerification{SendOnSignUp: true}, true, 1},
+		"by default if required": {betterauth.EmailVerificationConfig{}, true, 1},
+		"by default":             {betterauth.EmailVerificationConfig{}, false, 0},
+		"turned off":             {betterauth.EmailVerificationConfig{SendOnSignUp: betterauth.Off}, true, 0},
+		"turned on":              {betterauth.EmailVerificationConfig{SendOnSignUp: betterauth.On}, false, 1},
+		"turned on and required": {betterauth.EmailVerificationConfig{SendOnSignUp: betterauth.On}, true, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

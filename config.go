@@ -13,7 +13,18 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// Config configures a server. The zero value of every field is the default;
+// Config configures a server. The zero value of every field is the default, and
+// these rules hold for all sections and plugins:
+//
+//   - A flag that turns off what is on by default is called DisableX. A [Switch]
+//     has a default that depends on other settings.
+//   - A negative duration or limit means off or unlimited, where that makes
+//     sense.
+//   - Paths are those below BasePath, such as "/sign-up/email", and may contain
+//     the wildcards described at [Paths]: "/sign-in/*", "/scim/**".
+//   - Functions get the context of the operation. [RequestFrom] returns the
+//     request it belongs to.
+//
 // docs/configuration.md lists the names the TypeScript options have here.
 type Config struct {
 	// AppName is shown to users, for example in authenticator apps. The
@@ -25,7 +36,7 @@ type Config struct {
 	// with several names.
 	BaseURL string
 	// DynamicBaseURL derives the URL from each request instead.
-	DynamicBaseURL *DynamicBaseURL
+	DynamicBaseURL *DynamicBaseURLConfig
 	// BasePath is where the endpoints are mounted, "/api/auth" by default.
 	BasePath string
 
@@ -43,8 +54,8 @@ type Config struct {
 	// the database.
 	SecondaryStorage db.KV
 
-	EmailPassword     EmailPassword
-	EmailVerification EmailVerification
+	EmailPassword     EmailPasswordConfig
+	EmailVerification EmailVerificationConfig
 	// Social are the external identity providers users can sign in with.
 	Social []oauth.Provider
 
@@ -57,11 +68,10 @@ type Config struct {
 	// origin. "https://*.example.com" matches subdomains and "myapp://" a
 	// custom scheme. BETTER_AUTH_TRUSTED_ORIGINS adds a comma-separated list.
 	TrustedOrigins []string
-	// TrustedOriginsFunc adds origins per request. The request is nil during
-	// New and for calls from Go without one.
-	TrustedOriginsFunc func(ctx context.Context, r *http.Request) ([]string, error)
+	// TrustedOriginsFunc adds origins per request, see [RequestFrom].
+	TrustedOriginsFunc func(ctx context.Context) ([]string, error)
 
-	RateLimit RateLimit
+	RateLimit RateLimitConfig
 	Plugins   []Plugin
 
 	// Hooks run around every endpoint, before those of plugins.
@@ -70,11 +80,10 @@ type Config struct {
 	// plugins.
 	DatabaseHooks DatabaseHooks
 
-	// DisabledPaths answer 404, for example "/sign-up/email". They stay
-	// callable from Go.
+	// DisabledPaths answer 404. The operations stay callable from Go.
 	DisabledPaths []string
 	OnError       ErrorConfig
-	Advanced      Advanced
+	Advanced      AdvancedConfig
 
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
@@ -85,28 +94,60 @@ type Config struct {
 	HTTPClient *http.Client
 }
 
-// DynamicBaseURL is the base URL of a server that is reached under several
+// DynamicBaseURLConfig is the base URL of a server that is reached under several
 // hosts, such as preview deployments.
-type DynamicBaseURL struct {
+type DynamicBaseURLConfig struct {
 	// AllowedHosts are hosts with an optional port and wildcards. It must not
 	// be empty.
 	AllowedHosts []string
-	// Protocol is "http", "https" or, by default, that of the request.
-	Protocol string
+	// Protocol is that of the request by default. The hosts are then trusted
+	// origins with https, and localhost also with http.
+	Protocol Protocol
 	// Fallback is used for requests from other hosts, which fail without it.
 	Fallback string
 }
 
-// EmailPassword configures sign-in with a password.
-type EmailPassword struct {
+// Protocol is how the hosts of a [DynamicBaseURLConfig] are reached.
+type Protocol string
+
+const (
+	HTTP  Protocol = "http"
+	HTTPS Protocol = "https"
+	// HTTPOrHTTPS is that of the request, and origins with either are trusted.
+	HTTPOrHTTPS Protocol = "auto"
+)
+
+// Switch is a setting whose default depends on other settings.
+type Switch uint8
+
+const (
+	// Auto stands for the default that is described at the setting.
+	Auto Switch = iota
+	On
+	Off
+)
+
+// SwitchOf returns On or Off.
+func SwitchOf(on bool) Switch {
+	if on {
+		return On
+	}
+	return Off
+}
+
+// Or reports whether s is On or, if it is Auto, returns the default.
+func (s Switch) Or(auto bool) bool { return s == On || s == Auto && auto }
+
+// EmailPasswordConfig configures sign-in with a password.
+type EmailPasswordConfig struct {
 	Enabled       bool
 	DisableSignUp bool
 	// RequireEmailVerification refuses sign-in until the address is verified.
 	RequireEmailVerification bool
 	// DisableAutoSignIn does not sign users in when they sign up.
 	DisableAutoSignIn bool
-	MinPasswordLength int // default 8
-	MaxPasswordLength int // default 128
+	MinPasswordLength int // default 8, negative for none
+	MaxPasswordLength int // default 128, negative for none
 
 	// SendResetPassword enables password resets.
 	SendResetPassword   func(ctx context.Context, m ResetPasswordMail) error
@@ -121,7 +162,7 @@ type EmailPassword struct {
 	// SyntheticUser builds the response for such a sign-up. Set it when
 	// plugins or database hooks add fields to real responses, so that both
 	// look the same.
-	SyntheticUser func(u User) (User, error)
+	SyntheticUser func(ctx context.Context, u User) (User, error)
 
 	// Hasher replaces the default scrypt hashing.
 	Hasher PasswordHasher
@@ -140,14 +181,13 @@ type ResetPasswordMail struct {
 	Token string
 }
 
-// EmailVerification configures how addresses are verified.
-type EmailVerification struct {
+// EmailVerificationConfig configures how addresses are verified.
+type EmailVerificationConfig struct {
 	// Send enables verification mails.
 	Send func(ctx context.Context, m VerificationMail) error
-	// SendOnSignUp sends one after sign-up. By default that happens if
-	// EmailPassword.RequireEmailVerification is set; NoSendOnSignUp prevents it.
-	SendOnSignUp   bool
-	NoSendOnSignUp bool
+	// SendOnSignUp sends one after sign-up. By default that happens if signing in
+	// requires a verified address, see EmailPassword.RequireEmailVerification.
+	SendOnSignUp Switch
 	// SendOnSignIn sends one when sign-in fails because of a missing
 	// verification.
 	SendOnSignIn bool
@@ -170,12 +210,12 @@ type VerificationMail struct {
 type UserConfig struct {
 	Table db.TableOptions
 
-	ChangeEmail ChangeEmail
-	DeleteUser  DeleteUser
+	ChangeEmail EmailChangeConfig
+	DeleteUser  UserDeletionConfig
 
 	// Validate decides whether a user may be created, linked or signed in. Return
-	// a *Rejection to refuse. u may lack fields the provider did not send.
-	Validate func(ctx context.Context, u *User, src ProvisioningSource) error
+	// a *Rejection to refuse.
+	Validate func(ctx context.Context, p Provisioning) error
 }
 
 // Rejection is returned by UserConfig.Validate to refuse a user. Reason is a
@@ -187,22 +227,15 @@ type Rejection struct {
 
 func (r *Rejection) Error() string { return "user rejected: " + r.Reason }
 
-// ProvisioningSource says how a user came to the server.
-type ProvisioningSource struct {
-	// Action is "create-user", "link-account" or "sign-in".
-	Action string
-	// Method is "oauth", "sso-oidc", "sso-saml", "email-password",
-	// "magic-link", "email-otp", "anonymous", "siwe", "phone-number", "admin"
-	// or a plugin's own.
-	Method string
-	// ProviderID and Profile are set for external identities. Profile is the
-	// provider's raw data.
-	ProviderID string
-	Profile    map[string]any
+// Provisioning is a user who is about to be created, linked or signed in.
+type Provisioning struct {
+	// User may lack fields that an identity provider did not send.
+	User *User
+	ProvisioningSource
 }
 
-// ChangeEmail lets users change their address.
-type ChangeEmail struct {
+// EmailChangeConfig lets users change their address.
+type EmailChangeConfig struct {
 	Enabled bool
 	// SendConfirmation asks for approval at the current address first.
 	SendConfirmation func(ctx context.Context, m ChangeEmailMail) error
@@ -218,8 +251,8 @@ type ChangeEmailMail struct {
 	Token    string
 }
 
-// DeleteUser lets users delete themselves.
-type DeleteUser struct {
+// UserDeletionConfig lets users delete themselves.
+type UserDeletionConfig struct {
 	Enabled bool
 	// SendVerification requires a mailed confirmation.
 	SendVerification func(ctx context.Context, m DeleteUserMail) error
@@ -242,18 +275,16 @@ type SessionConfig struct {
 
 	ExpiresIn time.Duration // default 7 days
 	// UpdateAge is how old a session must be to be extended on use. The
-	// default is 1 day; use AlwaysUpdate to extend it every time.
-	UpdateAge    time.Duration
-	AlwaysUpdate bool
+	// default is 1 day. A negative one extends it every time.
+	UpdateAge time.Duration
 	// DisableRefresh never extends sessions.
 	DisableRefresh bool
 	// DeferRefresh keeps GET /get-session free of writes and reports
 	// needsRefresh instead. The client then sends a POST.
 	DeferRefresh bool
 	// FreshAge is how long after sign-in sensitive operations are allowed. The
-	// default is 1 day; NoFreshAge turns the check off.
-	FreshAge   time.Duration
-	NoFreshAge bool
+	// default is 1 day. A negative one turns the check off.
+	FreshAge time.Duration
 
 	// StoreInDatabase also writes sessions to the database when
 	// SecondaryStorage is set, and PreserveInDatabase keeps them there after
@@ -261,23 +292,22 @@ type SessionConfig struct {
 	StoreInDatabase    bool
 	PreserveInDatabase bool
 
-	CookieCache CookieCache
+	CookieCache CookieCacheConfig
 }
 
-// CookieCache keeps a copy of the session in a cookie, so that most requests
-// need no database query. A revoked session stays usable until MaxAge.
-type CookieCache struct {
-	Enabled bool
-	MaxAge  time.Duration // default 5 minutes
+// CookieCacheConfig keeps a copy of the session in a cookie, so that most requests
+// need no database query. A revoked session stays usable until ExpiresIn.
+type CookieCacheConfig struct {
+	Enabled   bool
+	ExpiresIn time.Duration // default 5 minutes
 	// Strategy is CacheCompact, CacheJWT or CacheJWE. The default is
 	// CacheCompact, or CacheJWE for a stateless server.
 	Strategy CacheStrategy
-	// Refresh renews the cookie without a database. RefreshAge is the
-	// remaining lifetime at which it does; the default is a fifth of MaxAge.
-	// It only applies to stateless servers and is on for them unless NoRefresh
-	// is set, which ends sessions MaxAge after the last sign-in or change.
-	Refresh    bool
-	NoRefresh  bool
+	// Refresh renews the cookie of a stateless server, which is on by default
+	// for them and does not apply to others. Without it a session ends ExpiresIn
+	// after the last sign-in or change. RefreshAge is the remaining lifetime at
+	// which the cookie is renewed; the default is a fifth of ExpiresIn.
+	Refresh    Switch
 	RefreshAge time.Duration
 	// Version invalidates all cached sessions when it changes. VersionFunc
 	// computes it per session.
@@ -301,25 +331,25 @@ const (
 type AccountConfig struct {
 	Table db.TableOptions
 
-	// KeepOnSignIn does not update stored tokens when a user signs in again.
-	KeepOnSignIn bool
-	Linking      AccountLinking
+	// DisableUpdateOnSignIn does not update stored tokens when a user signs in again.
+	DisableUpdateOnSignIn bool
+	Linking               AccountLinkingConfig
 	// EncryptTokens encrypts OAuth tokens in the database.
 	EncryptTokens bool
 	// StoreStateInCookie keeps OAuth state in an encrypted cookie instead of
 	// the verification table. Stateless servers always do.
 	StoreStateInCookie bool
-	// SkipStateCookieCheck turns off a CSRF protection of the OAuth flow. It is
+	// DisableStateCookieCheck turns off a CSRF protection of the OAuth flow. It is
 	// meant for setups in which the callback reaches another domain.
-	SkipStateCookieCheck bool
+	DisableStateCookieCheck bool
 	// StoreInCookie keeps the account of the current session in a cookie. It
 	// is always on without a database.
 	StoreInCookie bool
 }
 
-// AccountLinking configures how a sign-in with a new provider finds an existing
+// AccountLinkingConfig configures how a sign-in with a new provider finds an existing
 // user.
-type AccountLinking struct {
+type AccountLinkingConfig struct {
 	Disabled bool
 	// DisableImplicit links only on request of a signed-in user.
 	DisableImplicit bool
@@ -329,7 +359,7 @@ type AccountLinking struct {
 	AllowUnverifiedLocalEmail bool
 	// TrustedProviders may link even if they do not confirm the address.
 	TrustedProviders     []string
-	TrustedProvidersFunc func(ctx context.Context, r *http.Request) ([]string, error)
+	TrustedProvidersFunc func(ctx context.Context) ([]string, error)
 	// AllowDifferentEmails links accounts with another address on request.
 	AllowDifferentEmails bool
 	// AllowUnlinkingAll lets users remove their last account.
@@ -345,47 +375,29 @@ type VerificationConfig struct {
 	// DisableCleanup keeps expired values.
 	DisableCleanup bool
 	// Identifiers decides how identifiers are stored, by their prefix, such as
-	// "reset-password". The key "" is the default for all others.
-	Identifiers map[string]IdentifierStorage
+	// "reset-password". The key "" is the default for all others, which else are
+	// stored as [secret.Plain]. Identifiers are looked up, so [secret.Hashed] and
+	// [secret.HashedBy] are possible, but no encryption.
+	Identifiers map[string]secret.Storage
 	// StoreInDatabase also writes them to the database when SecondaryStorage
 	// is set.
 	StoreInDatabase bool
 }
 
-// IdentifierStorage is how a verification identifier is stored. The zero value
-// stores it as is.
-type IdentifierStorage struct {
-	// Hashed stores the SHA-256 hash.
-	Hashed bool
-	// Hash is a custom one-way function.
-	Hash func(identifier string) (string, error)
-}
-
-// RateLimit configures request limits per client and path.
-type RateLimit struct {
-	// Mode is RateLimitAuto by default.
-	Mode   RateLimitMode
-	Window time.Duration // default 10 seconds
-	Max    int           // default 100
-	// Rules override the limits of paths, which may contain the wildcards of
-	// netx.Glob, as in "/sign-in/*". The path of a request takes precedence over
-	// a wildcard and a longer pattern over a shorter one.
+// RateLimitConfig configures request limits per client and path.
+type RateLimitConfig struct {
+	// Enabled is On by default unless Advanced.Development is set.
+	Enabled Switch
+	Window  time.Duration // default 10 seconds
+	Max     int           // default 100, negative for no limit
+	// Rules override the limits of paths, as in "/sign-in/*". A path without
+	// wildcards takes precedence and a longer pattern over a shorter one.
 	Rules   map[string]RateLimitRule
 	Storage RateLimitStorage
 	Table   db.TableOptions
 	// Limiter replaces the built-in storage.
 	Limiter Limiter
 }
-
-// RateLimitMode turns rate limiting on or off.
-type RateLimitMode uint8
-
-const (
-	// RateLimitAuto enables it unless Advanced.Development is set.
-	RateLimitAuto RateLimitMode = iota
-	RateLimitOn
-	RateLimitOff
-)
 
 // RateLimitStorage is where counters live.
 type RateLimitStorage uint8
@@ -398,15 +410,15 @@ const (
 	RateLimitSecondary
 )
 
-// RateLimitRule is the limit of one path. Zero values of a rule in
-// RateLimit.Rules keep the limit that would apply without it.
+// RateLimitRule is a limit for some paths. Zero values keep the limit that would
+// apply without the rule.
 type RateLimitRule struct {
 	Window time.Duration
-	Max    int
-	// Disabled exempts the path.
-	Disabled bool
-	// Func decides per request, starting from the rule that would apply.
-	Func func(ctx context.Context, r *http.Request, current RateLimitRule) (RateLimitRule, error)
+	// Max is the number of requests in a window. A negative one exempts the paths.
+	Max int
+	// Func decides per request, starting from the rule that would apply. Its
+	// result is used like a rule.
+	Func func(ctx context.Context, current RateLimitRule) (RateLimitRule, error)
 }
 
 // ErrorConfig configures how errors are reported.
@@ -421,37 +433,21 @@ type ErrorConfig struct {
 	// URL is a page of the application that shows errors of redirect flows
 	// instead of the built-in one.
 	URL string
-	// Page customizes the built-in error page and shows it in production.
-	Page *ErrorPage
+	// Page shows the built-in error page also in production, where the user
+	// otherwise ends on the home page.
+	Page *ErrorPageConfig
 }
 
-// ErrorPage styles the built-in error page. Empty values keep the default, others
-// go into the style sheet as they are.
-type ErrorPage struct {
-	Colors                   ErrorPageColors
-	Sizes                    ErrorPageSizes
-	DefaultFont, MonoFont    string // font families
-	DisableTitleBorder       bool
-	DisableCornerDecorations bool
-	DisableBackgroundGrid    bool
+// ErrorPageConfig changes the built-in error page.
+type ErrorPageConfig struct {
+	// Style is CSS that is added to the style sheet of the page. The colors and
+	// sizes are variables of :root, such as --primary, --background and
+	// --text-6xl.
+	Style string
 }
 
-// ErrorPageColors are CSS colors.
-type ErrorPageColors struct {
-	Background, Foreground, CardBackground string
-	Primary, PrimaryForeground             string
-	MutedForeground, Border, Destructive   string
-	TitleBorder, TitleColor                string
-	GridColor, CornerBorder                string
-}
-
-// ErrorPageSizes are CSS lengths.
-type ErrorPageSizes struct {
-	RadiusSm, TextSm, Text2xl, Text4xl, Text6xl string
-}
-
-// Advanced holds settings most applications never need.
-type Advanced struct {
+// AdvancedConfig holds settings most applications never need.
+type AdvancedConfig struct {
 	// Development relaxes checks that need a production setup: the default
 	// secret is accepted, rate limiting is off, clients without an address
 	// count as local, and the error page shows details. By default it is on if
@@ -470,8 +466,8 @@ type Advanced struct {
 	// DisableOriginCheck accepts any redirect target, which makes the server an
 	// open redirect, and requests from any site.
 	DisableOriginCheck bool
-	// OriginCheckExempt has the same effect for these paths and those below
-	// them, such as "/sign-in/social".
+	// OriginCheckExempt has the same effect for some paths, such as
+	// "/sign-in/social" or "/webhooks/**".
 	OriginCheckExempt []string
 
 	// IDs selects how primary keys are generated.
@@ -479,19 +475,22 @@ type Advanced struct {
 	// SnakeCase and PluralTables change the default names in the database.
 	SnakeCase    bool
 	PluralTables bool
-	// DefaultFindLimit caps lists without a limit, 100 by default.
+	// DefaultFindLimit caps lists without a limit, 100 by default. A negative one
+	// is no limit.
 	DefaultFindLimit int
-	// SchemaCheck compares the database with the configuration before the first
-	// request and fails requests with a clear error if they do not match.
-	SkipSchemaCheck bool
+	// DisableSchemaCheck does not compare the database with the configuration
+	// before the first request. Without the check a missing column shows as an
+	// error of the database.
+	DisableSchemaCheck bool
 
 	// IgnoreTrailingSlash serves "/ok/" like "/ok".
 	IgnoreTrailingSlash bool
-	// MaxBodyBytes limits request bodies, 10 MiB by default.
+	// MaxBodyBytes limits request bodies, 10 MiB by default. A negative one is no
+	// limit.
 	MaxBodyBytes int64
-	// Background runs work that should not delay the response, such as sending
-	// mail. By default the response waits for it, as upstream does. Set
-	// RunInBackground to use goroutines that Close waits for.
+	// RunInBackground does not let responses wait for work such as sending mail.
+	// It runs in goroutines that [Auth.Close] waits for, so call that before the
+	// program ends.
 	RunInBackground bool
 }
 
@@ -499,9 +498,9 @@ type Advanced struct {
 type CookieConfig struct {
 	// Prefix defaults to "better-auth".
 	Prefix string
-	// Secure forces the Secure attribute and the __Secure- prefix, Insecure
-	// prevents them. By default they follow the scheme of the base URL.
-	Secure, Insecure bool
+	// Secure adds the Secure attribute and the __Secure- prefix. By default that
+	// follows the scheme of the base URL.
+	Secure Switch
 	// CrossSubDomain shares cookies with subdomains of Domain, which defaults
 	// to the host of the base URL.
 	CrossSubDomain bool

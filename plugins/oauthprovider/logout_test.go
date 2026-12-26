@@ -39,7 +39,7 @@ func endPath(q url.Values) string { return "/oauth2/end-session?" + q.Encode() }
 // session signs in and returns the browser with an ID token.
 func (e *env) session(tb testing.TB, c *oauthprovider.ClientInfo) (browser, *tokens) {
 	tb.Helper()
-	b := e.SignedIn(tb)
+	b := e.SignIn(tb)
 	code := e.open(tb, b, c, params{"scope": allScopes}).Query().Get("code")
 	return b, decodeTokens(tb, e.token(tb, c, exchange(code)))
 }
@@ -92,7 +92,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 
 	t.Run("asks", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		wantHTML(t, b.Open(t, "/oauth2/end-session"), 200, asksUser, `name="action" value="confirm"`)
 		if !alive(t, b) {
 			t.Error("signed out without a confirmation")
@@ -104,7 +104,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("POST asks", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		wantHTML(t, b.Post(t, "/oauth2/end-session", url.Values{}, html), 200, asksUser)
 		if !alive(t, b) {
 			t.Error("signed out without a confirmation")
@@ -113,7 +113,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	// A form of another site does not send the cookie of the session.
 	t.Run("POST from another site", func(t *testing.T) {
 		t.Parallel()
-		b, bare := e.SignedIn(t), e.Client()
+		b, bare := e.SignIn(t), e.Client()
 		r := wantHTML(t, bare.Post(t, "/oauth2/end-session", url.Values{}, html, betterauthtest.WithHeader("Origin", "https://rp.example")), 200, asksUser)
 		copyCookies(b, r, "")
 		wantHTML(t, confirm(t, b), 200, loggedOut)
@@ -123,7 +123,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("confirmation without or with a changed cookie", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		wantHTML(t, confirm(t, b), 400, "The logout confirmation is invalid or expired")
 		copyCookies(b, b.Clone().Open(t, "/oauth2/end-session"), "x")
 		wantHTML(t, confirm(t, b), 400, "The logout confirmation is invalid or expired")
@@ -133,7 +133,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("confirmation of another session", func(t *testing.T) {
 		t.Parallel()
-		a, b := e.SignedIn(t), e.SignedIn(t)
+		a, b := e.SignIn(t), e.SignIn(t)
 		copyCookies(b, a.Open(t, "/oauth2/end-session"), "")
 		confirm(t, b).Want(t, 400)
 		if !alive(t, a) || !alive(t, b) {
@@ -142,7 +142,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("confirmation from another site", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		b.Open(t, "/oauth2/end-session")
 		confirm(t, b, betterauthtest.WithHeader("Origin", "https://attacker.example")).Want(t, 403)
 		if !alive(t, b) {
@@ -151,7 +151,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("redirect without a client", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		r := wantHTML(t, b.Open(t, endPath(url.Values{"post_logout_redirect_uri": {afterLogout}, "state": {"opaque-state"}})), 200, asksUser)
 		if strings.Contains(string(r.Body), "opaque-state") || strings.Contains(string(r.Body), afterLogout) || !alive(t, b) {
 			t.Errorf("got %s", r.Body)
@@ -160,7 +160,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("redirect of a client", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		wantHTML(t, b.Open(t, endPath(url.Values{"client_id": {c.ClientID}, "post_logout_redirect_uri": {afterLogout}, "state": {"s-1"}})), 200, asksUser)
 		if to := confirm(t, b).Want(t, 302).Location(); to != afterLogout+"?state=s-1" || alive(t, b) {
 			t.Errorf("sent to %q", to)
@@ -168,7 +168,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("client changes in the meantime", func(t *testing.T) {
 		t.Parallel()
-		b, c := e.SignedIn(t), e.client(t, mayEnd)
+		b, c := e.SignIn(t), e.client(t, mayEnd)
 		b.Open(t, endPath(url.Values{"client_id": {c.ClientID}, "post_logout_redirect_uri": {afterLogout}, "state": {"stale"}}))
 		patch[oauthprovider.Client](t, e, db.Patch{"postLogoutRedirectUris": []string{}}, db.Eq("clientId", c.ClientID))
 		r := wantHTML(t, confirm(t, b), 200, loggedOut, "The requested post-logout redirect was not registered.")
@@ -178,7 +178,7 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("only state", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		r := wantHTML(t, b.Open(t, endPath(url.Values{"state": {"opaque-state"}})), 200, asksUser)
 		if strings.Contains(string(r.Body), "opaque-state") || !alive(t, b) {
 			t.Errorf("got %s", r.Body)
@@ -186,12 +186,12 @@ func TestLogoutWithoutHint(t *testing.T) {
 	})
 	t.Run("script", func(t *testing.T) {
 		t.Parallel()
-		wantError(t, e.SignedIn(t).Get(t, "/oauth2/end-session"), 400, "invalid_request", "User confirmation is required to complete logout")
+		wantError(t, e.SignIn(t).Get(t, "/oauth2/end-session"), 400, "invalid_request", "User confirmation is required to complete logout")
 		wantError(t, e.Client().Get(t, "/oauth2/end-session"), 400, "invalid_request", "No active session is available for logout")
 	})
 	t.Run("unknown client", func(t *testing.T) {
 		t.Parallel()
-		wantError(t, e.SignedIn(t).Get(t, endPath(url.Values{"client_id": {"nobody"}})), 400, "invalid_client", "The logout client does not exist")
+		wantError(t, e.SignIn(t).Get(t, endPath(url.Values{"client_id": {"nobody"}})), 400, "invalid_client", "The logout client does not exist")
 	})
 }
 
@@ -272,7 +272,7 @@ func testLogoutWithHint(t *testing.T, e *env) {
 	t.Run("of another session", func(t *testing.T) {
 		t.Parallel()
 		a, tokens := e.session(t, c)
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		wantHTML(t, b.Open(t, endPath(url.Values{"id_token_hint": {tokens.IDToken}})), 200, asksUser)
 		if !alive(t, a) || !alive(t, b) {
 			t.Error("signed out")
@@ -312,7 +312,7 @@ func testLogoutWithHint(t *testing.T, e *env) {
 	} {
 		t.Run("invalid/"+name, func(t *testing.T) {
 			t.Parallel()
-			b := e.SignedIn(t)
+			b := e.SignIn(t)
 			if r := b.Get(t, endPath(url.Values{"id_token_hint": {hint}})); r.Status < 400 || r.Status >= 500 {
 				t.Errorf("answered with %d %s", r.Status, r.Body)
 			}
@@ -350,7 +350,7 @@ func TestLogoutHintAudiences(t *testing.T) {
 		t.Errorf("%d lookups for a forged token", lookups)
 	}
 
-	j, _ := betterauth.Lookup[*jwt.Plugin](e.Auth)
+	j, _ := e.Auth.Plugin[*jwt.Plugin]()
 	claims["aud"], claims["azp"] = []string{c.ClientID, "https://api.example.com"}, c.ClientID
 	hint, err := j.Sign(t.Context(), claims, jwt.SignOptions{})
 	if err != nil {
@@ -407,12 +407,12 @@ func TestLogoutHTTPRedirect(t *testing.T) {
 		t.Errorf("sent to %q", to)
 	}
 	// The policy changes while the user is asked, and for later requests.
-	b = e.SignedIn(t)
+	b = e.SignIn(t)
 	query := url.Values{"client_id": {c.ClientID}, "post_logout_redirect_uri": {private}}
 	wantHTML(t, b.Open(t, endPath(query)), 200, asksUser)
 	allowed = false
 	wantHTML(t, confirm(t, b), 200, loggedOut, "was not registered")
-	b = e.SignedIn(t)
+	b = e.SignIn(t)
 	wantHTML(t, b.Open(t, endPath(query)), 400, `data-oidc-logout-state="error"`)
 	wantError(t, b.Get(t, endPath(query)), 400, "invalid_request", "Redirect URI must use HTTPS (HTTP allowed only for loopback hosts)")
 }
@@ -446,7 +446,7 @@ func TestBackchannelLogout(t *testing.T) {
 		if r.Method != "POST" || r.URL.String() != backchannel || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
 			t.Errorf("request is %+v", r)
 		}
-		j, _ := betterauth.Lookup[*jwt.Plugin](e.Auth)
+		j, _ := e.Auth.Plugin[*jwt.Plugin]()
 		token, err := jose.Verify[map[string]any](t.Context(), r.Form().Get("logout_token"), j.PublishedKeys(), jose.Expect{Issuers: []string{e.BaseURL}, Audiences: []string{c.ClientID}, Type: "logout+jwt"})
 		if err != nil {
 			t.Fatal(err)

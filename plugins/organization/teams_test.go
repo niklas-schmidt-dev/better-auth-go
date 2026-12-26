@@ -28,7 +28,7 @@ func activeTeam(id string) organization.SetActiveTeamInput {
 
 func (a *app) addToTeam(t testing.TB, teamID string, p *person) *organization.TeamMember {
 	t.Helper()
-	return call(t, a.org.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: teamID, UserID: p.ID})
+	return call(t, a.org.API.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: teamID, UserID: p.ID})
 }
 
 func TestTeams(t *testing.T) {
@@ -47,55 +47,55 @@ func TestTeams(t *testing.T) {
 	bob := a.person(t, "bob@example.com")
 	i := a.invite(t, a.owner, bob.Email, []string{development.ID}, "member")
 	equal(t, "invited teams", i.TeamIDs(), []string{development.ID})
-	call(t, a.org.AcceptInvitation, bob, answer(i))
+	call(t, a.org.API.AcceptInvitation, bob, answer(i))
 	if organizationID, teamID := a.active(t, bob); organizationID != o.ID || teamID != development.ID {
 		t.Errorf("after joining, the session works in %q and %q", organizationID, teamID)
 	}
-	equal(t, "own teams", names(call(t, a.org.ListUserTeams, bob, organization.ListUserTeamsInput{})), []string{"Development"})
-	equal(t, "members of the active team", membersOf(call(t, a.org.ListTeamMembers, bob, organization.ListTeamMembersInput{})), []string{bob.ID})
+	equal(t, "own teams", names(call(t, a.org.API.ListUserTeams, bob, organization.ListUserTeamsInput{})), []string{"Development"})
+	equal(t, "members of the active team", membersOf(call(t, a.org.API.ListTeamMembers, bob, organization.ListTeamMembersInput{})), []string{bob.ID})
 	all := []string{"Development", "Marketing", "acme"}
-	equal(t, "teams", names(call(t, a.org.ListOrganizationTeams, a.owner, organization.ListOrganizationTeamsInput{})), all)
-	equal(t, "teams of the full organization", names(call(t, a.org.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{}).Teams), all)
+	equal(t, "teams", names(call(t, a.org.API.ListOrganizationTeams, a.owner, organization.ListOrganizationTeamsInput{})), all)
+	equal(t, "teams of the full organization", names(call(t, a.org.API.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{}).Teams), all)
 
-	updated := call(t, a.org.UpdateTeam, a.owner, organization.UpdateTeamInput{TeamID: development.ID, Data: organization.TeamUpdate{Name: new("Engineering")}})
+	updated := call(t, a.org.API.UpdateTeam, a.owner, organization.UpdateTeamInput{TeamID: development.ID, Data: organization.TeamUpdate{Name: new("Engineering")}})
 	if updated.Name != "Engineering" || updated.ID != development.ID {
 		t.Errorf("updated %+v", updated)
 	}
-	if got := call(t, a.org.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: development.ID}); got.Message != "Team removed successfully." {
+	if got := call(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: development.ID}); got.Message != "Team removed successfully." {
 		t.Errorf("message %q", got.Message)
 	}
 	if a.count[organization.TeamMember](t, db.Eq("teamId", development.ID)) != 0 {
 		t.Error("members of the removed team are left")
 	}
-	refused(t, a.org.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: general.ID}, http.StatusForbidden, organization.ErrNotAllowedToDeleteTeam) // active
-	call(t, a.org.SetActiveTeam, a.owner, organization.SetActiveTeamInput{TeamID: opt.Null[string]()})
-	call(t, a.org.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: general.ID})
-	refused(t, a.org.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: marketing.ID}, http.StatusBadRequest, organization.ErrLastTeam)
+	refused(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: general.ID}, http.StatusForbidden, organization.ErrNotAllowedToDeleteTeam) // active
+	call(t, a.org.API.SetActiveTeam, a.owner, organization.SetActiveTeamInput{TeamID: opt.Null[string]()})
+	call(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: general.ID})
+	refused(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: marketing.ID}, http.StatusBadRequest, organization.ErrLastTeam)
 
 	t.Run("another organization", func(t *testing.T) {
 		other := a.create(t, a.owner, "other")
-		call(t, a.org.SetActiveOrganization, a.owner, setActive(o.ID))
-		team := call(t, a.org.CreateTeam, a.owner, organization.CreateTeamInput{Name: "Elsewhere", OrganizationID: other.ID})
+		call(t, a.org.API.SetActiveOrganization, a.owner, setActive(o.ID))
+		team := call(t, a.org.API.CreateTeam, a.owner, organization.CreateTeamInput{Name: "Elsewhere", OrganizationID: other.ID})
 		in := organization.UpdateTeamInput{TeamID: team.ID, Data: organization.TeamUpdate{Name: new("Renamed")}}
-		refused(t, a.org.UpdateTeam, a.owner, in, http.StatusBadRequest, organization.ErrTeamNotFound)
+		refused(t, a.org.API.UpdateTeam, a.owner, in, http.StatusBadRequest, organization.ErrTeamNotFound)
 		in.Data.OrganizationID = other.ID
-		if got := call(t, a.org.UpdateTeam, a.owner, in); got.Name != "Renamed" || got.OrganizationID != other.ID {
+		if got := call(t, a.org.API.UpdateTeam, a.owner, in); got.Name != "Renamed" || got.OrganizationID != other.ID {
 			t.Errorf("updated %+v", got)
 		}
 	})
 	t.Run("without permission", func(t *testing.T) {
-		refused(t, a.org.CreateTeam, bob, organization.CreateTeamInput{Name: "x"}, http.StatusForbidden, organization.ErrNotAllowedToCreateTeams)
-		refused(t, a.org.UpdateTeam, bob, organization.UpdateTeamInput{TeamID: marketing.ID}, http.StatusForbidden, organization.ErrNotAllowedToUpdateTeam)
-		refused(t, a.org.RemoveTeam, bob, organization.RemoveTeamInput{TeamID: marketing.ID}, http.StatusForbidden, organization.ErrNotAllowedToDeleteTeams)
-		refused(t, a.org.AddTeamMember, bob, organization.TeamMemberInput{TeamID: marketing.ID, UserID: bob.ID}, http.StatusForbidden, organization.ErrNotAllowedToAddTeamMember)
-		refused(t, a.org.RemoveTeamMember, bob, organization.TeamMemberInput{TeamID: marketing.ID, UserID: bob.ID}, http.StatusForbidden, organization.ErrNotAllowedToRemoveTeamMember)
+		refused(t, a.org.API.CreateTeam, bob, organization.CreateTeamInput{Name: "x"}, http.StatusForbidden, organization.ErrNotAllowedToCreateTeams)
+		refused(t, a.org.API.UpdateTeam, bob, organization.UpdateTeamInput{TeamID: marketing.ID}, http.StatusForbidden, organization.ErrNotAllowedToUpdateTeam)
+		refused(t, a.org.API.RemoveTeam, bob, organization.RemoveTeamInput{TeamID: marketing.ID}, http.StatusForbidden, organization.ErrNotAllowedToDeleteTeams)
+		refused(t, a.org.API.AddTeamMember, bob, organization.TeamMemberInput{TeamID: marketing.ID, UserID: bob.ID}, http.StatusForbidden, organization.ErrNotAllowedToAddTeamMember)
+		refused(t, a.org.API.RemoveTeamMember, bob, organization.TeamMemberInput{TeamID: marketing.ID, UserID: bob.ID}, http.StatusForbidden, organization.ErrNotAllowedToRemoveTeamMember)
 		outsider := a.person(t, "outsider@example.com")
-		refused(t, a.org.ListOrganizationTeams, outsider, organization.ListOrganizationTeamsInput{OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotAllowedToAccess)
-		refused(t, a.org.CreateTeam, outsider, organization.CreateTeamInput{Name: "x", OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotAllowedToInvite)
+		refused(t, a.org.API.ListOrganizationTeams, outsider, organization.ListOrganizationTeamsInput{OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotAllowedToAccess)
+		refused(t, a.org.API.CreateTeam, outsider, organization.CreateTeamInput{Name: "x", OrganizationID: o.ID}, http.StatusForbidden, organization.ErrNotAllowedToInvite)
 	})
 	t.Run("from the server", func(t *testing.T) {
-		team := call(t, a.org.CreateTeam, nil, organization.CreateTeamInput{Name: "Server", OrganizationID: o.ID})
-		call(t, a.org.RemoveTeam, nil, organization.RemoveTeamInput{TeamID: team.ID, OrganizationID: o.ID})
+		team := call(t, a.org.API.CreateTeam, nil, organization.CreateTeamInput{Name: "Server", OrganizationID: o.ID})
+		call(t, a.org.API.RemoveTeam, nil, organization.RemoveTeamInput{TeamID: team.ID, OrganizationID: o.ID})
 		body := map[string]any{"name": "x", "teamId": "x", "organizationId": o.ID}
 		for _, path := range []string{"create-team", "remove-team"} {
 			a.Client().Post(t, "/organization/"+path, body).Want(t, http.StatusUnauthorized)
@@ -123,26 +123,26 @@ func TestTeamLimits(t *testing.T) {
 			a := start(t, organization.Config{Teams: teams})
 			o := a.create(t, a.owner, "acme")
 			team := a.team(t, a.owner, "Development")
-			refused(t, a.org.CreateTeam, a.owner, organization.CreateTeamInput{Name: "x"}, http.StatusBadRequest, organization.ErrTooManyTeams)
+			refused(t, a.org.API.CreateTeam, a.owner, organization.CreateTeamInput{Name: "x"}, http.StatusBadRequest, organization.ErrTooManyTeams)
 			bob := a.person(t, "bob@example.com")
-			call(t, a.org.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")))
+			call(t, a.org.API.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")))
 			in := inviteInput("carol@example.com", "member")
 			in.TeamID = []string{team.ID}
-			refused(t, a.org.CreateInvitation, a.owner, in, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
+			refused(t, a.org.API.CreateInvitation, a.owner, in, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
 			carol := a.person(t, "carol@example.com")
 			a.join(t, o.ID, carol, "member")
-			refused(t, a.org.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: carol.ID}, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
+			refused(t, a.org.API.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: carol.ID}, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
 			// Adding somebody again needs no seat.
 			first := a.first[organization.TeamMember](t, db.Eq("teamId", team.ID))
 			if again := a.addToTeam(t, team.ID, bob); again.ID != first.ID {
 				t.Error("the member joined twice")
 			}
-			call(t, a.org.RemoveTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: bob.ID})
+			call(t, a.org.API.RemoveTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: bob.ID})
 			a.addToTeam(t, team.ID, carol)
 			if name == "functions" {
 				dave := a.person(t, "dave@example.com")
 				// The function needs a session, which a call from the server lacks.
-				refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: dave.ID, OrganizationID: o.ID, TeamID: team.ID, Role: []string{"member"}}, http.StatusUnauthorized, nil)
+				refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: dave.ID, OrganizationID: o.ID, TeamID: team.ID, Role: []string{"member"}}, http.StatusUnauthorized, nil)
 				if n := a.count[organization.Member](t, db.Eq("userId", dave.ID)); n != 0 {
 					t.Error("the member was added anyway")
 				}
@@ -156,7 +156,7 @@ func TestTeamLimits(t *testing.T) {
 		if n := a.count[organization.Team](t); n != 0 {
 			t.Errorf("%d teams at the start", n)
 		}
-		call(t, a.org.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: a.team(t, a.owner, "Only").ID})
+		call(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: a.team(t, a.owner, "Only").ID})
 	})
 	t.Run("own default team", func(t *testing.T) {
 		t.Parallel()
@@ -168,8 +168,8 @@ func TestTeamLimits(t *testing.T) {
 		}
 		a = start(t, c)
 		a.create(t, a.owner, "acme")
-		equal(t, "teams", names(call(t, a.org.ListOrganizationTeams, a.owner, organization.ListOrganizationTeamsInput{})), []string{"Everybody at acme"})
-		equal(t, "own teams", names(call(t, a.org.ListUserTeams, a.owner, organization.ListUserTeamsInput{})), []string{"Everybody at acme"})
+		equal(t, "teams", names(call(t, a.org.API.ListOrganizationTeams, a.owner, organization.ListOrganizationTeamsInput{})), []string{"Everybody at acme"})
+		equal(t, "own teams", names(call(t, a.org.API.ListUserTeams, a.owner, organization.ListUserTeamsInput{})), []string{"Everybody at acme"})
 	})
 }
 
@@ -183,17 +183,17 @@ func TestSeveralTeams(t *testing.T) {
 	if i.Extra["teamId"] != strings.Join([]string{one.ID, two.ID, three.ID}, ",") {
 		t.Errorf("stored teams: %v", i.Extra["teamId"])
 	}
-	call(t, a.org.AcceptInvitation, bob, answer(i))
-	equal(t, "own teams", names(call(t, a.org.ListUserTeams, bob, organization.ListUserTeamsInput{})), []string{"One", "Three", "Two"})
+	call(t, a.org.API.AcceptInvitation, bob, answer(i))
+	equal(t, "own teams", names(call(t, a.org.API.ListUserTeams, bob, organization.ListUserTeamsInput{})), []string{"One", "Three", "Two"})
 	if _, team := a.active(t, bob); team != "" {
 		t.Error("one of several teams is active")
 	}
-	if got := call(t, a.org.SetActiveTeam, bob, activeTeam(one.ID)); got.ID != one.ID || got.OrganizationID != o.ID {
+	if got := call(t, a.org.API.SetActiveTeam, bob, activeTeam(one.ID)); got.ID != one.ID || got.OrganizationID != o.ID {
 		t.Errorf("active team %+v", got)
 	}
-	equal(t, "members of the active team", membersOf(call(t, a.org.ListTeamMembers, bob, organization.ListTeamMembersInput{})), []string{bob.ID})
+	equal(t, "members of the active team", membersOf(call(t, a.org.API.ListTeamMembers, bob, organization.ListTeamMembersInput{})), []string{bob.ID})
 	for _, team := range []string{two.ID, three.ID} {
-		if got := call(t, a.org.ListTeamMembers, bob, organization.ListTeamMembersInput{TeamID: team}); len(got) != 1 || got[0].TeamID != team {
+		if got := call(t, a.org.API.ListTeamMembers, bob, organization.ListTeamMembersInput{TeamID: team}); len(got) != 1 || got[0].TeamID != team {
 			t.Errorf("members %+v", got)
 		}
 	}
@@ -203,15 +203,15 @@ func TestSeveralTeams(t *testing.T) {
 		t.Errorf("added %+v", m)
 	}
 	remove := organization.TeamMemberInput{TeamID: four.ID, UserID: bob.ID, OrganizationID: o.ID}
-	if got := call(t, a.org.RemoveTeamMember, a.owner, remove); got.Message != "Team member removed successfully." {
+	if got := call(t, a.org.API.RemoveTeamMember, a.owner, remove); got.Message != "Team member removed successfully." {
 		t.Errorf("message %q", got.Message)
 	}
-	refused(t, a.org.RemoveTeamMember, a.owner, remove, http.StatusBadRequest, organization.ErrUserNotTeamMember)
-	if n := len(call(t, a.org.ListUserTeams, bob, organization.ListUserTeamsInput{})); n != 3 {
+	refused(t, a.org.API.RemoveTeamMember, a.owner, remove, http.StatusBadRequest, organization.ErrUserNotTeamMember)
+	if n := len(call(t, a.org.API.ListUserTeams, bob, organization.ListUserTeamsInput{})); n != 3 {
 		t.Errorf("%d teams", n)
 	}
-	refused(t, a.org.ListTeamMembers, bob, organization.ListTeamMembersInput{TeamID: four.ID}, http.StatusBadRequest, organization.ErrUserNotTeamMember)
-	refused(t, a.org.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: four.ID, UserID: a.person(t, "outsider@example.com").ID}, http.StatusBadRequest, organization.ErrUserNotMember)
+	refused(t, a.org.API.ListTeamMembers, bob, organization.ListTeamMembersInput{TeamID: four.ID}, http.StatusBadRequest, organization.ErrUserNotTeamMember)
+	refused(t, a.org.API.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: four.ID, UserID: a.person(t, "outsider@example.com").ID}, http.StatusBadRequest, organization.ErrUserNotMember)
 
 	if i := a.invite(t, a.owner, "noteam@example.com", nil, "member"); i.TeamIDs() != nil || i.Extra["teamId"] != nil {
 		t.Errorf("an invitation without a team has %v", i.Extra)
@@ -226,8 +226,8 @@ func TestSeveralTeams(t *testing.T) {
 		m := a.join(t, o.ID, carol, "member")
 		a.addToTeam(t, one.ID, carol)
 		a.addToTeam(t, two.ID, carol)
-		call(t, a.org.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
-		call(t, a.org.LeaveOrganization, bob, organization.LeaveOrganizationInput{OrganizationID: o.ID})
+		call(t, a.org.API.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
+		call(t, a.org.API.LeaveOrganization, bob, organization.LeaveOrganizationInput{OrganizationID: o.ID})
 		for _, team := range []string{one.ID, two.ID, three.ID} {
 			if got := a.first[organization.Team](t, db.Eq("id", team)); got.MemberCount != 0 || a.count[organization.TeamMember](t, db.Eq("teamId", team)) != 0 {
 				t.Errorf("team %s still has %d members", got.Name, got.MemberCount)
@@ -245,8 +245,8 @@ func TestSetActiveTeam(t *testing.T) {
 	second := a.create(t, a.owner, "second")
 	outside := a.team(t, a.owner, "Outside")
 	a.addToTeam(t, outside.ID, a.owner)
-	call(t, a.org.SetActiveOrganization, a.owner, setActive(first.ID))
-	call(t, a.org.SetActiveTeam, a.owner, activeTeam(inside.ID))
+	call(t, a.org.API.SetActiveOrganization, a.owner, setActive(first.ID))
+	call(t, a.org.API.SetActiveTeam, a.owner, activeTeam(inside.ID))
 	want := func(organizationID, teamID string) {
 		t.Helper()
 		if o, team := a.active(t, a.owner); o != organizationID || team != teamID {
@@ -254,26 +254,26 @@ func TestSetActiveTeam(t *testing.T) {
 		}
 	}
 	want(first.ID, inside.ID)
-	refused(t, a.org.SetActiveTeam, a.owner, activeTeam(outside.ID), http.StatusBadRequest, organization.ErrTeamNotFound)
+	refused(t, a.org.API.SetActiveTeam, a.owner, activeTeam(outside.ID), http.StatusBadRequest, organization.ErrTeamNotFound)
 	want(first.ID, inside.ID)
 	empty := a.team(t, a.owner, "Empty")
-	refused(t, a.org.SetActiveTeam, a.owner, activeTeam(empty.ID), http.StatusForbidden, organization.ErrUserNotTeamMember)
+	refused(t, a.org.API.SetActiveTeam, a.owner, activeTeam(empty.ID), http.StatusForbidden, organization.ErrUserNotTeamMember)
 
 	// Confirming the active team fails once the session is in another
 	// organization.
-	call(t, a.org.SetActiveOrganization, a.owner, setActive(second.ID))
-	refused(t, a.org.SetActiveTeam, a.owner, organization.SetActiveTeamInput{}, http.StatusBadRequest, organization.ErrTeamNotFound)
+	call(t, a.org.API.SetActiveOrganization, a.owner, setActive(second.ID))
+	refused(t, a.org.API.SetActiveTeam, a.owner, organization.SetActiveTeamInput{}, http.StatusBadRequest, organization.ErrTeamNotFound)
 	want(second.ID, inside.ID)
 
-	call(t, a.org.SetActiveOrganization, a.owner, noOrganization)
-	refused(t, a.org.SetActiveTeam, a.owner, activeTeam(inside.ID), http.StatusBadRequest, organization.ErrNoActiveOrganization)
+	call(t, a.org.API.SetActiveOrganization, a.owner, noOrganization)
+	refused(t, a.org.API.SetActiveTeam, a.owner, activeTeam(inside.ID), http.StatusBadRequest, organization.ErrNoActiveOrganization)
 	want("", inside.ID)
-	call(t, a.org.SetActiveTeam, a.owner, organization.SetActiveTeamInput{TeamID: opt.Null[string]()})
+	call(t, a.org.API.SetActiveTeam, a.owner, organization.SetActiveTeamInput{TeamID: opt.Null[string]()})
 	want("", "")
-	if got := call(t, a.org.SetActiveTeam, a.owner, organization.SetActiveTeamInput{}); got != nil {
+	if got := call(t, a.org.API.SetActiveTeam, a.owner, organization.SetActiveTeamInput{}); got != nil {
 		t.Errorf("got %+v", got)
 	}
-	refused(t, a.org.ListTeamMembers, a.owner, organization.ListTeamMembersInput{}, http.StatusBadRequest, organization.ErrNoActiveTeam)
+	refused(t, a.org.API.ListTeamMembers, a.owner, organization.ListTeamMembersInput{}, http.StatusBadRequest, organization.ErrNoActiveTeam)
 }
 
 func TestListUserTeams(t *testing.T) {
@@ -286,7 +286,7 @@ func TestListUserTeams(t *testing.T) {
 	second := a.create(t, a.owner, "second")
 	a.join(t, second.ID, bob, "member")
 	a.addToTeam(t, a.team(t, a.owner, "In second").ID, bob)
-	call(t, a.org.SetActiveOrganization, bob, setActive(first.ID))
+	call(t, a.org.API.SetActiveOrganization, bob, setActive(first.ID))
 
 	for _, tt := range []struct {
 		name string
@@ -308,23 +308,23 @@ func TestListUserTeams(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.err == nil {
-				equal(t, "teams", names(call(t, a.org.ListUserTeams, tt.by, tt.in)), tt.want)
+				equal(t, "teams", names(call(t, a.org.API.ListUserTeams, tt.by, tt.in)), tt.want)
 				return
 			}
 			status := http.StatusForbidden
 			if tt.err == organization.ErrUserNotMember || tt.err == organization.ErrNoActiveOrganization {
 				status = http.StatusBadRequest
 			}
-			refused(t, a.org.ListUserTeams, tt.by, tt.in, status, tt.err)
+			refused(t, a.org.API.ListUserTeams, tt.by, tt.in, status, tt.err)
 		})
 	}
 	t.Run("a stray membership", func(t *testing.T) {
 		team := a.first[organization.Team](t, db.Eq("name", "In first"))
 		a.insert(t, &organization.TeamMember{TeamID: team.ID, UserID: outsider.ID})
-		if got := call(t, a.org.ListUserTeams, outsider, organization.ListUserTeamsInput{}); len(got) != 0 {
+		if got := call(t, a.org.API.ListUserTeams, outsider, organization.ListUserTeamsInput{}); len(got) != 0 {
 			t.Errorf("an outsider sees %+v", got)
 		}
-		refused(t, a.org.ListTeamMembers, outsider, organization.ListTeamMembersInput{TeamID: team.ID}, http.StatusBadRequest, organization.ErrUserNotTeamMember)
+		refused(t, a.org.API.ListTeamMembers, outsider, organization.ListTeamMembersInput{TeamID: team.ID}, http.StatusBadRequest, organization.ErrUserNotTeamMember)
 	})
 }
 
@@ -342,12 +342,12 @@ func TestInvitationTeams(t *testing.T) {
 		a, _, own, foreign := setup(t)
 		in := inviteInput("bob@example.com", "member")
 		in.TeamID = []string{own.ID, foreign.ID}
-		refused(t, a.org.CreateInvitation, a.owner, in, http.StatusBadRequest, organization.ErrTeamNotFound)
+		refused(t, a.org.API.CreateInvitation, a.owner, in, http.StatusBadRequest, organization.ErrTeamNotFound)
 		// One that was stored before this was checked.
 		bob := a.person(t, "bob@example.com")
 		i := a.invite(t, a.owner, bob.Email, []string{own.ID}, "member")
 		a.set[organization.Invitation](t, db.Patch{"teamId": foreign.ID}, db.Eq("id", i.ID))
-		refused(t, a.org.AcceptInvitation, bob, answer(i), http.StatusBadRequest, organization.ErrTeamNotFound)
+		refused(t, a.org.API.AcceptInvitation, bob, answer(i), http.StatusBadRequest, organization.ErrTeamNotFound)
 		if a.count[organization.TeamMember](t, db.Eq("userId", bob.ID)) != 0 || a.count[organization.Member](t, db.Eq("userId", bob.ID)) != 0 {
 			t.Error("the user has joined something")
 		}
@@ -360,7 +360,7 @@ func TestInvitationTeams(t *testing.T) {
 		if _, err := a.DB().Delete[organization.Team](t.Context(), db.Eq("id", own.ID)); err != nil {
 			t.Fatal(err)
 		}
-		refused(t, a.org.AcceptInvitation, bob, answer(i), http.StatusBadRequest, organization.ErrTeamNotFound)
+		refused(t, a.org.API.AcceptInvitation, bob, answer(i), http.StatusBadRequest, organization.ErrTeamNotFound)
 		if got := a.first[organization.Invitation](t, db.Eq("id", i.ID)); got.Status != organization.Pending {
 			t.Errorf("the invitation is %s", got.Status)
 		}
@@ -373,7 +373,7 @@ func TestInvitationTeams(t *testing.T) {
 		single := a.invite(t, a.owner, bob.Email, []string{own.ID}, "member")
 		several := a.invite(t, a.owner, carol.Email, []string{own.ID, other.ID}, "member")
 		untouched := a.invite(t, a.owner, "dave@example.com", []string{other.ID}, "member")
-		call(t, a.org.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: own.ID})
+		call(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: own.ID})
 		for i, want := range map[*organization.Invitation][]string{single: nil, several: {other.ID}, untouched: {other.ID}} {
 			got := a.first[organization.Invitation](t, db.Eq("id", i.ID))
 			equal(t, "teams of "+got.Email, got.TeamIDs(), want)
@@ -381,12 +381,12 @@ func TestInvitationTeams(t *testing.T) {
 				t.Errorf("the invitation of %s is %s", got.Email, got.Status)
 			}
 		}
-		call(t, a.org.AcceptInvitation, bob, answer(single))
-		call(t, a.org.AcceptInvitation, carol, answer(several))
+		call(t, a.org.API.AcceptInvitation, bob, answer(single))
+		call(t, a.org.API.AcceptInvitation, carol, answer(several))
 		if n := a.count[organization.TeamMember](t, db.Eq("userId", bob.ID)); n != 0 {
 			t.Errorf("%d teams", n)
 		}
-		equal(t, "teams", names(call(t, a.org.ListUserTeams, carol, organization.ListUserTeamsInput{})), []string{"Other"})
+		equal(t, "teams", names(call(t, a.org.API.ListUserTeams, carol, organization.ListUserTeamsInput{})), []string{"Other"})
 	})
 	t.Run("changed while accepting", func(t *testing.T) {
 		t.Parallel()
@@ -402,9 +402,9 @@ func TestInvitationTeams(t *testing.T) {
 		stale := a.team(t, a.owner, "Stale")
 		current = a.team(t, a.owner, "Current").ID
 		bob := a.person(t, "bob@example.com")
-		got := call(t, a.org.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{stale.ID}, "member")))
+		got := call(t, a.org.API.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{stale.ID}, "member")))
 		equal(t, "accepted teams", got.Invitation.TeamIDs(), []string{current})
-		equal(t, "teams", names(call(t, a.org.ListUserTeams, bob, organization.ListUserTeamsInput{})), []string{"Current"})
+		equal(t, "teams", names(call(t, a.org.API.ListUserTeams, bob, organization.ListUserTeamsInput{})), []string{"Current"})
 	})
 	t.Run("with a comma in the id", func(t *testing.T) {
 		t.Parallel()
@@ -452,7 +452,7 @@ func TestTeamCapacity(t *testing.T) {
 		team := a.team(t, a.owner, "Almost full")
 		seed(team, "seed1@example.com")
 		bob := a.person(t, "bob@example.com")
-		got := call(t, a.org.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")))
+		got := call(t, a.org.API.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")))
 		if got.Invitation.Status != organization.Accepted || got.Member.UserID != bob.ID {
 			t.Errorf("accepted %+v", got)
 		}
@@ -468,7 +468,7 @@ func TestTeamCapacity(t *testing.T) {
 		a.join(t, o.ID, one, "member")
 		a.join(t, o.ID, two, "member")
 		a.addToTeam(t, team.ID, one)
-		refused(t, a.org.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: two.ID}, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
+		refused(t, a.org.API.AddTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: two.ID}, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
 		check(team, 2)
 	})
 	for _, database := range databases {
@@ -481,8 +481,8 @@ func TestTeamCapacity(t *testing.T) {
 			i := a.invite(t, a.owner, bob.Email, []string{team.ID}, "member")
 			carol := a.person(t, "carol@example.com")
 			a.insert(t, &organization.TeamMember{TeamID: team.ID, UserID: a.owner.ID})
-			refused(t, a.org.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, OrganizationID: o.ID, TeamID: team.ID, Role: []string{"member"}}, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
-			refused(t, a.org.AcceptInvitation, bob, answer(i), http.StatusForbidden, organization.ErrTeamMemberLimitReached)
+			refused(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: carol.ID, OrganizationID: o.ID, TeamID: team.ID, Role: []string{"member"}}, http.StatusForbidden, organization.ErrTeamMemberLimitReached)
+			refused(t, a.org.API.AcceptInvitation, bob, answer(i), http.StatusForbidden, organization.ErrTeamMemberLimitReached)
 			if n := a.count[organization.Member](t); n != 1 {
 				t.Errorf("%d members, want only the owner", n)
 			}

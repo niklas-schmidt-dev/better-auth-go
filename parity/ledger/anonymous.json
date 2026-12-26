@@ -7,7 +7,7 @@
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should link the anonymous account on social sign-in when the callback has no session cookie (Expo)", "go": "plugins/anonymous:TestLink/social,_callback_without_the_session_cookie"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should ignore a client-supplied anonymousUserId on the OAuth callback", "go": "plugins/anonymous:TestLink/the_browser_cannot_name_the_anonymous_user"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should call onLinkAccount when anonymous user verifies email", "go": "plugins/anonymous:TestLink/verified_address"},
-  {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should link the anonymous account on SIWE sign-in", "go": "plugins/anonymous:TestLinkPaths/siwe/verify"},
+  {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should link the anonymous account on SIWE sign-in", "go": "plugins/anonymous:TestLinkMethods/siwe"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should work with generateName", "go": "plugins/anonymous:TestGenerated/name"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should work with generateRandomEmail", "go": "plugins/anonymous:TestGenerated/address"},
   {"file": "packages/better-auth/src/plugins/anonymous/anon.test.ts", "title": "should work with async generateRandomEmail", "go": "plugins/anonymous:TestGenerated/address"},

@@ -17,7 +17,9 @@
 //
 // The json tag names a member of the JSON or form body, query a query parameter
 // and path a path parameter. Names are case-sensitive. A field without any of
-// them is an error, `json:"-"` leaves it out. Embedded structs contribute their
+// them is an error, `json:"-"` leaves it out. An optional field may have both a
+// json and a query tag, for endpoints that accept a form as well as a URL: the
+// parameter then counts if the body leaves the field empty. Embedded structs contribute their
 // fields. A map tagged ",embed" collects members without a field, and `query`
 // takes that option too. With check:"record" on that map, a body that is no
 // object is reported a second time, as the original does for some endpoints.

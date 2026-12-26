@@ -279,7 +279,7 @@ func TestFromGo(t *testing.T) {
 	t.Parallel()
 	f := start(t, scim.Config{})
 	ctx, as := t.Context(), credentials(token)
-	created, err := f.scim.CreateUser.Call(ctx, scim.CreateUserInput{UserBody: scim.UserBody{
+	created, err := f.scim.API.CreateUser.Call(ctx, scim.CreateUserInput{UserBody: scim.UserBody{
 		Schemas: []string{scim.UserSchema, scim.EnterpriseSchema}, UserName: "ada@example.com", Name: scim.Name{GivenName: "Ada", FamilyName: "Lovelace"},
 		Emails:     []scim.Email{{Value: "ada@example.com", Type: "work"}, {Value: "ada@home.example", Type: "home"}},
 		Profile:    scim.Profile{Title: "Analyst", Roles: []scim.Role{{Value: "engineer"}}},
@@ -291,7 +291,7 @@ func TestFromGo(t *testing.T) {
 	if created.PrimaryEmail() != "ada@example.com" || created.Name.Formatted != "Ada Lovelace" || !created.Active || created.Enterprise.Manager.Value != "babbage" || created.Meta.Created.IsZero() {
 		t.Errorf("created %+v", created)
 	}
-	patched, err := f.scim.PatchUser.Call(ctx, scim.PatchUserInput{UserID: created.ID, PatchBody: scim.NewPatch(
+	patched, err := f.scim.API.PatchUser.Call(ctx, scim.PatchUserInput{UserID: created.ID, PatchBody: scim.NewPatch(
 		scim.Set("active", false), scim.Unset("title"), scim.Append("phoneNumbers", []scim.PhoneNumber{{Value: "+44", Type: "work"}}),
 		scim.Set("name", map[string]any{"givenName": "Augusta"}),
 	)}, as)
@@ -301,25 +301,25 @@ func TestFromGo(t *testing.T) {
 	if patched.Active || patched.Title != "" || len(patched.PhoneNumbers) != 1 || patched.PhoneNumbers[0].Value != "+44" || patched.Name.GivenName != "Augusta" {
 		t.Errorf("patched %+v", patched)
 	}
-	page, err := f.scim.ListUsers.Call(ctx, scim.ListInput{Filter: `userName eq "ada@example.com"`, StartIndex: 1, Count: 10, Selection: scim.Selection{Attributes: []string{"userName", "emails.value"}}}, as)
+	page, err := f.scim.API.ListUsers.Call(ctx, scim.ListInput{Filter: `userName eq "ada@example.com"`, StartIndex: 1, Count: 10, Selection: scim.Selection{Attributes: []string{"userName", "emails.value"}}}, as)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if u := page.Resources[0]; page.TotalResults != 1 || u.UserName != "ada@example.com" || u.DisplayName != "" || len(u.Emails) != 2 || u.Emails[0].Primary || u.Meta != nil || u.ID != created.ID {
 		t.Errorf("selected %+v", u)
 	}
-	group, err := f.scim.CreateGroup.Call(ctx, scim.CreateGroupInput{GroupBody: scim.GroupBody{Schemas: []string{scim.GroupSchema}, DisplayName: "Team", Members: []scim.MemberRef{{Value: created.ID}}}}, as)
+	group, err := f.scim.API.CreateGroup.Call(ctx, scim.CreateGroupInput{GroupBody: scim.GroupBody{Schemas: []string{scim.GroupSchema}, DisplayName: "Team", Members: []scim.MemberRef{{Value: created.ID}}}}, as)
 	if err != nil || len(group.Members) != 1 || group.Members[0].Display != created.DisplayName {
 		t.Errorf("group %+v, %v", group, err)
 	}
-	if _, err := f.scim.DeleteUser.Call(ctx, scim.DeleteUserInput{UserID: created.ID}, as); err != nil {
+	if _, err := f.scim.API.DeleteUser.Call(ctx, scim.DeleteUserInput{UserID: created.ID}, as); err != nil {
 		t.Error(err)
 	}
-	_, err = f.scim.GetUser.Call(ctx, scim.GetUserInput{UserID: created.ID}, as)
+	_, err = f.scim.API.GetUser.Call(ctx, scim.GetUserInput{UserID: created.ID}, as)
 	if e, ok := asSCIM(err); !ok || e.Status != 404 {
 		t.Errorf("got %v", err)
 	}
-	if _, err := f.scim.ListUsers.Call(ctx, scim.ListInput{}); !errors.As(err, new(*scim.Error)) {
+	if _, err := f.scim.API.ListUsers.Call(ctx, scim.ListInput{}); !errors.As(err, new(*scim.Error)) {
 		t.Errorf("without a credential: %v", err)
 	}
 }

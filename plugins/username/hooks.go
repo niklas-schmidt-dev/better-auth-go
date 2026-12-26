@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
-	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
@@ -41,7 +40,7 @@ func (p *Plugin) checkBody(ctx context.Context, r *betterauth.Request) error {
 			return err
 		}
 		if refused != nil {
-			return refused.With(http.StatusBadRequest)
+			return refused.WithStatus(http.StatusBadRequest)
 		}
 		// On an update beforeUpdate looks for the name, since only then the
 		// session is known. A caller without one must not learn who has it.
@@ -100,7 +99,7 @@ func (p *Plugin) checkNames(ctx context.Context, name, display, userID string) e
 		return err
 	}
 	if refused != nil {
-		return refused.With(http.StatusBadRequest)
+		return refused.WithStatus(http.StatusBadRequest)
 	}
 	if err := p.checkTaken(ctx, name, userID); err != nil {
 		return err
@@ -111,7 +110,8 @@ func (p *Plugin) checkNames(ctx context.Context, name, display, userID string) e
 	return p.checkDisplay(ctx, display)
 }
 
-func (p *Plugin) beforeUpdate(ctx context.Context, set db.Patch) error {
+func (p *Plugin) beforeUpdate(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+	set := u.Set
 	name, hasName := set[usernameColumn].(string)
 	display, _ := set[displayColumn].(string)
 	r, _ := betterauth.RequestFrom(ctx)
@@ -142,7 +142,7 @@ func (p *Plugin) checkChange(ctx context.Context, s *betterauth.SessionUser, nam
 		current, id = Of(&s.User), s.User.ID
 	}
 	if p.config.Immutable && current != "" && current != p.config.Normalize(name) {
-		return ErrImmutable.With(http.StatusBadRequest)
+		return ErrImmutable.WithStatus(http.StatusBadRequest)
 	}
 	return p.checkTaken(ctx, name, id)
 }

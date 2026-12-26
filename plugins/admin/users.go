@@ -80,9 +80,9 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 	}
 	email := js.ToLower(in.Email)
 	if !netx.IsEmail(email) {
-		return nil, betterauth.ErrInvalidEmail.With(http.StatusBadRequest)
+		return nil, betterauth.ErrInvalidEmail.WithStatus(http.StatusBadRequest)
 	}
-	if err := p.auth.CheckPasswordLength(ctx, in.Password); err != nil {
+	if err := p.Auth().CheckPasswordLength(ctx, in.Password); err != nil {
 		return nil, err
 	}
 	data["email"], data["name"], data["role"] = email, in.Name, strings.Join(roles, ",")
@@ -91,8 +91,8 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 	if err != nil {
 		return nil, err
 	}
-	if _, err := p.auth.Users.ByEmail(ctx, email); err == nil {
-		return nil, ErrUserAlreadyExistsUseOtherEmail.With(http.StatusBadRequest)
+	if _, err := p.Auth().Users.ByEmail(ctx, email); err == nil {
+		return nil, ErrUserAlreadyExistsUseOtherEmail.WithStatus(http.StatusBadRequest)
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
@@ -101,16 +101,16 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 	// so the transaction does not wait for it.
 	hash := ""
 	if in.Password != "" {
-		if hash, err = p.auth.Hasher().Hash(ctx, in.Password); err != nil {
+		if hash, err = p.Auth().Hasher().Hash(ctx, in.Password); err != nil {
 			return nil, err
 		}
 	}
 	var u *betterauth.User
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		u = newUser(id, values)
-		err := p.auth.Users.Create(ctx, u, betterauth.ProvisioningSource{Method: "admin"})
+		err := p.Auth().Users.Create(ctx, u, betterauth.ProvisioningSource{Method: betterauth.MethodAdmin})
 		if errors.Is(err, betterauth.ErrCancelWrite) {
-			return ErrFailedToCreateUser.With(http.StatusInternalServerError)
+			return ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 		}
 		if err != nil || hash == "" {
 			return err
@@ -120,12 +120,12 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 	if err != nil {
 		return nil, err
 	}
-	return &UserResult{p.auth.PublicUser(u)}, nil
+	return &UserResult{p.Auth().PublicUser(u)}, nil
 }
 
 // linkPassword adds a password account. A hook may skip that.
 func (p *Plugin) linkPassword(ctx context.Context, userID, hash string) error {
-	err := p.auth.Accounts.Link(ctx, &betterauth.Account{
+	err := p.Auth().Accounts.Create(ctx, &betterauth.Account{
 		UserID: userID, ProviderID: betterauth.CredentialProvider, AccountID: userID, Password: &hash,
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
@@ -183,7 +183,7 @@ func (p *Plugin) getUser(ctx context.Context, r *betterauth.Request, in *GetUser
 	if err != nil {
 		return nil, err
 	}
-	return p.auth.PublicUser(u), nil
+	return p.Auth().PublicUser(u), nil
 }
 
 // UpdateUserInput is the input of UpdateUser.
@@ -201,11 +201,11 @@ func (p *Plugin) updateUser(ctx context.Context, r *betterauth.Request, in *Upda
 	data := maps.Clone(in.Data)
 	switch {
 	case len(data) == 0:
-		return nil, ErrNoDataToUpdate.With(http.StatusBadRequest)
+		return nil, ErrNoDataToUpdate.WithStatus(http.StatusBadRequest)
 	case hasAny(data, "password"):
-		return nil, ErrPasswordCannotBeUpdated.With(http.StatusBadRequest)
+		return nil, ErrPasswordCannotBeUpdated.WithStatus(http.StatusBadRequest)
 	case hasAny(data, "id"):
-		return nil, ErrUserIDCannotBeUpdated.With(http.StatusBadRequest)
+		return nil, ErrUserIDCannotBeUpdated.WithStatus(http.StatusBadRequest)
 	}
 	if role, ok := data["role"]; ok {
 		if err := p.require(r, UserSetRole, ErrNotAllowedToChangeRole); err != nil {
@@ -223,7 +223,7 @@ func (p *Plugin) updateUser(ctx context.Context, r *betterauth.Request, in *Upda
 			return nil, err
 		}
 		if ban && in.UserID == r.Session().User.ID {
-			return nil, ErrCannotBanYourself.With(http.StatusBadRequest)
+			return nil, ErrCannotBanYourself.WithStatus(http.StatusBadRequest)
 		}
 	}
 	if hasAny(data, "email", "emailVerified") {
@@ -234,14 +234,14 @@ func (p *Plugin) updateUser(ctx context.Context, r *betterauth.Request, in *Upda
 	if v, ok := data["email"]; ok {
 		email := js.ToLower(js.String(v))
 		if !netx.IsEmail(email) {
-			return nil, betterauth.ErrInvalidEmail.With(http.StatusBadRequest)
+			return nil, betterauth.ErrInvalidEmail.WithStatus(http.StatusBadRequest)
 		}
-		other, err := p.auth.Users.ByEmail(ctx, email)
+		other, err := p.Auth().Users.ByEmail(ctx, email)
 		if err != nil && !errors.Is(err, db.ErrNotFound) {
 			return nil, err
 		}
 		if other != nil && other.ID != in.UserID {
-			return nil, ErrUserAlreadyExistsUseOtherEmail.With(http.StatusBadRequest)
+			return nil, ErrUserAlreadyExistsUseOtherEmail.WithStatus(http.StatusBadRequest)
 		}
 		data["email"] = email
 	}
@@ -263,7 +263,7 @@ func (p *Plugin) updateUser(ctx context.Context, r *betterauth.Request, in *Upda
 		return nil, err
 	}
 	if ban {
-		if err := p.auth.Sessions.DeleteByUser(ctx, in.UserID); err != nil {
+		if err := p.Auth().Sessions.DeleteByUser(ctx, in.UserID); err != nil {
 			return nil, err
 		}
 	}
@@ -280,18 +280,18 @@ func (p *Plugin) setUserPassword(ctx context.Context, r *betterauth.Request, in 
 	if err := p.require(r, UserSetPassword, ErrNotAllowedToSetPassword); err != nil {
 		return res, err
 	}
-	if err := p.auth.CheckNewPassword(ctx, in.NewPassword); err != nil {
+	if err := p.Auth().CheckNewPassword(ctx, in.NewPassword); err != nil {
 		return res, err
 	}
 	u, err := p.user(ctx, in.UserID)
 	if err != nil {
 		return res, err
 	}
-	hash, err := p.auth.Hasher().Hash(ctx, in.NewPassword)
+	hash, err := p.Auth().Hasher().Hash(ctx, in.NewPassword)
 	if err != nil {
 		return res, err
 	}
-	switch _, err := p.auth.Accounts.Credential(ctx, u.ID); {
+	switch _, err := p.Auth().Accounts.Credential(ctx, u.ID); {
 	case errors.Is(err, db.ErrNotFound):
 		if err := p.linkPassword(ctx, u.ID, hash); err != nil {
 			return res, err
@@ -299,7 +299,7 @@ func (p *Plugin) setUserPassword(ctx context.Context, r *betterauth.Request, in 
 	case err != nil:
 		return res, err
 	default:
-		if err := p.auth.Accounts.SetPassword(ctx, u.ID, hash); err != nil && !errors.Is(err, betterauth.ErrCancelWrite) {
+		if err := p.Auth().Accounts.SetPassword(ctx, u.ID, hash); err != nil && !errors.Is(err, betterauth.ErrCancelWrite) {
 			return res, err
 		}
 	}
@@ -311,22 +311,22 @@ func (p *Plugin) removeUser(ctx context.Context, r *betterauth.Request, in *User
 		return res, err
 	}
 	if in.UserID == r.Session().User.ID {
-		return res, ErrCannotRemoveYourself.With(http.StatusBadRequest)
+		return res, ErrCannotRemoveYourself.WithStatus(http.StatusBadRequest)
 	}
 	if _, err := p.user(ctx, in.UserID); err != nil {
 		return res, err
 	}
-	if err := p.auth.Users.Delete(ctx, in.UserID); err != nil {
+	if err := p.Auth().Users.Delete(ctx, in.UserID); err != nil {
 		return res, err
 	}
 	// A hook can cancel the deletion.
-	if _, err := p.auth.Users.Get(ctx, in.UserID); err == nil {
-		return res, betterauth.ErrFailedToDeleteUser.With(http.StatusBadRequest)
+	if _, err := p.Auth().Users.Get(ctx, in.UserID); err == nil {
+		return res, betterauth.ErrFailedToDeleteUser.WithStatus(http.StatusBadRequest)
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return res, err
 	}
 	// Sessions that were created during the deletion.
-	if err := p.auth.Sessions.DeleteByUser(ctx, in.UserID); err != nil {
+	if err := p.Auth().Sessions.DeleteByUser(ctx, in.UserID); err != nil {
 		return res, err
 	}
 	return betterauth.SuccessResult{Success: true}, nil

@@ -114,7 +114,11 @@ func TestVerificationsManyHooks(t *testing.T) {
 			}
 			return nil
 		}
-		c.DatabaseHooks.Verification.BeforeUpdate = func(_ context.Context, set db.Patch) error { set["value"] = "changed"; return nil }
+		c.DatabaseHooks.Verification.BeforeUpdate = func(_ context.Context, u *betterauth.Update[betterauth.Verification]) error {
+			set := u.Set
+			set["value"] = "changed"
+			return nil
+		}
 	})
 	v := addVerification(t, srv, "many", "a", time.Hour)
 	v.Identifier = "many"

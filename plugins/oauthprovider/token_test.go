@@ -130,7 +130,7 @@ func TestCodeRefusals(t *testing.T) {
 	})
 	t.Run("session is over", func(t *testing.T) {
 		t.Parallel()
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		u := e.open(t, b, c, nil)
 		b.Post(t, "/sign-out", nil).Want(t, http.StatusOK)
 		wantError(t, e.token(t, c, exchange(u.Query().Get("code"))), 400, "invalid_request", "session no longer exists")
@@ -608,7 +608,7 @@ func TestRefreshWithoutSession(t *testing.T) {
 	}
 	const all = "openid profile offline_access"
 	begin := func(t *testing.T) *signIn {
-		b := e.SignedIn(t)
+		b := e.SignIn(t)
 		s := b.Get(t, "/get-session").Decode[betterauth.SessionUser](t)
 		code := e.open(t, b, c, params{"scope": all, "resource": api}).Query().Get("code")
 		return &signIn{b, s.Session.ID, decodeTokens(t, e.token(t, c, exchange(code)))}

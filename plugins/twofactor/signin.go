@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,22 +14,35 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// passwordPaths are the endpoints whose sign-ins need a second factor.
-var passwordPaths = []string{"/sign-in/email", "/sign-in/username", "/sign-in/phone-number"}
+// withPassword matches requests that have signed a user in with a password.
+func withPassword(r *betterauth.Request) bool {
+	s := r.NewSession()
+	return s != nil && s.Password
+}
 
 const (
 	challengeCookie = "two_factor"
 	trustCookie     = "trust_device"
 )
 
-// Challenge is the answer to a sign-in that needs a second factor.
-type Challenge struct {
-	// TwoFactorRedirect is true. It tells the client to show the second step.
-	TwoFactorRedirect bool `json:"twoFactorRedirect"`
-	// TwoFactorMethods are the methods the user can choose from. Backup codes
-	// always work for users with an authenticator app.
-	TwoFactorMethods []Method `json:"twoFactorMethods"`
+// Required is the answer to a sign-in that needs a second factor. In Go it is the
+// error of the call, since there is no session yet:
+//
+//	res, err := auth.API.SignInEmail.Call(ctx, in, betterauth.WithResponseWriter(w))
+//	if second, ok := errors.AsType[*twofactor.Required](err); ok {
+//		// Ask for a code of second.Methods and call one of the verify endpoints
+//		// with the cookie that the response has set.
+//	}
+type Required struct {
+	// Redirect is true. It tells the JavaScript client to show the second step.
+	Redirect bool `json:"twoFactorRedirect"`
+	// Methods are those the user can choose from. Backup codes always work for
+	// users with an authenticator app.
+	Methods []Method `json:"twoFactorMethods"`
 }
+
+// Error implements error.
+func (*Required) Error() string { return "twofactor: a second factor is required" }
 
 func (p *Plugin) newChallengeCookie(r *betterauth.Request) cookie.Cookie {
 	return r.NewCookie(challengeCookie, p.config.ChallengeExpiresIn)
@@ -54,7 +66,7 @@ type gate struct {
 // with a password, is not complete yet. Hooks that react to new sessions and run
 // before this plugin's ask it.
 func (p *Plugin) RequiresSecondFactor(ctx context.Context, r *betterauth.Request) (bool, error) {
-	if !slices.Contains(passwordPaths, r.Path) {
+	if r.Value(gateKey{}) == nil && !withPassword(r) {
 		return false, nil
 	}
 	g, err := p.gate(ctx, r)
@@ -82,7 +94,7 @@ func (p *Plugin) gate(ctx context.Context, r *betterauth.Request) (*gate, error)
 
 // RequireSecondFactor is an after hook for an endpoint that signs users in. If
 // the user has a second factor and does not use a trusted device, it takes the
-// new session back and answers with a [Challenge]. The plugin installs it for
+// new session back and answers with [Required]. The plugin installs it for
 // sign-ins with a password.
 func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request) error {
 	s := r.NewSession()
@@ -95,7 +107,7 @@ func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request)
 	}
 	if !g.needed {
 		_, id, _ := strings.Cut(g.trust, "!")
-		if err := p.auth.Verifications.Delete(ctx, id); err != nil {
+		if err := p.Auth().Verifications.Delete(ctx, id); err != nil {
 			return err
 		}
 		if trusted, err := p.trust(ctx, r, s.User.ID); trusted || err != nil {
@@ -111,7 +123,7 @@ func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request)
 	if err := r.SuspendSession(); err != nil {
 		return err
 	}
-	if err := p.auth.Sessions.Delete(ctx, s.Session.Token); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, s.Session.Token); err != nil {
 		return err
 	}
 	r.SetNewSession(nil)
@@ -137,7 +149,7 @@ func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request)
 	if p.config.OTP.Send != nil {
 		methods = append(methods, MethodOTP)
 	}
-	r.SetResult(&Challenge{TwoFactorRedirect: true, TwoFactorMethods: methods})
+	r.SetResult(&Required{Redirect: true, Methods: methods})
 	return nil
 }
 
@@ -147,20 +159,20 @@ func attemptsOf(challenge string) string { return "2fa-attempts-" + challenge }
 // attempts. Without an authenticator app nobody uses the counter, so it may be
 // missing then.
 func (p *Plugin) storeChallenge(ctx context.Context, id, userID string, expires time.Time, counted bool) error {
-	refused := betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
-	err := p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: id, Value: userID, ExpiresAt: expires})
+	refused := betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
+	err := p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: id, Value: userID, ExpiresAt: expires})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
 		return refused
 	}
 	if err != nil {
 		return err
 	}
-	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: attemptsOf(id), Value: "0", ExpiresAt: expires})
+	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: attemptsOf(id), Value: "0", ExpiresAt: expires})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
 		if !counted {
 			return nil
 		}
-		if err := p.auth.Verifications.Delete(ctx, id); err != nil {
+		if err := p.Auth().Verifications.Delete(ctx, id); err != nil {
 			return err
 		}
 		return refused
@@ -172,7 +184,7 @@ func (p *Plugin) storeChallenge(ctx context.Context, id, userID string, expires 
 // that holds the user, so that trust can be revoked. The token binds both.
 
 func (p *Plugin) trustToken(userID, id string) string {
-	return base64.RawURLEncoding.EncodeToString(p.auth.Keys().Sign([]byte(userID + "!" + id)))
+	return base64.RawURLEncoding.EncodeToString(p.Auth().Keys().Sign([]byte(userID + "!" + id)))
 }
 
 func (p *Plugin) trusts(ctx context.Context, content, userID string) (bool, error) {
@@ -180,7 +192,7 @@ func (p *Plugin) trusts(ctx context.Context, content, userID string) (bool, erro
 	if token == "" || id == "" || !secret.Equal(token, p.trustToken(userID, id)) {
 		return false, nil
 	}
-	v, err := p.auth.Verifications.Get(ctx, id)
+	v, err := p.Auth().Verifications.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
 		return false, nil
 	}
@@ -193,7 +205,7 @@ func (p *Plugin) trusts(ctx context.Context, content, userID string) (bool, erro
 // trust marks the browser as trusted. It reports false if a hook refuses that.
 func (p *Plugin) trust(ctx context.Context, r *betterauth.Request, userID string) (bool, error) {
 	id := "trust-device-" + secret.RandomString(32)
-	err := p.auth.Verifications.Create(ctx, &betterauth.Verification{
+	err := p.Auth().Verifications.Create(ctx, &betterauth.Verification{
 		Identifier: id, Value: userID, ExpiresAt: time.Now().Add(p.config.TrustDeviceFor),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
@@ -215,7 +227,7 @@ func (p *Plugin) revokeTrust(ctx context.Context, r *betterauth.Request) error {
 		return nil
 	}
 	if _, id, _ := strings.Cut(content, "!"); id != "" {
-		if err := p.auth.Verifications.Delete(ctx, id); err != nil {
+		if err := p.Auth().Verifications.Delete(ctx, id); err != nil {
 			return err
 		}
 	}

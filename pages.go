@@ -6,32 +6,24 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"text/template"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-type pageAPI struct {
-	OK    *Endpoint[None, OKResult]
-	Error *Endpoint[None, *Response]
-}
-
-// OKResult is the output of the health check.
+// OKResult is the answer of the health check, see [API.OK].
 type OKResult struct {
 	OK bool `json:"ok" doc:"Indicates if the API is working"`
 }
 
-func newPageAPI(a *Auth) pageAPI {
-	return pageAPI{
-		OK: NewEndpoint(Spec{
-			Name: "ok", Methods: []string{"GET"}, Path: "/ok",
-			Doc: Doc{Description: "Check if the API is working", Hidden: true},
-		}, func(context.Context, *Request, *None) (OKResult, error) { return OKResult{OK: true}, nil }),
-		Error: NewEndpoint(Spec{
-			Name: "error", Methods: []string{"GET"}, Path: "/error",
-			Doc: Doc{Description: "Displays an error page", Hidden: true},
-		}, a.showError),
-	}
+func (a *Auth) pageEndpoints(api *API) {
+	api.OK = NewEndpoint(Spec{
+		Name: "ok", Methods: []string{"GET"}, Path: "/ok",
+		Doc: Doc{Description: "Check if the API is working", Hidden: true},
+	}, func(context.Context, *Request, *None) (OKResult, error) { return OKResult{OK: true}, nil })
+	api.Error = NewEndpoint(Spec{
+		Name: "error", Methods: []string{"GET"}, Path: "/error",
+		Doc: Doc{Description: "Displays an error page", Hidden: true},
+	}, a.showError)
 }
 
 var errorCodePattern = regexp.MustCompile(`^['A-Za-z0-9_-]+$`)
@@ -40,15 +32,7 @@ var errorCodePattern = regexp.MustCompile(`^['A-Za-z0-9_-]+$`)
 // It shows the page of the application, if there is one. The built-in page is for
 // development and for applications that have styled it.
 func (a *Auth) showError(_ context.Context, r *Request, _ *None) (*Response, error) {
-	first := func(name string) string {
-		v := r.Query[name]
-		if list, ok := v.([]any); ok && len(list) > 0 {
-			v = list[0]
-		}
-		s, _ := v.(string)
-		return s
-	}
-	code, description := first("error"), first("error_description")
+	code, description := r.Query.Get("error"), r.Query.Get("error_description")
 	if !errorCodePattern.MatchString(code) {
 		code = "UNKNOWN"
 	}
@@ -64,8 +48,10 @@ func (a *Auth) showError(_ context.Context, r *Request, _ *None) (*Response, err
 		if location, err = netx.AppendQuery(c.URL, params); err != nil {
 			return nil, err
 		}
-	case a.config.Advanced.Development || c.Page != nil:
-		return HTML(http.StatusOK, errorPage(c.Page, code, description)), nil
+	case c.Page != nil:
+		return HTML(http.StatusOK, errorPage(c.Page.Style, code, description)), nil
+	case a.config.Advanced.Development:
+		return HTML(http.StatusOK, errorPage("", code, description)), nil
 	}
 	return &Response{Status: http.StatusFound, Header: http.Header{"Location": {location}}}, nil
 }
@@ -73,22 +59,26 @@ func (a *Auth) showError(_ context.Context, r *Request, _ *None) (*Response, err
 //go:embed error.html
 var errorPageText string
 
-// The template is not html/template because every value is either part of the
-// configuration, matched by errorCodePattern or escaped by escapeOnce.
-var errorPageTemplate = template.Must(template.New("error").Parse(errorPageText))
+const unexpectedError = `We encountered an unexpected error. Please try again or return to the home page. If you're a developer, you can find ` +
+	`<a href='https://better-auth.com/docs/reference/errors/{{code-url}}' target='_blank' rel="noopener noreferrer" style='color: var(--foreground); text-decoration: underline;'>more information about the error</a>.`
 
-func errorPage(style *ErrorPage, code, description string) string {
-	if style == nil {
-		style = &ErrorPage{}
+// errorPage fills in error.html. It does not use a template package: that would
+// make the linker keep every exported method of the program. The code matches
+// errorCodePattern, the description is escaped and the style is part of the
+// configuration.
+func errorPage(style, code, description string) string {
+	if style != "" {
+		style += "\n"
 	}
-	var b strings.Builder
-	_ = errorPageTemplate.Execute(&b, map[string]any{ // a Builder never fails
-		"Page":        style,
-		"Code":        escapeOnce(code),
-		"CodeURL":     strings.ReplaceAll(code, "'", "%27"),
-		"Description": escapeOnce(description),
-	})
-	return b.String()
+	codeURL := strings.ReplaceAll(code, "'", "%27")
+	if description == "" {
+		description = strings.ReplaceAll(unexpectedError, "{{code-url}}", codeURL)
+	} else {
+		description = escapeOnce(description)
+	}
+	return strings.NewReplacer(
+		"{{style}}", style, "{{code}}", escapeOnce(code), "{{code-url}}", codeURL, "{{description}}", description,
+	).Replace(errorPageText)
 }
 
 var htmlEntity = regexp.MustCompile(`^&(?:amp|lt|gt|quot|#39|#x[0-9a-fA-F]+|#[0-9]+);`)

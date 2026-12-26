@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,32 +19,24 @@ import (
 )
 
 // Limiter counts requests. Allow counts one request for key and reports whether
-// it is within rule.Max requests per rule.Window and, if not, when to try again.
-// Both are positive. Allow is called concurrently and has to count atomically.
+// it is among the first limit requests in a window and, if not, when to try again.
+// It is called concurrently and has to count atomically.
 type Limiter interface {
-	Allow(ctx context.Context, key string, rule RateLimitRule) (ok bool, retryAfter time.Duration, err error)
+	Allow(ctx context.Context, key string, limit int, window time.Duration) (ok bool, retryAfter time.Duration, err error)
 }
 
 // strictPaths get lower limits by default, because they are worth guessing or
 // send mail.
 var strictPaths = []pathLimit{
-	{func(path string) bool {
-		return hasAnyPrefix(path, "/sign-in", "/sign-up", "/change-password", "/change-email")
-	}, RateLimitRule{Window: 10 * time.Second, Max: 3}},
-	{func(path string) bool {
-		switch path {
-		case "/request-password-reset", "/send-verification-email", "/email-otp/send-verification-otp", "/email-otp/request-password-reset":
-			return true
-		}
-		return strings.HasPrefix(path, "/forget-password")
-	}, RateLimitRule{Window: time.Minute, Max: 3}},
+	{PathPrefix("/sign-in", "/sign-up", "/change-password", "/change-email"), RateLimitRule{Window: 10 * time.Second, Max: 3}},
+	{PathPrefix("/forget-password"), RateLimitRule{Window: time.Minute, Max: 3}},
+	{
+		Paths("/request-password-reset", "/send-verification-email", "/email-otp/send-verification-otp", "/email-otp/request-password-reset"),
+		RateLimitRule{Window: time.Minute, Max: 3},
+	},
 }
 
-func hasAnyPrefix(s string, prefixes ...string) bool {
-	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
-}
-
-// customLimit is an entry of RateLimit.Rules.
+// customLimit is an entry of RateLimitConfig.Rules.
 type customLimit struct {
 	path string
 	glob *netx.Glob // nil without a wildcard
@@ -63,17 +54,17 @@ type rateLimiter struct {
 
 func (a *Auth) setupLimiter() error {
 	c := &a.config.RateLimit
-	on := c.Mode == RateLimitOn || c.Mode == RateLimitAuto && !a.config.Advanced.Development
+	on := c.Enabled.Or(!a.config.Advanced.Development)
 	l := &rateLimiter{a: a, limiter: c.Limiter}
 	for path, rule := range c.Rules {
-		if !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "*") {
-			return fmt.Errorf("RateLimit.Rules: path %q must start with a slash", path)
+		if err := checkPaths(path); err != nil {
+			return fmt.Errorf("RateLimit.Rules: %w", err)
 		}
-		if rule.Window < 0 || rule.Max < 0 {
-			return fmt.Errorf("RateLimit.Rules[%q]: window and maximum must not be negative", path)
+		if rule.Window < 0 {
+			return fmt.Errorf("RateLimit.Rules[%q].Window must not be negative; a negative Max exempts the path", path)
 		}
 		custom := customLimit{path: path, rule: rule}
-		if strings.Contains(path, "*") {
+		if hasWildcard(path) {
 			custom.glob = netx.ParseGlob(path)
 		}
 		l.custom = append(l.custom, custom)
@@ -134,8 +125,11 @@ func (l *rateLimiter) longestWindow() time.Duration {
 // strictPaths, and those of the configuration before both.
 func (l *rateLimiter) rule(ctx context.Context, r *Request) (RateLimitRule, error) {
 	rule := RateLimitRule{Window: l.a.config.RateLimit.Window, Max: l.a.config.RateLimit.Max}
-	if i := slices.IndexFunc(l.a.limits, func(p pathLimit) bool { return p.match(r.Path) }); i >= 0 {
-		rule = l.a.limits[i].rule
+	if i := slices.IndexFunc(l.a.limits, func(p pathLimit) bool { return p.match(r) }); i >= 0 {
+		var err error
+		if rule, err = rule.refine(ctx, l.a.limits[i].rule); err != nil {
+			return rule, err
+		}
 	}
 	i := slices.IndexFunc(l.custom, func(c customLimit) bool {
 		return c.path == r.Path || c.glob != nil && c.glob.Match(r.Path)
@@ -143,16 +137,18 @@ func (l *rateLimiter) rule(ctx context.Context, r *Request) (RateLimitRule, erro
 	if i < 0 {
 		return rule, nil
 	}
-	custom := l.custom[i].rule
-	if custom.Func != nil {
+	return rule.refine(ctx, l.custom[i].rule)
+}
+
+// refine returns rule with the changes of a more specific one.
+func (rule RateLimitRule) refine(ctx context.Context, by RateLimitRule) (RateLimitRule, error) {
+	if by.Func != nil {
 		var err error
-		if custom, err = custom.Func(ctx, r.HTTP, rule); err != nil {
+		if by, err = by.Func(ctx, rule); err != nil {
 			return rule, err
 		}
 	}
-	return RateLimitRule{
-		Window: cmp.Or(custom.Window, rule.Window), Max: cmp.Or(custom.Max, rule.Max), Disabled: custom.Disabled,
-	}, nil
+	return RateLimitRule{Window: cmp.Or(by.Window, rule.Window), Max: cmp.Or(by.Max, rule.Max)}, nil
 }
 
 // unknownClient stands for all clients whose address is not known. It is no
@@ -171,7 +167,7 @@ func (a *Auth) rateLimit(ctx context.Context, r *Request) (*Response, error) {
 		return nil, nil
 	}
 	rule, err := l.rule(ctx, r)
-	if err != nil || rule.Disabled {
+	if err != nil || rule.Max < 0 {
 		return nil, err
 	}
 	if ip == "" {
@@ -180,7 +176,7 @@ func (a *Auth) rateLimit(ctx context.Context, r *Request) (*Response, error) {
 		})
 		ip = unknownClient
 	}
-	ok, retryAfter, err := l.limiter.Allow(ctx, netx.RateLimitKey(ip, r.Path), rule)
+	ok, retryAfter, err := l.limiter.Allow(ctx, netx.RateLimitKey(ip, r.Path), rule.Max, rule.Window)
 	if ok || err != nil {
 		return nil, err
 	}
@@ -233,7 +229,7 @@ type counter struct {
 func NewMemoryLimiter() *MemoryLimiter { return &MemoryLimiter{seed: maphash.MakeSeed()} }
 
 // Allow implements [Limiter].
-func (m *MemoryLimiter) Allow(_ context.Context, key string, rule RateLimitRule) (bool, time.Duration, error) {
+func (m *MemoryLimiter) Allow(_ context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
 	if len(key) > maxLimiterKey {
 		key = secret.HashHex(key)
 	}
@@ -241,8 +237,8 @@ func (m *MemoryLimiter) Allow(_ context.Context, key string, rule RateLimitRule)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := time.Now()
-	c := s.get(key, t, rule.Window)
-	if wait := rule.Window - t.Sub(c.last); c.count >= rule.Max && wait > 0 {
+	c := s.get(key, t, window)
+	if wait := window - t.Sub(c.last); c.count >= limit && wait > 0 {
 		return false, wait, nil
 	} else if wait <= 0 {
 		c.count = 0
@@ -270,9 +266,9 @@ func (s *limiterShard) get(key string, t time.Time, window time.Duration) counte
 // first request.
 type kvLimiter struct{ kv db.KV }
 
-func (l kvLimiter) Allow(ctx context.Context, key string, rule RateLimitRule) (bool, time.Duration, error) {
-	count, err := l.kv.Increment(ctx, key, rule.Window)
-	return count <= int64(rule.Max), rule.Window, err
+func (l kvLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
+	count, err := l.kv.Increment(ctx, key, window)
+	return count <= int64(limit), window, err
 }
 
 // databaseLimiter counts in the rateLimit table. Every write is guarded by the
@@ -289,16 +285,16 @@ func newDatabaseLimiter(a *Auth, longest time.Duration) *databaseLimiter {
 	return l
 }
 
-func (l *databaseLimiter) Allow(ctx context.Context, key string, rule RateLimitRule) (bool, time.Duration, error) {
-	for old := l.longest.Load(); int64(rule.Window) > old && !l.longest.CompareAndSwap(old, int64(rule.Window)); old = l.longest.Load() {
+func (l *databaseLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
+	for old := l.longest.Load(); int64(window) > old && !l.longest.CompareAndSwap(old, int64(window)); old = l.longest.Load() {
 	}
-	window := rule.Window.Milliseconds()
+	width := window.Milliseconds()
 	// Losing a race means that another request was counted, so this loop ends
 	// long before the bound unless the database misbehaves.
 	for range 100 {
 		t := time.Now().UnixMilli()
 		_, err := l.a.conn.Update[rateLimitRow](ctx, db.Patch{"count": db.Add(1), "lastRequest": t},
-			db.Eq("key", key), db.Gt("lastRequest", t-window), db.Lt("count", rule.Max))
+			db.Eq("key", key), db.Gt("lastRequest", t-width), db.Lt("count", limit))
 		if err == nil {
 			return true, 0, nil
 		}
@@ -318,8 +314,8 @@ func (l *databaseLimiter) Allow(ctx context.Context, key string, rule RateLimitR
 		if err != nil {
 			return false, 0, err
 		}
-		if wait := row.LastRequest + window - t; wait > 0 {
-			if row.Count >= int64(rule.Max) {
+		if wait := row.LastRequest + width - t; wait > 0 {
+			if row.Count >= int64(limit) {
 				return false, time.Duration(wait) * time.Millisecond, nil
 			}
 			continue

@@ -47,7 +47,7 @@ func TestSingleLogoutRefusals(t *testing.T) {
 	t.Parallel()
 	off := withSAML(t, sso.Config{}, nil)
 	off.Client().Get(t, sloPath+"?SAMLRequest=x").WantError(t, 400, sso.ErrSingleLogoutDisabled)
-	off.SignedIn(t).Post(t, "/sso/saml2/logout/saml", object{}).WantError(t, 400, sso.ErrSingleLogoutDisabled)
+	off.SignIn(t).Post(t, "/sso/saml2/logout/saml", object{}).WantError(t, 400, sso.ErrSingleLogoutDisabled)
 	off.login(t, "ada@example.com", "")
 	if n := off.logoutRecords(t); n != 0 {
 		t.Errorf("%d records without single logout", n)
@@ -57,7 +57,7 @@ func TestSingleLogoutRefusals(t *testing.T) {
 	for _, path := range []string{"?SAMLRequest=x", "?SAMLResponse=x"} {
 		s.Client().Get(t, "/sso/saml2/sp/slo/unknown"+path).WantError(t, 404, sso.ErrSAMLProviderNotFound)
 	}
-	s.SignedIn(t).Post(t, "/sso/saml2/logout/unknown", object{}).WantError(t, 404, sso.ErrSAMLProviderNotFound)
+	s.SignIn(t).Post(t, "/sso/saml2/logout/unknown", object{}).WantError(t, 404, sso.ErrSAMLProviderNotFound)
 	s.Client().Post(t, "/sso/saml2/logout/saml", object{}).Want(t, 401)
 	s.Client().Get(t, sloPath+"?SAMLRequest=garbage").WantError(t, 400, sso.ErrInvalidLogoutRequest)
 	s.Client().Get(t, sloPath+"?SAMLResponse=garbage").WantError(t, 400, sso.ErrInvalidLogoutResponse)
@@ -68,7 +68,7 @@ func TestSingleLogoutRefusals(t *testing.T) {
 	silent := start(t, singleLogout)
 	silent.saml.LogoutURL = ""
 	silent.register(t, silent.samlInput(nil, nil))
-	silent.SignedIn(t).Post(t, "/sso/saml2/logout/saml", object{}).WantError(t, 400, sso.ErrSingleLogoutNotOffered)
+	silent.SignIn(t).Post(t, "/sso/saml2/logout/saml", object{}).WantError(t, 400, sso.ErrSingleLogoutNotOffered)
 }
 
 func TestStartLogout(t *testing.T) {
@@ -108,7 +108,7 @@ func TestLogoutResponse(t *testing.T) {
 	for relay, want := range map[string]string{
 		"": home, "/x": "/x", home + "/x": home + "/x", "https://app.example.com/x": "https://app.example.com/x", "https://evil.example.org": home, "//evil.example.org": home,
 	} {
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		if got := browser.Get(t, sloPath+"?"+samltest.Query("SAMLResponse", response("Success"), relay, nil)).Want(t, 302).Location(); got != want {
 			t.Errorf("%q ends at %s, want %s", relay, got, want)
 		}
@@ -244,7 +244,7 @@ func TestLogoutPrincipal(t *testing.T) {
 	u := s.employee(t, "directory-user@example.com")
 	selected = u.ID
 	old := time.Now().Add(-24 * time.Hour)
-	if err := s.Accounts.Link(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "saml", AccountID: "stale-name-id", CreatedAt: old, UpdatedAt: old}); err != nil {
+	if err := s.Accounts.Create(t.Context(), &betterauth.Account{UserID: u.ID, ProviderID: "saml", AccountID: "stale-name-id", CreatedAt: old, UpdatedAt: old}); err != nil {
 		t.Fatal(err)
 	}
 	browser := s.login(t, "test@email.com", "")
@@ -256,8 +256,8 @@ func TestLogoutPrincipal(t *testing.T) {
 		t.Errorf("request %s", got.XML)
 	}
 	// Somebody without an account there is named by the address.
-	r = s.SignedIn(t).Post(t, "/sso/saml2/logout/saml", object{}).Want(t, 302)
-	if got := samltest.Receive(t, r.Location(), "SAMLRequest"); !strings.Contains(got.XML, ">"+betterauthtest.TestUser.Email+"<") {
+	r = s.SignIn(t).Post(t, "/sso/saml2/logout/saml", object{}).Want(t, 302)
+	if got := samltest.Receive(t, r.Location(), "SAMLRequest"); !strings.Contains(got.XML, ">"+betterauthtest.TestUser().Email+"<") {
 		t.Errorf("request %s", got.XML)
 	}
 }

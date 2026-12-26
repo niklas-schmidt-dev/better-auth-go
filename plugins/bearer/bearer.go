@@ -33,7 +33,11 @@ type Config struct {
 const header = "set-auth-token"
 
 // Plugin is the bearer plugin. Create it with [New].
-type Plugin struct{ config Config }
+type Plugin struct {
+	betterauth.Base
+
+	config Config
+}
 
 // New returns the plugin.
 func New(c Config) *Plugin { return &Plugin{config: c} }

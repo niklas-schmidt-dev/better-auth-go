@@ -3,7 +3,6 @@ package passkey_test
 import (
 	"context"
 	"errors"
-	"net/http"
 	"testing"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -30,15 +29,15 @@ func behindProxy(c *betterauth.Config) {
 
 func allowedHosts(hosts ...string) func(*betterauth.Config) {
 	return func(c *betterauth.Config) {
-		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: hosts, Protocol: "http"}
+		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: hosts, Protocol: "http"}
 	}
 }
 
 // tenants trusts the tenant for requests from its pages only.
 func tenants(c *betterauth.Config) {
 	allowedHosts("localhost:3000", "*.localhost:3000")(c)
-	c.TrustedOriginsFunc = func(_ context.Context, r *http.Request) ([]string, error) {
-		if r != nil && r.Header.Get("Origin") == tenant {
+	c.TrustedOriginsFunc = func(ctx context.Context) ([]string, error) {
+		if r, ok := betterauth.RequestFrom(ctx); ok && r.HTTP != nil && r.Header.Get("Origin") == tenant {
 			return []string{tenant}, nil
 		}
 		return nil, nil
@@ -111,7 +110,7 @@ func TestOrigin(t *testing.T) {
 func registered(t *testing.T, d *authenticator) passkey.Passkey {
 	t.Helper()
 	srv, _ := newServer(t, passkey.Config{})
-	return register(t, srv.SignedIn(t), d)
+	return register(t, srv.SignIn(t), d)
 }
 
 func TestOriginNotConfigured(t *testing.T) {
@@ -126,7 +125,7 @@ func TestOriginNotConfigured(t *testing.T) {
 	c.SetHeader("Origin", sibling)
 	header := c.Header()
 	header.Del("Host")
-	_, err := p.VerifyAuthentication.Call(t.Context(), passkey.VerifyAuthenticationInput{Response: response}, betterauth.WithHeader(header))
+	_, err := p.API.VerifyAuthentication.Call(t.Context(), passkey.VerifyAuthenticationInput{Response: response}, betterauth.WithHeader(header))
 	if e, _ := errors.AsType[*betterauth.Error](err); e == nil || e.Status != 500 || e.Code != passkey.ErrOriginNotConfigured.Code {
 		t.Errorf("Call = %v", err)
 	}

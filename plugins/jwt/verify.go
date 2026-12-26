@@ -23,7 +23,7 @@ func (p *Plugin) Verify[T any](ctx context.Context, token string, want jose.Expe
 		want.Audiences = p.audience(ctx)
 	}
 	if len(want.Issuers) == 0 || len(want.Audiences) == 0 {
-		p.auth.Logger().WarnContext(ctx, "verifying a JWT without checking its issuer or audience, since no base URL is known for this call; set BaseURL, or Issuer and Audience of the jwt plugin")
+		p.Auth().Logger().WarnContext(ctx, "verifying a JWT without checking its issuer or audience, since no base URL is known for this call; set BaseURL, or Issuer and Audience of the jwt plugin")
 	}
 	return jose.Verify[T](ctx, token, p.StoredKeys(), want)
 }

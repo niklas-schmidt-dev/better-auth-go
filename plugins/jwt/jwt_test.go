@@ -78,7 +78,7 @@ func TestSessionTokens(t *testing.T) {
 				keys := only(alg)
 				keys.StorePlaintext = plaintext
 				_, srv := start(t, jwt.Config{Keys: keys})
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				reply := browser.Get(t, "/get-session").Want(t, 200)
 				user := reply.Decode[betterauth.GetSessionResult](t).User
 
@@ -170,7 +170,7 @@ func TestNoTokenWithoutSession(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			_, srv := start(t, jwt.Config{})
-			browser := srv.SignedIn(t)
+			browser := srv.SignIn(t)
 			if _, err := srv.DB().UpdateAll[betterauth.Session](t.Context(), db.Patch{"expiresAt": time.Now().Add(-time.Second)}, db.Ne("id", "")); err != nil {
 				t.Fatal(err)
 			}
@@ -194,7 +194,7 @@ func TestNoTokenWithoutSession(t *testing.T) {
 				return r.Auth().Sessions.Delete(ctx, s.Session.Token)
 			}
 		})
-		r := srv.SignedIn(t).Get(t, "/get-session").Want(t, 200)
+		r := srv.SignIn(t).Get(t, "/get-session").Want(t, 200)
 		if string(r.Body) != "null" || r.Header.Get("set-auth-jwt") != "" {
 			t.Errorf("body %s, header %q", r.Body, r.Header.Get("set-auth-jwt"))
 		}
@@ -204,15 +204,15 @@ func TestNoTokenWithoutSession(t *testing.T) {
 		var srv *betterauthtest.Instance
 		var revoke string
 		_, srv = start(t, jwt.Config{}, func(c *betterauth.Config) {
-			c.Session.AlwaysUpdate = true
-			c.DatabaseHooks.Session.BeforeUpdate = func(ctx context.Context, _ db.Patch) error {
+			c.Session.UpdateAge = -1
+			c.DatabaseHooks.Session.BeforeUpdate = func(ctx context.Context, _ *betterauth.Update[betterauth.Session]) error {
 				if revoke == "" {
 					return nil
 				}
 				return srv.Sessions.Delete(ctx, revoke)
 			}
 		})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		revoke = browser.Get(t, "/get-session?disableRefresh=true").Decode[betterauth.GetSessionResult](t).Session.Token
 		if r := browser.Get(t, "/get-session").Want(t, 401); r.Header.Get("set-auth-jwt") != "" {
 			t.Error("a token was issued")
@@ -221,7 +221,7 @@ func TestNoTokenWithoutSession(t *testing.T) {
 	t.Run("header_disabled", func(t *testing.T) {
 		t.Parallel()
 		_, srv := start(t, jwt.Config{DisableSessionHeader: true})
-		if got := srv.SignedIn(t).Get(t, "/get-session").Header.Get("set-auth-jwt"); got != "" {
+		if got := srv.SignIn(t).Get(t, "/get-session").Header.Get("set-auth-jwt"); got != "" {
 			t.Errorf("header %q", got)
 		}
 	})
@@ -239,7 +239,7 @@ func TestClaims(t *testing.T) {
 		},
 	}
 	p, srv := start(t, c)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	got := token(t, browser)
 	claims := verify(t, srv, "/jwks", got).Claims
 	session := browser.Get(t, "/get-session").Decode[betterauth.GetSessionResult](t)
@@ -272,7 +272,7 @@ func TestSignEndpoint(t *testing.T) {
 			t.Parallel()
 			p, srv := start(t, jwt.Config{Keys: only(alg)})
 			now := time.Now().Unix()
-			res, err := p.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{
+			res, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{
 				"sub": "123", "exp": now + 600, "iat": now, "iss": "https://example.com", "aud": "https://example.com", "custom": "custom",
 			}})
 			if err != nil {
@@ -283,7 +283,7 @@ func TestSignEndpoint(t *testing.T) {
 				t.Errorf("token %+v", v)
 			}
 			// An expired token can be signed as well.
-			if _, err := p.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "123", "iat": 1000, "exp": 1000}}); err != nil {
+			if _, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "123", "iat": 1000, "exp": 1000}}); err != nil {
 				t.Error(err)
 			}
 			srv.Client().Post(t, "/sign-jwt", map[string]any{"payload": map[string]any{"sub": "123"}}).Want(t, 404)
@@ -292,7 +292,7 @@ func TestSignEndpoint(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
 		p, _ := start(t, jwt.Config{})
-		res, err := p.SignJWT.Call(t.Context(), jwt.SignJWTInput{
+		res, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{
 			Payload:  map[string]any{"sub": "123", "iss": nil},
 			Override: &jwt.OverrideOptions{JWT: &jwt.TokenDefaults{Issuer: "other", Audience: []string{"api"}, ExpiresAt: 5}},
 		})
@@ -319,10 +319,10 @@ func TestVerifyEndpoint(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		p, srv := start(t, jwt.Config{})
-		valid := token(t, srv.SignedIn(t))
+		valid := token(t, srv.SignIn(t))
 		accepted := func(token string, issuer *string) bool {
 			t.Helper()
-			res, err := p.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: token, Issuer: issuer})
+			res, err := p.API.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: token, Issuer: issuer})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -402,7 +402,7 @@ func TestRemoteURL(t *testing.T) {
 	t.Run("stored_keys", func(t *testing.T) {
 		t.Parallel()
 		p, srv := start(t, jwt.Config{Keys: keys})
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		browser.Get(t, "/jwks").Want(t, 404)
 		if browser.Get(t, "/get-session").Header.Get("set-auth-jwt") == "" {
 			t.Error("the session endpoint returns no token")
@@ -434,7 +434,7 @@ func TestRemoteURL(t *testing.T) {
 			calls = append(calls, r)
 			return "signed.by.kms", nil
 		}})
-		if got := token(t, srv.SignedIn(t)); got != "signed.by.kms" {
+		if got := token(t, srv.SignIn(t)); got != "signed.by.kms" {
 			t.Errorf("token %q", got)
 		}
 		if c := calls[0]; c.Claims["iss"] != origin || c.Claims["exp"] == nil || c.Claims["sub"] == "" || c.KeySelector != (jwt.KeySelector{}) {
@@ -459,7 +459,7 @@ func TestRemoteURL(t *testing.T) {
 func TestPath(t *testing.T) {
 	t.Parallel()
 	_, srv := start(t, jwt.Config{Keys: jwt.Keys{Path: "/.well-known/jwks.json"}})
-	verify(t, srv, "/.well-known/jwks.json", token(t, srv.SignedIn(t)))
+	verify(t, srv, "/.well-known/jwks.json", token(t, srv.SignIn(t)))
 	srv.Client().Get(t, "/jwks").Want(t, 404)
 }
 
@@ -501,7 +501,7 @@ func TestUnknownBaseURL(t *testing.T) {
 		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	})
 	logs.take()
-	res, err := p.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "u1"}})
+	res, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "u1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,23 +512,23 @@ func TestUnknownBaseURL(t *testing.T) {
 	if out := logs.take(); !strings.Contains(out, "without an issuer or audience") {
 		t.Errorf("log %q", out)
 	}
-	if res, err := p.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: res.Token}); err != nil || res.Payload != nil {
+	if res, err := p.API.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: res.Token}); err != nil || res.Payload != nil {
 		t.Errorf("%+v, %v", res, err)
 	}
 	logs.take()
 
-	res, err = p.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "u1", "iss": "https://other.example", "aud": "other"}})
+	res, err = p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "u1", "iss": "https://other.example", "aud": "other"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := p.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: res.Token}); err != nil || res.Payload["aud"] != "other" {
+	if res, err := p.API.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: res.Token}); err != nil || res.Payload["aud"] != "other" {
 		t.Errorf("%+v, %v", res, err)
 	}
 	if out := logs.take(); !strings.Contains(out, "without checking its issuer") {
 		t.Errorf("log %q", out)
 	}
 	// A request has a base URL.
-	if c := verify(t, srv, "/jwks", token(t, srv.SignedIn(t))).Claims; c["iss"] != origin || c["aud"] != origin {
+	if c := verify(t, srv, "/jwks", token(t, srv.SignIn(t))).Claims; c["iss"] != origin || c["aud"] != origin {
 		t.Errorf("claims %v", c)
 	}
 }
@@ -536,10 +536,10 @@ func TestUnknownBaseURL(t *testing.T) {
 func TestSessionCache(t *testing.T) {
 	t.Parallel()
 	cached := func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWT}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWT}
 	}
 	p, srv := start(t, jwt.Config{SignSessionCache: true}, cached)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	value := browser.Cookie("better-auth.session_data")
 	h := header(t, value)
 	if h.Type != betterauth.SessionCacheTokenType || h.Algorithm != jose.EdDSA || h.KeyID == "" {
@@ -557,8 +557,11 @@ func TestSessionCache(t *testing.T) {
 		return r
 	}
 	// Another service reads it with the published keys.
-	reader := betterauth.SessionReader{Strategy: betterauth.CacheJWT, Keys: p.PublishedKeys(), Issuer: origin}
-	if s, err := reader.Read(request(value)); err != nil || s == nil || s.User.Email != betterauthtest.TestUser.Email {
+	reader, err := betterauth.NewSessionReader(betterauth.SessionReaderConfig{Strategy: betterauth.CacheJWT, Keys: p.PublishedKeys(), Issuer: origin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := reader.Read(request(value)); err != nil || s == nil || s.User.Email != betterauthtest.TestUser().Email {
 		t.Errorf("Read = %+v, %v", s, err)
 	}
 
@@ -603,7 +606,7 @@ func TestAlgorithmComesFromTheKey(t *testing.T) {
 	p, srv := start(t, jwt.Config{
 		Keys: jwt.Keys{StorePlaintext: true, Store: keyring{ed.key, rsa.key}}, SignSessionCache: true,
 	}, func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, Strategy: betterauth.CacheJWT}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWT}
 	})
 
 	valid := sign(t, p, jwt.KeySelector{})
@@ -616,7 +619,7 @@ func TestAlgorithmComesFromTheKey(t *testing.T) {
 		t.Error("a token with another name for the algorithm was accepted")
 	}
 
-	value := srv.SignedIn(t).Cookie("better-auth.session_data")
+	value := srv.SignIn(t).Cookie("better-auth.session_data")
 	c, err := jose.DecodeUnverified[map[string]any](value)
 	if err != nil {
 		t.Fatal(err)

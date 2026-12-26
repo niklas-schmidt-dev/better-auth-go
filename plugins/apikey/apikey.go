@@ -151,9 +151,9 @@ type RateLimit struct {
 	Max      int           // default 10
 }
 
-// Plugin is the API key plugin. The fields are its endpoints. Called from Go
-// without headers, they act for the UserID in their input.
-type Plugin struct {
+// API holds the endpoints of the plugin. Called from Go without headers, they act
+// for the UserID in their input.
+type API struct {
 	CreateKey *betterauth.Endpoint[CreateInput, *CreatedKey]
 	GetKey    *betterauth.Endpoint[GetInput, *Key]
 	ListKeys  *betterauth.Endpoint[ListInput, *ListResult]
@@ -165,9 +165,15 @@ type Plugin struct {
 	// DeleteExpiredKeys is not reachable over HTTP. The plugin also does this
 	// by itself from time to time.
 	DeleteExpiredKeys *betterauth.Endpoint[betterauth.None, *DeleteExpiredResult]
+}
+
+// Plugin is the API key plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 	extra  []*db.Column // of the table, without a field in Key
 
 	all      []*configuration
@@ -189,14 +195,17 @@ type configuration struct {
 const defaultID = "default"
 
 // New returns the plugin. A value belongs to one server.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	p := &Plugin{config: c}
+	p.addEndpoints()
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "api-key" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
 	if err := p.configure(); err != nil {
 		return err
 	}
@@ -208,17 +217,17 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.TableOptions(Key{}.TableKey(), p.config.Table)
 	reg.Errors(errorCodes...)
 	reg.Before(func(r *betterauth.Request) bool { key, _ := p.sessionKey(r); return key != "" }, p.signIn)
-	p.endpoints(reg)
+	reg.Endpoints(&p.API)
 	reg.OnInit(func(context.Context) error {
 		var err error
-		if p.extra, err = p.auth.DB().ExtraColumns[Key](); err != nil {
+		if p.extra, err = p.Auth().DB().ExtraColumns[Key](); err != nil {
 			return err
 		}
 		for _, c := range p.all {
 			if c.Storage == Database {
 				continue
 			}
-			if c.kv = p.auth.KV(); c.Store != nil {
+			if c.kv = p.Auth().KV(); c.Store != nil {
 				c.kv = db.RedactKV(c.Store)
 			}
 			if c.kv == nil {
@@ -304,8 +313,8 @@ func (p *Plugin) resolve(ctx context.Context, id string) (*configuration, error)
 		return c, nil
 	}
 	if p.fallback == nil {
-		p.auth.Logger().ErrorContext(ctx, "no default API key configuration; name one in the request, or leave out the ID of one")
-		return nil, ErrNoDefaultConfiguration.With(http.StatusBadRequest)
+		p.Auth().Logger().ErrorContext(ctx, "no default API key configuration; name one in the request, or leave out the ID of one")
+		return nil, ErrNoDefaultConfiguration.WithStatus(http.StatusBadRequest)
 	}
 	return p.fallback, nil
 }
@@ -362,7 +371,7 @@ func (p *Plugin) clean(ctx context.Context) {
 	if last != 0 && now-last < cleanInterval.Milliseconds() || !p.cleanedAt.CompareAndSwap(last, now) {
 		return
 	}
-	p.auth.Background(ctx, "delete expired API keys", func(ctx context.Context) error {
+	p.Auth().Background(ctx, "delete expired API keys", func(ctx context.Context) error {
 		_, err := p.DeleteExpired(ctx)
 		return err
 	})
@@ -372,7 +381,7 @@ func (p *Plugin) clean(ctx context.Context) {
 // there were. Those in secondary storage expire there.
 func (p *Plugin) DeleteExpired(ctx context.Context) (int, error) {
 	p.cleanedAt.Store(time.Now().UnixMilli())
-	return p.auth.DB().Delete[Key](ctx, db.Lt("expiresAt", time.Now()), db.Ne("expiresAt", nil))
+	return p.Auth().DB().Delete[Key](ctx, db.Lt("expiresAt", time.Now()), db.Ne("expiresAt", nil))
 }
 
 // DeleteExpiredResult is the output of DeleteExpiredKeys.
@@ -383,7 +392,7 @@ type DeleteExpiredResult struct {
 
 func (p *Plugin) deleteExpired(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (*DeleteExpiredResult, error) {
 	if _, err := p.DeleteExpired(ctx); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "failed to delete expired API keys", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to delete expired API keys", "error", err)
 		return &DeleteExpiredResult{Error: new("Failed to delete expired API keys")}, nil
 	}
 	return &DeleteExpiredResult{Success: true}, nil

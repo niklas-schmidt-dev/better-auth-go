@@ -11,13 +11,13 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
-// VerifyEmailInput is the input of Plugin.VerifyEmail.
+// VerifyEmailInput is the input of API.VerifyEmail.
 type VerifyEmailInput struct {
 	Email string `json:"email" doc:"Email address to verify"`
 	Code  string `json:"otp" doc:"OTP to verify"`
 }
 
-// VerifyEmailResult is the output of Plugin.VerifyEmail.
+// VerifyEmailResult is the output of API.VerifyEmail.
 type VerifyEmailResult struct {
 	Status bool `json:"status" doc:"Indicates if the verification was successful"`
 	// Token is that of a new session. It is nil unless EmailVerification.AutoSignIn
@@ -26,7 +26,7 @@ type VerifyEmailResult struct {
 	User  *betterauth.PublicUser `json:"user"`
 }
 
-// SignInInput is the input of Plugin.SignIn. Name, Image and Extra are those of
+// SignInInput is the input of API.SignIn. Name, Image and Extra are those of
 // a new user.
 type SignInInput struct {
 	Email string  `json:"email" doc:"Email address to sign in"`
@@ -37,25 +37,19 @@ type SignInInput struct {
 	Extra map[string]any `json:",embed" check:"record"`
 }
 
-// SignInResult is the output of Plugin.SignIn.
-type SignInResult struct {
-	Token string                 `json:"token" doc:"Session token for the authenticated session"`
-	User  *betterauth.PublicUser `json:"user"`
-}
-
-// RequestPasswordResetInput is the input of Plugin.RequestPasswordReset.
+// RequestPasswordResetInput is the input of API.RequestPasswordReset.
 type RequestPasswordResetInput struct {
 	Email string `json:"email" doc:"Email address to send the OTP"`
 }
 
-// ResetPasswordInput is the input of Plugin.ResetPassword.
+// ResetPasswordInput is the input of API.ResetPassword.
 type ResetPasswordInput struct {
 	Email       string `json:"email" doc:"Email address to reset the password"`
 	Code        string `json:"otp" doc:"OTP sent to the email"`
 	NewPassword string `json:"password" doc:"New password"`
 }
 
-// RequestEmailChangeInput is the input of Plugin.RequestEmailChange.
+// RequestEmailChangeInput is the input of API.RequestEmailChange.
 type RequestEmailChangeInput struct {
 	NewEmail string `json:"newEmail" doc:"New email address to send the OTP"`
 	// CurrentCode is a code for VerifyEmail from the current address. It is
@@ -63,7 +57,7 @@ type RequestEmailChangeInput struct {
 	CurrentCode string `json:"otp" check:"optional" doc:"OTP sent to the current email. This is required if changeEmail.verifyCurrentEmail option is set to true"`
 }
 
-// ChangeEmailInput is the input of Plugin.ChangeEmail.
+// ChangeEmailInput is the input of API.ChangeEmail.
 type ChangeEmailInput struct {
 	NewEmail string `json:"newEmail" doc:"New email address to verify and change to"`
 	Code     string `json:"otp" doc:"OTP sent to the new email"`
@@ -81,7 +75,7 @@ func (p *Plugin) verifyEmail(ctx context.Context, r *betterauth.Request, in *Ver
 	if err != nil {
 		return nil, err
 	}
-	res := &VerifyEmailResult{Status: true, User: p.auth.PublicUser(user)}
+	res := &VerifyEmailResult{Status: true, User: p.Auth().PublicUser(user)}
 	if user.EmailVerified {
 		// A leftover code must not sign in to an account that is verified.
 		return res, nil
@@ -89,9 +83,9 @@ func (p *Plugin) verifyEmail(ctx context.Context, r *betterauth.Request, in *Ver
 	if user, err = p.confirm(ctx, user, db.Patch{"emailVerified": true}); err != nil {
 		return nil, err
 	}
-	res.User = p.auth.PublicUser(user)
-	if p.auth.Config().EmailVerification.AutoSignIn {
-		session, err := r.SignIn(ctx, user, false)
+	res.User = p.Auth().PublicUser(user)
+	if p.Auth().Config().EmailVerification.AutoSignIn {
+		session, err := r.SignIn(ctx, user, betterauth.SignInOptions{Method: betterauth.MethodEmailVerification})
 		if err != nil {
 			return nil, err
 		}
@@ -115,19 +109,19 @@ func (p *Plugin) verifyEmail(ctx context.Context, r *betterauth.Request, in *Ver
 // confirm changes a user whose address, or the one they change to, has been
 // proved, between the hooks for that.
 func (p *Plugin) confirm(ctx context.Context, user *betterauth.User, set db.Patch) (*betterauth.User, error) {
-	cfg := &p.auth.Config().EmailVerification
+	cfg := &p.Auth().Config().EmailVerification
 	if cfg.BeforeVerify != nil {
 		if err := cfg.BeforeVerify(ctx, user); err != nil {
 			return nil, err
 		}
 	}
 	// The guard is for a user who changes the address at the same time.
-	updated, err := p.auth.Users.Update(ctx, user.ID, set, db.Eq("email", user.Email))
+	updated, err := p.Auth().Users.Update(ctx, user.ID, set, db.Eq("email", user.Email))
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		return nil, betterauth.ErrUserNotFound.With(http.StatusBadRequest)
+		return nil, betterauth.ErrUserNotFound.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, betterauth.ErrCancelWrite):
-		return nil, betterauth.ErrFailedToUpdateUser.With(http.StatusInternalServerError)
+		return nil, betterauth.ErrFailedToUpdateUser.WithStatus(http.StatusInternalServerError)
 	case err != nil:
 		return nil, err
 	}
@@ -139,36 +133,36 @@ func (p *Plugin) confirm(ctx context.Context, user *betterauth.User, set db.Patc
 	return updated, nil
 }
 
-func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (*SignInResult, error) {
+func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (betterauth.SignInResult, error) {
 	email := js.ToLower(in.Email)
 	if err := p.spend(ctx, SignIn, email, in.Code); err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	user, err := p.auth.Users.ByEmail(ctx, email)
+	user, err := p.Auth().Users.ByEmail(ctx, email)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		user, err = p.signUp(ctx, email, in)
 	case err == nil && !user.EmailVerified:
-		user, err = p.auth.Users.ClaimEmail(ctx, user)
+		user, err = p.Auth().Users.ClaimEmail(ctx, user)
 		if errors.Is(err, db.ErrNotFound) || errors.Is(err, betterauth.ErrCancelWrite) {
-			err = ErrInvalid.With(http.StatusBadRequest)
+			err = ErrInvalid.WithStatus(http.StatusBadRequest)
 		}
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	session, err := r.SignIn(ctx, user, false)
+	session, err := r.SignIn(ctx, user, betterauth.SignInOptions{Method: betterauth.MethodEmailOTP})
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	return &SignInResult{Token: session.Token, User: p.auth.PublicUser(user)}, nil
+	return betterauth.SignInResult{Token: session.Token, User: p.Auth().PublicUser(user)}, nil
 }
 
 func (p *Plugin) signUp(ctx context.Context, email string, in *SignInInput) (*betterauth.User, error) {
 	if p.config.DisableSignUp {
-		return nil, ErrInvalid.With(http.StatusBadRequest)
+		return nil, ErrInvalid.WithStatus(http.StatusBadRequest)
 	}
-	columns, err := p.auth.DB().ExtraColumns[betterauth.User]()
+	columns, err := p.Auth().DB().ExtraColumns[betterauth.User]()
 	if err != nil {
 		return nil, err
 	}
@@ -177,9 +171,9 @@ func (p *Plugin) signUp(ctx context.Context, email string, in *SignInInput) (*be
 		return nil, betterauth.InputError(err)
 	}
 	user := &betterauth.User{Name: in.Name, Email: email, EmailVerified: true, Image: in.Image, Extra: extra}
-	err = p.auth.Users.Create(ctx, user, betterauth.ProvisioningSource{Method: "email-otp"})
+	err = p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodEmailOTP})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return nil, betterauth.ErrFailedToCreateUser.With(http.StatusInternalServerError)
+		return nil, betterauth.ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 	}
 	return user, err
 }
@@ -194,7 +188,7 @@ func (p *Plugin) requestPasswordReset(ctx context.Context, _ *betterauth.Request
 
 func (p *Plugin) forgetPassword(ctx context.Context, r *betterauth.Request, in *RequestPasswordResetInput) (betterauth.SuccessResult, error) {
 	p.warnDeprecated.Do(func() {
-		p.auth.Logger().WarnContext(ctx, `The "/forget-password/email-otp" endpoint is deprecated. Please use "/email-otp/request-password-reset" instead.`)
+		p.Auth().Logger().WarnContext(ctx, `The "/forget-password/email-otp" endpoint is deprecated. Please use "/email-otp/request-password-reset" instead.`)
 	})
 	return p.requestPasswordReset(ctx, r, in)
 }
@@ -205,7 +199,7 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 	if err != nil {
 		return none, err
 	}
-	if err := p.auth.CheckNewPassword(ctx, in.NewPassword); err != nil {
+	if err := p.Auth().CheckNewPassword(ctx, in.NewPassword); err != nil {
 		return none, err
 	}
 	// The code is spent only with the write, so that it survives a password that
@@ -217,13 +211,13 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 	if err != nil {
 		return none, err
 	}
-	hash, err := p.auth.Hasher().Hash(ctx, in.NewPassword)
+	hash, err := p.Auth().Hasher().Hash(ctx, in.NewPassword)
 	if err != nil {
 		return none, err
 	}
 	reset := user
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
-		err := p.auth.ResetPassword(ctx, user.ID, hash, func(ctx context.Context) error {
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+		err := p.Auth().ResetPassword(ctx, user.ID, hash, func(ctx context.Context) error {
 			return p.spend(ctx, ResetPassword, email, in.Code)
 		})
 		if err != nil || user.EmailVerified {
@@ -231,7 +225,7 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 		}
 		// Hashing takes long enough for the user to change the address, which the
 		// code does not prove then.
-		updated, err := p.auth.Users.Update(ctx, user.ID, db.Patch{"emailVerified": true}, db.Eq("email", user.Email))
+		updated, err := p.Auth().Users.Update(ctx, user.ID, db.Patch{"emailVerified": true}, db.Eq("email", user.Email))
 		if err != nil && !errors.Is(err, betterauth.ErrCancelWrite) && !errors.Is(err, db.ErrNotFound) {
 			return err
 		}
@@ -241,7 +235,7 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 	if err != nil {
 		return none, err
 	}
-	if done := p.auth.Config().EmailPassword.OnPasswordReset; done != nil {
+	if done := p.Auth().Config().EmailPassword.OnPasswordReset; done != nil {
 		if err := done(ctx, reset); err != nil {
 			return none, err
 		}
@@ -257,16 +251,16 @@ func changeSubject(u *betterauth.User, newEmail string) string { return u.ID + "
 // new address.
 func (p *Plugin) parseChange(ctx context.Context, user *betterauth.User, newEmail string) (string, error) {
 	if !p.config.AllowEmailChange {
-		p.auth.Logger().ErrorContext(ctx, "Change email with OTP is disabled, set emailotp.Config.AllowEmailChange")
-		return "", betterauth.Status(http.StatusBadRequest, "Change email with OTP is disabled")
+		p.Auth().Logger().ErrorContext(ctx, "Change email with OTP is disabled, set emailotp.Config.AllowEmailChange")
+		return "", betterauth.StatusError(http.StatusBadRequest, "Change email with OTP is disabled")
 	}
 	newEmail, err := parseEmail(newEmail)
 	if err != nil {
 		return "", err
 	}
 	if newEmail == js.ToLower(user.Email) {
-		p.auth.Logger().ErrorContext(ctx, "Email is the same")
-		return "", betterauth.Status(http.StatusBadRequest, "Email is the same")
+		p.Auth().Logger().ErrorContext(ctx, "Email is the same")
+		return "", betterauth.StatusError(http.StatusBadRequest, "Email is the same")
 	}
 	return newEmail, nil
 }
@@ -280,13 +274,13 @@ func (p *Plugin) requestEmailChange(ctx context.Context, r *betterauth.Request, 
 	}
 	if p.config.VerifyCurrentEmail {
 		if in.CurrentCode == "" {
-			return none, betterauth.Status(http.StatusBadRequest, "OTP is required to verify current email")
+			return none, betterauth.StatusError(http.StatusBadRequest, "OTP is required to verify current email")
 		}
 		if err := p.spend(ctx, VerifyEmail, js.ToLower(user.Email), in.CurrentCode); err != nil {
 			return none, err
 		}
 	} else if in.CurrentCode != "" {
-		p.auth.Logger().WarnContext(ctx, "OTP provided but not required for verifying current email, set emailotp.Config.VerifyCurrentEmail to require it")
+		p.Auth().Logger().WarnContext(ctx, "OTP provided but not required for verifying current email, set emailotp.Config.VerifyCurrentEmail to require it")
 	}
 	subject := changeSubject(user, newEmail)
 	code, err := p.issue(ctx, newEmail, subject, ChangeEmail)
@@ -294,10 +288,10 @@ func (p *Plugin) requestEmailChange(ctx context.Context, r *betterauth.Request, 
 		return none, err
 	}
 	// The answer does not tell whether the address is taken.
-	_, err = p.auth.Users.ByEmail(ctx, newEmail)
+	_, err = p.Auth().Users.ByEmail(ctx, newEmail)
 	switch {
 	case err == nil:
-		err = p.auth.Verifications.Delete(ctx, identifier(ChangeEmail, subject))
+		err = p.Auth().Verifications.Delete(ctx, identifier(ChangeEmail, subject))
 		return betterauth.SuccessResult{Success: err == nil}, err
 	case !errors.Is(err, db.ErrNotFound):
 		return none, err
@@ -322,8 +316,8 @@ func (p *Plugin) changeEmail(ctx context.Context, r *betterauth.Request, in *Cha
 	if err != nil {
 		return none, err
 	}
-	taken := betterauth.Status(http.StatusBadRequest, "Email already in use")
-	if _, err := p.auth.Users.ByEmail(ctx, newEmail); err == nil {
+	taken := betterauth.StatusError(http.StatusBadRequest, "Email already in use")
+	if _, err := p.Auth().Users.ByEmail(ctx, newEmail); err == nil {
 		return none, taken
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return none, err

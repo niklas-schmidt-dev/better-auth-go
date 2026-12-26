@@ -306,7 +306,7 @@ func TestDeviceClients(t *testing.T) {
 	}
 	t.Run("from Go", func(t *testing.T) {
 		t.Parallel()
-		got, err := x.d.Code.Call(t.Context(), oauthprovider.DeviceCodeInput{ClientID: inForm.ClientID, ClientSecret: &inForm.Secret, Scope: "openid", Resources: []string{api}})
+		got, err := x.d.API.Code.Call(t.Context(), oauthprovider.DeviceCodeInput{ClientID: inForm.ClientID, ClientSecret: &inForm.Secret, Scope: "openid", Resources: []string{api}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,7 +466,7 @@ func TestStandaloneDevices(t *testing.T) {
 func TestDeviceAfterSignOut(t *testing.T) {
 	t.Parallel()
 	x := devices(t, func(c *config) { c.RequireOpenID = true }, nil, options{server: func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: time.Minute}
 	}})
 	c := x.client(t, public, forDevices)
 	// Without openid: RequireOpenID is about authorization requests.
@@ -514,7 +514,7 @@ func TestDevicePluginRules(t *testing.T) {
 		for with, plugins := range map[bool][]betterauth.Plugin{
 			false: {deviceauthorization.New(c)}, true: {oauthprovider.New(config{LoginPage: "/l", ConsentPage: "/c", OpaqueTokens: true}), oauthprovider.NewDeviceAuthorization(c)},
 		} {
-			e := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, plugins...) })
+			e := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, plugins...) })
 			for _, table := range e.DB().Schema() {
 				if table.Key == "deviceCode" && ((table.Column("resources") != nil) != with || (table.Column("oauthClientId") != nil) != with) {
 					t.Errorf("with the provider: %t, but the columns do not fit", with)
@@ -526,7 +526,7 @@ func TestDevicePluginRules(t *testing.T) {
 		t.Parallel()
 		operation := func(plugins ...betterauth.Plugin) object {
 			docs := openapi.New(openapi.Config{})
-			e := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) { c.Plugins = append(append(c.Plugins, plugins...), docs) })
+			e := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) { c.Plugins = append(append(c.Plugins, plugins...), docs) })
 			doc, err := docs.Document(e.BaseURL)
 			if err != nil {
 				t.Fatal(err)

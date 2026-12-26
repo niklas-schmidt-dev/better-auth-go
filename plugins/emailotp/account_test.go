@@ -61,7 +61,7 @@ func TestResetPassword(t *testing.T) {
 		}
 	})
 	t.Run("no user", func(t *testing.T) {
-		code, err := s.plugin.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: "nobody@example.com", Purpose: emailotp.ResetPassword})
+		code, err := s.plugin.API.CreateCode.Call(t.Context(), emailotp.SendCodeInput{Email: "nobody@example.com", Purpose: emailotp.ResetPassword})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestResetPassword(t *testing.T) {
 	})
 	t.Run("sessions end", func(t *testing.T) {
 		s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) { c.EmailPassword.RevokeSessionsOnReset = true })
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		s.reset(t, testUser.Email, s.send(t, testUser.Email, emailotp.ResetPassword), "new-password").Want(t, 200)
 		if current(t, browser) != nil {
 			t.Error("still signed in")
@@ -105,7 +105,7 @@ func TestResetPasswordFailures(t *testing.T) {
 				c.EmailPassword.RevokeSessionsOnReset = true
 				c.EmailPassword.Hasher = failingHasher{}
 				c.DatabaseHooks.Session.BeforeDelete = func(context.Context, *betterauth.Session) error { return fail("sessions") }
-				c.DatabaseHooks.User.BeforeUpdate = func(context.Context, db.Patch) error { return fail("users") }
+				c.DatabaseHooks.User.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.User]) error { return fail("users") }
 				c.EmailPassword.OnPasswordReset = func(_ context.Context, u *betterauth.User) error {
 					if !u.EmailVerified {
 						t.Error("OnPasswordReset got a user who is not verified")
@@ -113,7 +113,7 @@ func TestResetPasswordFailures(t *testing.T) {
 					return fail("callback")
 				}
 			})
-			browser := s.SignedIn(t)
+			browser := s.SignIn(t)
 			code := s.send(t, testUser.Email, emailotp.ResetPassword)
 			for _, failing = range []string{"sessions", "users"} {
 				s.reset(t, testUser.Email, code, "new-password").Want(t, 500)
@@ -167,7 +167,7 @@ func (d foldingDriver) Select(ctx context.Context, q *db.Select) (db.Rows, error
 // not reset the password of the account with another one.
 func TestLookalikeAddress(t *testing.T) {
 	t.Parallel()
-	inner := betterauthtest.Options{NoTestUser: true}.New(t)
+	inner := betterauthtest.Options{DisableTestUser: true}.New(t)
 	s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) { c.Database = foldingDatabase{inner.Config().Database} })
 	const email, lookalike = "user@example.com", "user@exámple.com"
 	s.signUp(t, email)
@@ -208,7 +208,7 @@ func TestRequestEmailChange(t *testing.T) {
 	t.Parallel()
 	s := newServer(t, emailotp.Config{AllowEmailChange: true})
 	s.signUp(t, "other-user@test.com")
-	browser := s.SignedIn(t)
+	browser := s.SignIn(t)
 	request := func(b *betterauthtest.Client, newEmail string) *betterauthtest.Reply {
 		return b.Post(t, "/email-otp/request-email-change", object{"newEmail": newEmail})
 	}
@@ -233,7 +233,7 @@ func TestRequestEmailChange(t *testing.T) {
 	stranger.Post(t, "/email-otp/change-email", object{"newEmail": "x@test.com", "otp": "123456"}).WantError(t, 401, unauthorized)
 
 	off := newServer(t, emailotp.Config{})
-	browser = off.SignedIn(t)
+	browser = off.SignIn(t)
 	for _, path := range []string{"/email-otp/request-email-change", "/email-otp/change-email"} {
 		if m := browser.Post(t, path, object{"newEmail": "x@test.com", "otp": "1"}).Want(t, 400).Message(); m != "Change email with OTP is disabled" {
 			t.Errorf("message %q", m)
@@ -245,7 +245,7 @@ func TestVerifyCurrentEmail(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newServer(t, emailotp.Config{AllowEmailChange: true, VerifyCurrentEmail: true})
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		request := func(code string) *betterauthtest.Reply {
 			return browser.Post(t, "/email-otp/request-email-change", object{"newEmail": "verified-change@test.com", "otp": code})
 		}
@@ -356,7 +356,7 @@ func TestChangeEmailExpires(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newServer(t, emailotp.Config{AllowEmailChange: true, ExpiresIn: time.Minute})
-		browser := s.SignedIn(t)
+		browser := s.SignIn(t)
 		browser.Post(t, "/email-otp/request-email-change", object{"newEmail": "late@test.com"}).Want(t, 200)
 		time.Sleep(61 * time.Second)
 		browser.Post(t, "/email-otp/change-email", object{"newEmail": "late@test.com", "otp": s.mails.Last(t).Code}).WantError(t, 400, emailotp.ErrExpired)

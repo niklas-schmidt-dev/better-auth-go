@@ -33,7 +33,7 @@ func init() {
 			customsession.New(customsession.Config[customSession]{Build: buildCustomSession, DeviceSessions: true}),
 			multisession.New(multisession.Config{}),
 		}
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: time.Minute}
 	}))
 }
 

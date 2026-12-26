@@ -70,7 +70,7 @@ func TestManifest(t *testing.T) {
 		c.endpoints(m.Core.Endpoints, endpoints(a, ""))
 		c.queries(t, a, m.Core.Endpoints)
 		c.tables(m.Core.Tables, a.Schema(), nil)
-		c.errorCodes(m.Core.ErrorCodes, declaredErrors(t, ".."))
+		c.errorCodes(m.Core.ErrorCodes, codesOf(a, ""))
 		c.coreCookies(t, m)
 		limits := maps.Clone(m.Core.RateLimits)
 		delete(limits, "default")
@@ -145,11 +145,9 @@ func testPlugin(t *testing.T, m *manifest, id string, exceptions *exceptions) {
 			if name != "default" {
 				return
 			}
-			codes := map[string]string{}
-			for _, e := range a.ErrorCodes(plugin.ID()) {
-				codes[e.Code] = e.Message
+			if len(want.ErrorCodes) > 0 { // some plugins of upstream do not declare theirs
+				c.errorCodes(want.ErrorCodes, codesOf(a, plugin.ID()))
 			}
-			c.errorCodes(want.ErrorCodes, codes)
 			c.pluginCookies(t, want.Cookies, plugin)
 		})
 	}
@@ -187,12 +185,12 @@ func testCombined(t *testing.T, m *manifest, exceptions *exceptions) {
 	defer c.report(t, exceptions, "all-plugins")
 	got := map[string]string{}
 	for _, e := range a.Endpoints() {
-		s := e.Info()
+		s := e.Describe()
 		path := upstreamPath(s.Path)
 		if s.ServerOnly || s.Path == "" {
 			path = "(server only)"
 		}
-		got[s.Name] = fmt.Sprintf("%s %s %s", strings.Join(slices.Sorted(slices.Values(s.Methods)), "|"), path, cmp.Or(e.Plugin(), "core"))
+		got[s.Name] = fmt.Sprintf("%s %s %s", strings.Join(slices.Sorted(slices.Values(s.Methods)), "|"), path, cmp.Or(e.Describe().Plugin, "core"))
 	}
 	limits := map[string]limit{}
 	for _, name := range slices.Sorted(maps.Keys(m.Combined.Endpoints)) {
@@ -228,8 +226,8 @@ func newAuthFrom(t *testing.T, c betterauth.Config) *betterauth.Auth {
 	c.EmailPassword.Enabled = true
 	c.HTTPClient = &http.Client{Transport: noNetwork{}}
 	c.OnError.Handle = func(context.Context, error) {}
-	c.RateLimit = betterauth.RateLimit{
-		Mode: betterauth.RateLimitOn, Storage: betterauth.RateLimitDatabase,
+	c.RateLimit = betterauth.RateLimitConfig{
+		Enabled: betterauth.On, Storage: betterauth.RateLimitDatabase,
 		Rules: map[string]betterauth.RateLimitRule{"/**": {Func: probeLimit}},
 	}
 	a, err := betterauth.New(t.Context(), c)
@@ -272,8 +270,8 @@ func (c *check) names(kind string, want, got []string) {
 func endpoints(a *betterauth.Auth, plugin string) map[string]betterauth.AnyEndpoint {
 	out := map[string]betterauth.AnyEndpoint{}
 	for _, e := range a.Endpoints() {
-		if e.Plugin() == plugin {
-			out[e.Info().Name] = e
+		if e.Describe().Plugin == plugin {
+			out[e.Describe().Name] = e
 		}
 	}
 	return out
@@ -290,7 +288,7 @@ func (c *check) endpoints(want map[string]endpoint, got map[string]betterauth.An
 		if !ok {
 			continue
 		}
-		w, s := want[name], e.Info()
+		w, s := want[name], e.Describe()
 		differ := func(what string, got, want any) {
 			if !reflect.DeepEqual(got, want) {
 				c.add("endpoint %s: %s is %v, want %v", name, what, got, want)
@@ -323,12 +321,12 @@ func (c *check) endpoints(want map[string]endpoint, got map[string]betterauth.An
 		}
 
 		var body *shape
-		if schema := e.InputSchema(); schema != nil {
+		if schema := s.Input; schema != nil {
 			body = shapeOf(convert(schema))
 		}
 		c.input("endpoint "+name+": body", w.Body, body, true)
 		query := &shape{kinds: []string{"object"}, members: map[string]*shape{}}
-		for _, p := range e.Parameters() {
+		for _, p := range s.Parameters {
 			if p.In == "query" {
 				query.members[p.Name] = shapeOf(convert(p.Schema))
 			}
@@ -342,10 +340,10 @@ func (c *check) endpoints(want map[string]endpoint, got map[string]betterauth.An
 
 // guards are the middlewares that protect an endpoint.
 var guards = map[string]betterauth.Middleware{
-	"sessionMiddleware":            betterauth.RequireSession,
-	"sensitiveSessionMiddleware":   betterauth.RequireStoredSession,
-	"freshSessionMiddleware":       betterauth.RequireFreshSession,
-	"requestOnlySessionMiddleware": betterauth.RequireSessionOverHTTP,
+	"sessionMiddleware":            betterauth.NeedSession,
+	"sensitiveSessionMiddleware":   betterauth.NeedStoredSession,
+	"freshSessionMiddleware":       betterauth.NeedFreshSession,
+	"requestOnlySessionMiddleware": betterauth.NeedSessionOverHTTP,
 }
 
 func uses(list []betterauth.Middleware, m betterauth.Middleware) bool {
@@ -380,7 +378,7 @@ func (c *check) queries(t *testing.T, a *betterauth.Auth, want map[string]endpoi
 		if w.Query == nil {
 			continue
 		}
-		res, err := a.CallByName(t.Context(), name, betterauth.RawCall{Body: map[string]any{}, Query: map[string]any{}})
+		res, err := a.CallByName(t.Context(), name, betterauth.RawCall{Body: map[string]any{}})
 		if err != nil || res.Status != http.StatusBadRequest || strings.Contains(string(res.Body), "[body.") {
 			continue // reported as missing, or without required parameters
 		}
@@ -795,28 +793,12 @@ func (c *check) errorCodes(want map[string]errorCode, got map[string]string) {
 	}
 }
 
-// declaredErrors finds the codes that the Go files of a directory declare with
-// NewError.
-func declaredErrors(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	for _, file := range parseDir(t, dir) {
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 {
-				return true
-			}
-			if name, ok := call.Fun.(*ast.Ident); !ok || name.Name != "NewError" {
-				return true
-			}
-			code, message := literal(call.Args[0]), literal(call.Args[1])
-			if code != "" {
-				out[code] = message
-			}
-			return true
-		})
+func codesOf(a *betterauth.Auth, plugin string) map[string]string {
+	codes := map[string]string{}
+	for _, e := range a.ErrorCodes(plugin) {
+		codes[e.Code] = e.Message
 	}
-	return out
+	return codes
 }
 
 func literal(e ast.Expr) string {
@@ -855,7 +837,7 @@ func (c *check) coreCookies(t *testing.T, m *manifest) {
 	for name, config := range map[string]betterauth.Config{
 		"http":           {},
 		"https":          {BaseURL: "https://auth.example.com"},
-		"crossSubDomain": {BaseURL: "https://auth.example.com", Advanced: betterauth.Advanced{Cookies: betterauth.CookieConfig{CrossSubDomain: true, Domain: "example.com"}}},
+		"crossSubDomain": {BaseURL: "https://auth.example.com", Advanced: betterauth.AdvancedConfig{Cookies: betterauth.CookieConfig{CrossSubDomain: true, Domain: "example.com"}}},
 	} {
 		a := newAuthFrom(t, config)
 		cookies := reread[map[string]cookie](t, m.Core.Cookies[name])
@@ -918,7 +900,7 @@ var errProbe = errors.New("rate limit probe")
 
 // probeLimit is a custom rule for all paths. It records the limit that would
 // apply and ends the request.
-func probeLimit(ctx context.Context, _ *http.Request, current betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
+func probeLimit(ctx context.Context, current betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
 	if seen, ok := ctx.Value(limitKey{}).(*limit); ok {
 		*seen = limit{Window: current.Window.Seconds(), Max: current.Max}
 		return current, errProbe
@@ -930,7 +912,7 @@ func probeLimit(ctx context.Context, _ *http.Request, current betterauth.RateLim
 func limitedPaths(a *betterauth.Auth) []string {
 	var paths []string
 	for _, e := range a.Endpoints() {
-		if s := e.Info(); s.Path != "" && !s.ServerOnly {
+		if s := e.Describe(); s.Path != "" && !s.ServerOnly {
 			paths = append(paths, upstreamPath(s.Path))
 		}
 	}

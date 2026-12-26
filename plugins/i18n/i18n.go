@@ -81,6 +81,8 @@ func FromUser(column string) Detector {
 
 // Plugin is the i18n plugin.
 type Plugin struct {
+	betterauth.Base
+
 	config   Config
 	messages map[string]Messages
 }

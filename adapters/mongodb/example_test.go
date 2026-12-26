@@ -19,7 +19,7 @@ func Example() {
 	}
 	defer client.Disconnect(ctx)
 
-	auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"))})
+	auth, err := betterauth.New(ctx, betterauth.Config{Database: mongodb.New(client.Database("app"), mongodb.Options{})})
 	if err != nil {
 		log.Fatal(err)
 	}

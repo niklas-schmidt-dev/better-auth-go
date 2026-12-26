@@ -167,7 +167,7 @@ func TestConcurrentGuesses(t *testing.T) {
 	t.Run("message", func(t *testing.T) {
 		t.Parallel()
 		eachStore(t, twofactor.Config{OTP: twofactor.OTP{MaxAttempts: 3}}, func(t *testing.T, srv *server) {
-			enableOTP(t, srv.SignedIn(t))
+			enableOTP(t, srv.SignIn(t))
 			c := srv.challenged(t)
 			guess := wrong(srv.sendCode(t, c))
 			compared := 0
@@ -232,7 +232,7 @@ func TestConcurrentSuccess(t *testing.T) {
 	t.Run("message", func(t *testing.T) {
 		t.Parallel()
 		eachStore(t, twofactor.Config{}, func(t *testing.T, srv *server) {
-			enableOTP(t, srv.SignedIn(t))
+			enableOTP(t, srv.SignIn(t))
 			c := srv.challenged(t)
 			code := srv.sendCode(t, c)
 			before := srv.sessions(t)
@@ -268,7 +268,7 @@ func TestConcurrentSuccess(t *testing.T) {
 			one(t, srv, before, together(t, srv.Client(), len(pending), func(_ *betterauthtest.Client, i int) *betterauthtest.Reply {
 				return verifyBackup(t, pending[i], setup.BackupCodes[0])
 			}))
-			res, err := srv.plugin.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID})
+			res, err := srv.plugin.API.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID})
 			if err != nil || len(res.BackupCodes) != 9 {
 				t.Errorf("codes left %q, %v", res.BackupCodes, err)
 			}
@@ -379,7 +379,7 @@ func TestDamagedChallenge(t *testing.T) {
 	t.Parallel()
 	kv := db.NewMemoryKV()
 	srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) { c.SecondaryStorage = kv })
-	enableOTP(t, srv.SignedIn(t))
+	enableOTP(t, srv.SignIn(t))
 	c := srv.challenged(t)
 	id, _, _ := strings.Cut(c.Cookie("better-auth.two_factor"), ".")
 	raw, ok, err := kv.Get(t.Context(), "verification:"+id)
@@ -411,7 +411,7 @@ func TestMessageCodes(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				srv := newServer(t, twofactor.Config{OTP: twofactor.OTP{Storage: storage, Digits: 7, MaxAttempts: 4}})
-				enableOTP(t, srv.SignedIn(t))
+				enableOTP(t, srv.SignIn(t))
 				c := srv.challenged(t)
 				verifyOTP(t, c, "0000000").WantError(t, 400, twofactor.ErrOTPExpired) // none was sent
 				code := srv.sendCode(t, c)
@@ -448,7 +448,7 @@ func TestMessageCodes(t *testing.T) {
 	t.Run("not delivered", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		srv.sent.Fail(errors.New("mail server is down"))
 		c := srv.challenged(t)
 		verifyOTP(t, c, srv.sendCode(t, c)).Want(t, 200)
@@ -456,7 +456,7 @@ func TestMessageCodes(t *testing.T) {
 	t.Run("turned off in the meantime", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		signedIn := srv.SignedIn(t)
+		signedIn := srv.SignIn(t)
 		enableOTP(t, signedIn)
 		c := srv.challenged(t)
 		code := srv.sendCode(t, c)
@@ -483,7 +483,7 @@ func TestResendDuringGuess(t *testing.T) {
 					return "custom_" + code, nil
 				},
 			}}}, s.configure)
-			enableOTP(t, srv.SignedIn(t))
+			enableOTP(t, srv.SignIn(t))
 			c := srv.challenged(t)
 			first := srv.sendCode(t, c)
 			var wg sync.WaitGroup
@@ -503,7 +503,7 @@ func TestResendDuringGuess(t *testing.T) {
 func TestDefaultAttempts(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, twofactor.Config{})
-	enableOTP(t, srv.SignedIn(t))
+	enableOTP(t, srv.SignIn(t))
 	c := srv.challenged(t)
 	code := srv.sendCode(t, c)
 	for range 5 {
@@ -539,7 +539,7 @@ func TestVetoedChallenge(t *testing.T) {
 			if tt.totp {
 				srv.enrolled(t)
 			} else {
-				enableOTP(t, srv.SignedIn(t))
+				enableOTP(t, srv.SignIn(t))
 			}
 			sessions := srv.sessions(t)
 			c := srv.Client()
@@ -569,7 +569,7 @@ func TestVetoedCode(t *testing.T) {
 			return nil
 		}
 	})
-	enableOTP(t, srv.SignedIn(t))
+	enableOTP(t, srv.SignIn(t))
 	c := srv.challenged(t)
 	srv.sent.Reset()
 	c.Post(t, "/two-factor/send-otp", object{}).WantError(t, 500, betterauth.ErrFailedToCreateVerification)
@@ -580,7 +580,7 @@ func TestVetoedCode(t *testing.T) {
 
 func TestRateLimit(t *testing.T) {
 	t.Parallel()
-	srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) { c.RateLimit.Mode = betterauth.RateLimitOn })
+	srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) { c.RateLimit.Enabled = betterauth.On })
 	c := srv.Client()
 	for i := range 4 {
 		want := 401

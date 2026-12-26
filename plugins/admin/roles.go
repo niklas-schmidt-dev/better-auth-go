@@ -109,7 +109,7 @@ func (p *Plugin) checkRoles(roles []string) error {
 	}
 	for _, role := range roles {
 		if p.config.Roles[role] == nil {
-			return ErrUnknownRole.With(http.StatusBadRequest)
+			return ErrUnknownRole.WithStatus(http.StatusBadRequest)
 		}
 	}
 	return nil
@@ -124,7 +124,7 @@ func (p *Plugin) parseRoles(v any) ([]string, error) {
 	roles := make([]string, len(list))
 	for i, item := range list {
 		if roles[i], ok = item.(string); !ok {
-			return nil, ErrInvalidRoleType.With(http.StatusBadRequest)
+			return nil, ErrInvalidRoleType.WithStatus(http.StatusBadRequest)
 		}
 		if err := p.checkRoles(roles[i : i+1]); err != nil {
 			return nil, err
@@ -191,7 +191,7 @@ type HasPermissionResult struct {
 
 func (p *Plugin) hasPermission(ctx context.Context, r *betterauth.Request, in *HasPermissionInput) (*HasPermissionResult, error) {
 	if in.Permissions == nil {
-		return nil, betterauth.Status(http.StatusBadRequest, "invalid permission check. no permission(s) were passed.")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "invalid permission check. no permission(s) were passed.")
 	}
 	user, err := caller(ctx, r)
 	if err != nil {
@@ -204,12 +204,12 @@ func (p *Plugin) hasPermission(ctx context.Context, r *betterauth.Request, in *H
 	case in.Role != "":
 		roles = strings.Split(in.Role, ",")
 	case id == "":
-		return nil, betterauth.Status(http.StatusBadRequest, "user id or role is required")
+		return nil, betterauth.StatusError(http.StatusBadRequest, "user id or role is required")
 	default:
 		u, err := p.user(ctx, id)
 		if err != nil {
 			if errors.Is(err, betterauth.ErrUserNotFound) {
-				err = betterauth.Status(http.StatusBadRequest, "user not found")
+				err = betterauth.StatusError(http.StatusBadRequest, "user not found")
 			}
 			return nil, err
 		}

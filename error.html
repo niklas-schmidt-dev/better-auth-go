@@ -9,8 +9,8 @@
         box-sizing: border-box;
       }
       body {
-        font-family: {{or .Page.DefaultFont "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"}};
-        background: {{or .Page.Colors.Background "var(--background)"}};
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        background: var(--background);
         color: var(--foreground);
         margin: 0;
       }
@@ -18,29 +18,29 @@
       :host {
         --spacing: 0.25rem;
         --container-md: 28rem;
-        --text-sm: {{or .Page.Sizes.TextSm "0.875rem"}};
+        --text-sm: 0.875rem;
         --text-sm--line-height: calc(1.25 / 0.875);
-        --text-2xl: {{or .Page.Sizes.Text2xl "1.5rem"}};
+        --text-2xl: 1.5rem;
         --text-2xl--line-height: calc(2 / 1.5);
-        --text-4xl: {{or .Page.Sizes.Text4xl "2.25rem"}};
+        --text-4xl: 2.25rem;
         --text-4xl--line-height: calc(2.5 / 2.25);
-        --text-6xl: {{or .Page.Sizes.Text6xl "3rem"}};
+        --text-6xl: 3rem;
         --text-6xl--line-height: 1;
         --font-weight-medium: 500;
         --font-weight-semibold: 600;
         --font-weight-bold: 700;
         --default-transition-duration: 150ms;
         --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-        --radius: {{or .Page.Sizes.RadiusSm "0.625rem"}};
-        --default-mono-font-family: {{or .Page.MonoFont "var(--font-geist-mono)"}};
-        --primary: {{or .Page.Colors.Primary "black"}};
-        --primary-foreground: {{or .Page.Colors.PrimaryForeground "white"}};
-        --background: {{or .Page.Colors.Background "white"}};
-        --foreground: {{or .Page.Colors.Foreground "oklch(0.271 0 0)"}};
-        --border: {{or .Page.Colors.Border "oklch(0.89 0 0)"}};
-        --destructive: {{or .Page.Colors.Destructive "oklch(0.55 0.15 25.723)"}};
-        --muted-foreground: {{or .Page.Colors.MutedForeground "oklch(0.545 0 0)"}};
-        --corner-border: {{or .Page.Colors.CornerBorder "#404040"}};
+        --radius: 0.625rem;
+        --default-mono-font-family: var(--font-geist-mono);
+        --primary: black;
+        --primary-foreground: white;
+        --background: white;
+        --foreground: oklch(0.271 0 0);
+        --border: oklch(0.89 0 0);
+        --destructive: oklch(0.55 0.15 25.723);
+        --muted-foreground: oklch(0.545 0 0);
+        --corner-border: #404040;
       }
 
       button, .btn {
@@ -59,14 +59,14 @@
       @media (prefers-color-scheme: dark) {
         :root,
         :host {
-          --primary: {{or .Page.Colors.Primary "white"}};
-          --primary-foreground: {{or .Page.Colors.PrimaryForeground "black"}};
-          --background: {{or .Page.Colors.Background "oklch(0.15 0 0)"}};
-          --foreground: {{or .Page.Colors.Foreground "oklch(0.98 0 0)"}};
-          --border: {{or .Page.Colors.Border "oklch(0.27 0 0)"}};
-          --destructive: {{or .Page.Colors.Destructive "oklch(0.65 0.15 25.723)"}};
-          --muted-foreground: {{or .Page.Colors.MutedForeground "oklch(0.65 0 0)"}};
-          --corner-border: {{or .Page.Colors.CornerBorder "#a0a0a0"}};
+          --primary: white;
+          --primary-foreground: black;
+          --background: oklch(0.15 0 0);
+          --foreground: oklch(0.98 0 0);
+          --border: oklch(0.27 0 0);
+          --destructive: oklch(0.65 0.15 25.723);
+          --muted-foreground: oklch(0.65 0 0);
+          --corner-border: #a0a0a0;
         }
       }
       @media (max-width: 640px) {
@@ -82,7 +82,7 @@
           --text-2xl: 1.125rem;
         }
       }
-    </style>
+{{style}}    </style>
   </head>
   <body style="width: 100vw; min-height: 100vh; overflow-x: hidden; overflow-y: auto;">
     <div
@@ -98,13 +98,13 @@
             padding: 1rem;
         "
         >
-{{if not .Page.DisableBackgroundGrid}}
+
       <div
         style="
           position: absolute;
           inset: 0;
-          background-image: linear-gradient(to right, {{or .Page.Colors.GridColor "var(--border)"}} 1px, transparent 1px),
-            linear-gradient(to bottom, {{or .Page.Colors.GridColor "var(--border)"}} 1px, transparent 1px);
+          background-image: linear-gradient(to right, var(--border) 1px, transparent 1px),
+            linear-gradient(to bottom, var(--border) 1px, transparent 1px);
           background-size: 40px 40px;
           opacity: 0.6;
           pointer-events: none;
@@ -119,26 +119,26 @@
           display: flex;
           align-items: center;
           justify-content: center;
-          background: {{or .Page.Colors.Background "var(--background)"}};
+          background: var(--background);
           mask-image: radial-gradient(ellipse at center, transparent 20%, black);
           -webkit-mask-image: radial-gradient(ellipse at center, transparent 20%, black);
           pointer-events: none;
         "
       ></div>
-{{end}}
+
 
 <div
   style="
     position: relative;
     z-index: 10;
     border: 2px solid var(--border);
-    background: {{or .Page.Colors.CardBackground "var(--background)"}};
+    background: var(--background);
     padding: 1.5rem;
     max-width: 42rem;
     width: 100%;
   "
 >
-    {{if not .Page.DisableCornerDecorations}}
+    
         <!-- Corner decorations -->
         <div
           style="
@@ -184,14 +184,14 @@
             border-bottom: 4px solid var(--corner-border);
             border-right: 4px solid var(--corner-border);
           "
-        ></div>{{end}}
+        ></div>
 
         <div style="text-align: center; margin-bottom: 1.5rem;">
           <div style="margin-bottom: 1.5rem;">
             <div
               style="
                 display: inline-block;
-                border: 2px solid {{if .Page.DisableTitleBorder}}transparent{{else}}{{or .Page.Colors.TitleBorder "var(--destructive)"}}{{end}};
+                border: 2px solid var(--destructive);
                 padding: 0.375rem 1rem;
               "
             >
@@ -199,7 +199,7 @@
                 style="
                   font-size: var(--text-6xl);
                   font-weight: var(--font-weight-semibold);
-                  color: {{or .Page.Colors.TitleColor "var(--foreground)"}};
+                  color: var(--foreground);
                   letter-spacing: -0.02em;
                   margin: 0;
                 "
@@ -259,7 +259,7 @@
                 word-break: break-all;
                 "
             >
-                {{.Code}}
+                {{code}}
             </span>
             </div>
 
@@ -273,7 +273,7 @@
               text-wrap: pretty;
             "
           >
-            {{if .Description}}{{.Description}}{{else}}We encountered an unexpected error. Please try again or return to the home page. If you're a developer, you can find <a href='https://better-auth.com/docs/reference/errors/{{.CodeURL}}' target='_blank' rel="noopener noreferrer" style='color: var(--foreground); text-decoration: underline;'>more information about the error</a>.{{end}}
+            {{description}}
           </p>
         </div>
 
@@ -307,7 +307,7 @@
             </div>
           </a>
           <a
-            href="https://better-auth.com/docs/reference/errors/{{.CodeURL}}?askai=What%20does%20the%20error%20code%20{{.CodeURL}}%20mean%3F"
+            href="https://better-auth.com/docs/reference/errors/{{code-url}}?askai=What%20does%20the%20error%20code%20{{code-url}}%20mean%3F"
             target="_blank"
             rel="noopener noreferrer"
             style="

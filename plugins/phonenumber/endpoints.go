@@ -10,7 +10,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
 )
 
-// SignInInput is the input of Plugin.SignIn.
+// SignInInput is the input of API.SignIn.
 type SignInInput struct {
 	PhoneNumber string `json:"phoneNumber" doc:"Phone number to sign in. Eg: \"+1234567890\""`
 	Password    string `json:"password" doc:"Password to use for sign in."`
@@ -19,29 +19,23 @@ type SignInInput struct {
 	RememberMe *bool `json:"rememberMe" doc:"Remember the session. Eg: true"`
 }
 
-// SignInResult is the output of Plugin.SignIn.
-type SignInResult struct {
-	Token string                 `json:"token"`
-	User  *betterauth.PublicUser `json:"user"`
-}
-
-// SendCodeInput is the input of Plugin.SendCode.
+// SendCodeInput is the input of API.SendCode.
 type SendCodeInput struct {
 	PhoneNumber string `json:"phoneNumber" doc:"Phone number to send OTP. Eg: \"+1234567890\""`
 }
 
-// SendCodeResult is the output of Plugin.SendCode.
+// SendCodeResult is the output of API.SendCode.
 type SendCodeResult struct {
 	Message string `json:"message"`
 }
 
-// ConsumeCodeInput is the input of Plugin.ConsumeCode.
+// ConsumeCodeInput is the input of API.ConsumeCode.
 type ConsumeCodeInput struct {
 	PhoneNumber string `json:"phoneNumber" doc:"Phone number to verify. Eg: \"+1234567890\""`
 	Code        string `json:"code" doc:"OTP code. Eg: \"123456\""`
 }
 
-// VerifyInput is the input of Plugin.Verify.
+// VerifyInput is the input of API.Verify.
 type VerifyInput struct {
 	PhoneNumber string `json:"phoneNumber" doc:"Phone number to verify. Eg: \"+1234567890\""`
 	Code        string `json:"code" doc:"OTP code. Eg: \"123456\""`
@@ -53,7 +47,7 @@ type VerifyInput struct {
 	Extra map[string]any `json:",embed" check:"record"`
 }
 
-// VerifyResult is the output of Plugin.Verify.
+// VerifyResult is the output of API.Verify.
 type VerifyResult struct {
 	Status bool `json:"status" doc:"Indicates if the verification was successful"`
 	// Token is that of the session, or nil with DisableSession.
@@ -61,12 +55,12 @@ type VerifyResult struct {
 	User  *betterauth.PublicUser `json:"user" doc:"User object with phone number details, null if no user is created or found"`
 }
 
-// RequestPasswordResetInput is the input of Plugin.RequestPasswordReset.
+// RequestPasswordResetInput is the input of API.RequestPasswordReset.
 type RequestPasswordResetInput struct {
 	PhoneNumber string `json:"phoneNumber"`
 }
 
-// ResetPasswordInput is the input of Plugin.ResetPassword.
+// ResetPasswordInput is the input of API.ResetPassword.
 type ResetPasswordInput struct {
 	Code        string `json:"otp" doc:"The one time password to reset the password. Eg: \"123456\""`
 	PhoneNumber string `json:"phoneNumber" doc:"The phone number to the account which intends to reset the password for. Eg: \"+1234567890\""`
@@ -79,7 +73,7 @@ func resetIdentifier(number string) string  { return "phone-number-reset-" + num
 
 // find returns the user with a number, or db.ErrNotFound.
 func (p *Plugin) find(ctx context.Context, number string) (*betterauth.User, error) {
-	u, err := p.auth.DB().First[betterauth.User](ctx, db.Eq(numberColumn, number))
+	u, err := p.Auth().DB().First[betterauth.User](ctx, db.Eq(numberColumn, number))
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +93,7 @@ func (p *Plugin) checkNumber(ctx context.Context, number string) error {
 	if err != nil || ok {
 		return err
 	}
-	return ErrInvalidPhoneNumber.With(http.StatusBadRequest)
+	return ErrInvalidPhoneNumber.WithStatus(http.StatusBadRequest)
 }
 
 // issue returns a new code, or "" if a hook does not let it be stored.
@@ -114,13 +108,13 @@ func (p *Plugin) issue(ctx context.Context, identifier string) (string, error) {
 func refusal(err error) error {
 	switch {
 	case errors.Is(err, otp.ErrNotFound):
-		return ErrCodeNotFound.With(http.StatusBadRequest)
+		return ErrCodeNotFound.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrExpired):
-		return ErrCodeExpired.With(http.StatusBadRequest)
+		return ErrCodeExpired.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrTooManyAttempts):
-		return ErrTooManyAttempts.With(http.StatusForbidden)
+		return ErrTooManyAttempts.WithStatus(http.StatusForbidden)
 	case errors.Is(err, otp.ErrTaken), errors.Is(err, otp.ErrWrong):
-		return ErrInvalidCode.With(http.StatusBadRequest)
+		return ErrInvalidCode.WithStatus(http.StatusBadRequest)
 	}
 	return err
 }
@@ -133,9 +127,9 @@ func (p *Plugin) verifyElsewhere(ctx context.Context, identifier string, m Messa
 		return err
 	}
 	if !ok {
-		return ErrInvalidCode.With(http.StatusBadRequest)
+		return ErrInvalidCode.WithStatus(http.StatusBadRequest)
 	}
-	return p.auth.Verifications.Delete(ctx, identifier)
+	return p.Auth().Verifications.Delete(ctx, identifier)
 }
 
 func (p *Plugin) spend(ctx context.Context, m Message) error {
@@ -145,12 +139,12 @@ func (p *Plugin) spend(ctx context.Context, m Message) error {
 	return refusal(p.codes.Spend(ctx, verifyIdentifier(m.PhoneNumber), m.Code))
 }
 
-func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (*SignInResult, error) {
+func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (betterauth.SignInResult, error) {
 	if err := p.checkNumber(ctx, in.PhoneNumber); err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	if err := p.auth.CheckPasswordLength(ctx, in.Password); err != nil {
-		return nil, err
+	if err := p.Auth().CheckPasswordLength(ctx, in.Password); err != nil {
+		return betterauth.SignInResult{}, err
 	}
 	id := "" // no user has it, so the check below fails, but takes as long as others
 	user, err := p.find(ctx, in.PhoneNumber)
@@ -158,31 +152,33 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 	case err == nil:
 		id = user.ID
 	case !errors.Is(err, db.ErrNotFound):
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
 	if user != nil && p.config.RequireVerification && !Verified(user) {
-		return nil, p.refuseUnverified(ctx, in.PhoneNumber)
+		return betterauth.SignInResult{}, p.refuseUnverified(ctx, in.PhoneNumber)
 	}
-	if err := p.auth.ConfirmPassword(ctx, id, in.Password); errors.Is(err, betterauth.ErrInvalidPassword) {
-		p.auth.Logger().WarnContext(ctx, "Invalid phone number or password")
-		if account, err := p.auth.Accounts.Credential(ctx, id); err == nil && account.Password == nil {
-			return nil, ErrUnexpected.With(http.StatusUnauthorized)
+	if err := p.Auth().ConfirmPassword(ctx, id, in.Password); errors.Is(err, betterauth.ErrInvalidPassword) {
+		p.Auth().Logger().WarnContext(ctx, "Invalid phone number or password")
+		if account, err := p.Auth().Accounts.Credential(ctx, id); err == nil && account.Password == nil {
+			return betterauth.SignInResult{}, ErrUnexpected.WithStatus(http.StatusUnauthorized)
 		}
-		return nil, ErrInvalidNumberOrPassword.With(http.StatusUnauthorized)
+		return betterauth.SignInResult{}, ErrInvalidNumberOrPassword.WithStatus(http.StatusUnauthorized)
 	} else if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	session, err := r.SignIn(ctx, user, in.RememberMe != nil && !*in.RememberMe)
+	session, err := r.SignIn(ctx, user, betterauth.SignInOptions{
+		Method: betterauth.MethodPhoneNumber, Password: true, Temporary: betterauth.SwitchOf(in.RememberMe != nil && !*in.RememberMe),
+	})
 	if errors.Is(err, betterauth.ErrFailedToCreateSession) {
-		return nil, betterauth.ErrFailedToCreateSession.With(http.StatusUnauthorized)
+		return betterauth.SignInResult{}, betterauth.ErrFailedToCreateSession.WithStatus(http.StatusUnauthorized)
 	}
 	if errors.Is(err, betterauth.ErrInvalidPassword) {
-		return nil, ErrInvalidNumberOrPassword.With(http.StatusUnauthorized)
+		return betterauth.SignInResult{}, ErrInvalidNumberOrPassword.WithStatus(http.StatusUnauthorized)
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	return &SignInResult{Token: session.Token, User: p.auth.PublicUser(user)}, nil
+	return betterauth.SignInResult{Token: session.Token, User: p.Auth().PublicUser(user)}, nil
 }
 
 // refuseUnverified sends a code for a number that is not verified yet and
@@ -193,20 +189,20 @@ func (p *Plugin) refuseUnverified(ctx context.Context, number string) error {
 		return err
 	}
 	if code == "" {
-		return betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+		return betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 	}
 	if p.config.Send != nil {
-		p.auth.AfterCommit(ctx, "phone number code", func(ctx context.Context) error {
+		p.Auth().AfterCommit(ctx, "phone number code", func(ctx context.Context) error {
 			return p.config.Send(ctx, Message{PhoneNumber: number, Code: code})
 		})
 	}
-	return ErrNotVerified.With(http.StatusUnauthorized)
+	return ErrNotVerified.WithStatus(http.StatusUnauthorized)
 }
 
 func (p *Plugin) sendCode(ctx context.Context, _ *betterauth.Request, in *SendCodeInput) (SendCodeResult, error) {
 	if p.config.Send == nil {
-		p.auth.Logger().WarnContext(ctx, "sendOTP not implemented, set phonenumber.Config.Send")
-		return SendCodeResult{}, ErrSendNotImplemented.With(http.StatusNotImplemented)
+		p.Auth().Logger().WarnContext(ctx, "sendOTP not implemented, set phonenumber.Config.Send")
+		return SendCodeResult{}, ErrSendNotImplemented.WithStatus(http.StatusNotImplemented)
 	}
 	if err := p.checkNumber(ctx, in.PhoneNumber); err != nil {
 		return SendCodeResult{}, err
@@ -216,13 +212,13 @@ func (p *Plugin) sendCode(ctx context.Context, _ *betterauth.Request, in *SendCo
 		return SendCodeResult{}, err
 	}
 	if code == "" {
-		return SendCodeResult{}, betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+		return SendCodeResult{}, betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 	}
 	send := func(ctx context.Context) error {
 		return p.config.Send(ctx, Message{PhoneNumber: in.PhoneNumber, Code: code})
 	}
-	if p.auth.Config().Advanced.RunInBackground {
-		p.auth.Background(ctx, "phone number code", send)
+	if p.Auth().Config().Advanced.RunInBackground {
+		p.Auth().Background(ctx, "phone number code", send)
 	} else if err := send(ctx); err != nil {
 		return SendCodeResult{}, err
 	}
@@ -256,11 +252,11 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 			return nil, err
 		}
 	}
-	res := &VerifyResult{Status: true, User: p.auth.PublicUser(user)}
+	res := &VerifyResult{Status: true, User: p.Auth().PublicUser(user)}
 	if in.DisableSession {
 		return res, nil
 	}
-	session, err := r.SignIn(ctx, user, false)
+	session, err := r.SignIn(ctx, user, betterauth.SignInOptions{Method: betterauth.MethodPhoneNumber})
 	if err != nil {
 		return nil, err
 	}
@@ -269,9 +265,9 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 }
 
 func (p *Plugin) store(ctx context.Context, id string, set db.Patch) (*betterauth.User, error) {
-	user, err := p.auth.Users.Update(ctx, id, set)
+	user, err := p.Auth().Users.Update(ctx, id, set)
 	if errors.Is(err, betterauth.ErrCancelWrite) || errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.ErrFailedToUpdateUser.With(http.StatusInternalServerError)
+		return nil, betterauth.ErrFailedToUpdateUser.WithStatus(http.StatusInternalServerError)
 	}
 	return user, err
 }
@@ -282,13 +278,13 @@ func (p *Plugin) updateNumber(ctx context.Context, r *betterauth.Request, number
 	// cached must not change it. A transient session is not in the store, and its
 	// credential was checked with this request.
 	if s := r.Session(); s == nil || !r.IsTransient(&s.Session) {
-		if err := betterauth.RequireStoredSession(ctx, r); err != nil {
-			return nil, betterauth.ErrUserNotFound.With(http.StatusUnauthorized).Because(err)
+		if err := betterauth.NeedStoredSession(ctx, r); err != nil {
+			return nil, betterauth.ErrUserNotFound.WithStatus(http.StatusUnauthorized).Because(err)
 		}
 	}
 	session := r.Session()
-	exists := ErrPhoneNumberExists.With(http.StatusBadRequest)
-	if n, err := p.auth.DB().Count[betterauth.User](ctx, db.Eq(numberColumn, number)); err != nil {
+	exists := ErrPhoneNumberExists.WithStatus(http.StatusBadRequest)
+	if n, err := p.Auth().DB().Count[betterauth.User](ctx, db.Eq(numberColumn, number)); err != nil {
 		return nil, err
 	} else if n > 0 {
 		return nil, exists
@@ -305,14 +301,14 @@ func (p *Plugin) updateNumber(ctx context.Context, r *betterauth.Request, number
 			return nil, err
 		}
 	}
-	return &VerifyResult{Status: true, Token: &session.Session.Token, User: p.auth.PublicUser(user)}, nil
+	return &VerifyResult{Status: true, Token: &session.Session.Token, User: p.Auth().PublicUser(user)}, nil
 }
 
 func (p *Plugin) signUp(ctx context.Context, in *VerifyInput) (*betterauth.User, error) {
 	if p.config.SignUp == nil {
-		return nil, ErrPhoneNumberUnknown.With(http.StatusBadRequest)
+		return nil, ErrPhoneNumberUnknown.WithStatus(http.StatusBadRequest)
 	}
-	columns, err := p.auth.DB().ExtraColumns[betterauth.User]()
+	columns, err := p.Auth().DB().ExtraColumns[betterauth.User]()
 	if err != nil {
 		return nil, err
 	}
@@ -325,9 +321,9 @@ func (p *Plugin) signUp(ctx context.Context, in *VerifyInput) (*betterauth.User,
 	if p.config.SignUp.Name != nil {
 		user.Name = p.config.SignUp.Name(in.PhoneNumber)
 	}
-	err = p.auth.Users.Create(ctx, user, betterauth.ProvisioningSource{Method: "phone-number"})
+	err = p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodPhoneNumber})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return nil, betterauth.ErrFailedToCreateUser.With(http.StatusInternalServerError)
+		return nil, betterauth.ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 	}
 	return user, err
 }
@@ -347,7 +343,7 @@ func (p *Plugin) requestPasswordReset(ctx context.Context, _ *betterauth.Request
 	if user == nil || code == "" || p.config.SendReset == nil || p.config.RequireVerification && !Verified(user) {
 		return done, nil
 	}
-	p.auth.AfterCommit(ctx, "password reset code", func(ctx context.Context) error {
+	p.Auth().AfterCommit(ctx, "password reset code", func(ctx context.Context) error {
 		return p.config.SendReset(ctx, Message{PhoneNumber: in.PhoneNumber, Code: code})
 	})
 	return done, nil
@@ -355,7 +351,7 @@ func (p *Plugin) requestPasswordReset(ctx context.Context, _ *betterauth.Request
 
 func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *ResetPasswordInput) (betterauth.StatusResult, error) {
 	none := betterauth.StatusResult{}
-	if err := p.auth.CheckNewPassword(ctx, in.NewPassword); err != nil {
+	if err := p.Auth().CheckNewPassword(ctx, in.NewPassword); err != nil {
 		return none, err
 	}
 	identifier := resetIdentifier(in.PhoneNumber)
@@ -368,7 +364,7 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 		err = p.verifyElsewhere(ctx, identifier, Message{PhoneNumber: in.PhoneNumber, Code: in.Code})
 	} else if err = p.codes.Check(ctx, identifier, in.Code); errors.Is(err, betterauth.ErrCancelWrite) {
 		// The code is gone, so spending it would fail.
-		err = betterauth.Status(http.StatusInternalServerError, "Unable to complete OTP verification")
+		err = betterauth.StatusError(http.StatusInternalServerError, "Unable to complete OTP verification")
 	}
 	if err != nil {
 		return none, refusal(err)
@@ -376,21 +372,21 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 	user, err := p.find(ctx, in.PhoneNumber)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
-		return none, ErrUnexpected.With(http.StatusBadRequest)
+		return none, ErrUnexpected.WithStatus(http.StatusBadRequest)
 	case err != nil:
 		return none, err
 	case p.config.RequireVerification && !Verified(user):
 		// The number does not prove that the account belongs to the caller.
-		return none, ErrPendingVerification.With(http.StatusBadRequest)
+		return none, ErrPendingVerification.WithStatus(http.StatusBadRequest)
 	}
-	hash, err := p.auth.Hasher().Hash(ctx, in.NewPassword)
+	hash, err := p.Auth().Hasher().Hash(ctx, in.NewPassword)
 	if err != nil {
 		return none, err
 	}
-	if err := p.auth.ResetPassword(ctx, user.ID, hash, spend); err != nil {
+	if err := p.Auth().ResetPassword(ctx, user.ID, hash, spend); err != nil {
 		return none, err
 	}
-	if done := p.auth.Config().EmailPassword.OnPasswordReset; done != nil {
+	if done := p.Auth().Config().EmailPassword.OnPasswordReset; done != nil {
 		if err := done(ctx, user); err != nil {
 			return none, err
 		}

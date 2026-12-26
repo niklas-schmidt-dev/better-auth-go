@@ -39,7 +39,7 @@ func (p *Plugin) load(ctx context.Context, c *configuration, entry string, where
 			return nil, db.ErrNotFound
 		}
 	}
-	k, err := p.auth.DB().First[Key](ctx, where)
+	k, err := p.Auth().DB().First[Key](ctx, where)
 	if err != nil {
 		return nil, err
 	}
@@ -94,8 +94,8 @@ func (p *Plugin) repaired(ctx context.Context, c *configuration, k *Key) *Key {
 	}
 	k.Metadata = old.value
 	if c.Storage != SecondaryStorage {
-		if _, err := p.auth.DB().UpdateAll[Key](ctx, db.Patch{"metadata": k.Metadata}, db.Eq("id", k.ID)); err != nil {
-			p.auth.Logger().WarnContext(ctx, "failed to repair the metadata of an API key", "id", k.ID, "error", err)
+		if _, err := p.Auth().DB().UpdateAll[Key](ctx, db.Patch{"metadata": k.Metadata}, db.Eq("id", k.ID)); err != nil {
+			p.Auth().Logger().WarnContext(ctx, "failed to repair the metadata of an API key", "id", k.ID, "error", err)
 		}
 	}
 	return k
@@ -105,10 +105,10 @@ func (p *Plugin) repaired(ctx context.Context, c *configuration, k *Key) *Key {
 func (p *Plugin) create(ctx context.Context, c *configuration, k *Key) error {
 	if c.Storage == SecondaryStorage {
 		var err error
-		if k.ID, err = p.auth.DB().NewID[Key](); err != nil {
+		if k.ID, err = p.Auth().DB().NewID[Key](); err != nil {
 			return err
 		}
-	} else if err := p.auth.DB().Insert(ctx, k); err != nil {
+	} else if err := p.Auth().DB().Insert(ctx, k); err != nil {
 		return err
 	}
 	if c.kv == nil {
@@ -191,7 +191,7 @@ func (p *Plugin) remove(ctx context.Context, c *configuration, k *Key) error {
 			return err
 		}
 	}
-	_, err := p.auth.DB().Delete[Key](ctx, db.Eq("id", k.ID))
+	_, err := p.Auth().DB().Delete[Key](ctx, db.Eq("id", k.ID))
 	return err
 }
 
@@ -205,7 +205,7 @@ func (p *Plugin) change(ctx context.Context, c *configuration, id string, set db
 			return nil
 		})
 	}
-	k, err := p.auth.DB().Update[Key](ctx, set, db.Eq("id", id))
+	k, err := p.Auth().DB().Update[Key](ctx, set, db.Eq("id", id))
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func (p *Plugin) ids(ctx context.Context, c *configuration, owner string) ([]str
 	}
 	var ids []string
 	if err := jsonx.Unmarshal([]byte(text), &ids); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "secondary storage holds a malformed list of API keys")
+		p.Auth().Logger().ErrorContext(ctx, "secondary storage holds a malformed list of API keys")
 		return nil, nil
 	}
 	return ids, nil
@@ -285,7 +285,7 @@ func (p *Plugin) owned(ctx context.Context, c *configuration, owner string, orde
 	if order.by != "" {
 		where = append(where, order.query())
 	}
-	keys, err := p.auth.DB().Find[Key](ctx, where...)
+	keys, err := p.Auth().DB().Find[Key](ctx, where...)
 	if err != nil {
 		return nil, err
 	}

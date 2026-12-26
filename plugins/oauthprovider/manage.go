@@ -45,7 +45,7 @@ func (p *Plugin) authorizeClient(ctx context.Context, r *betterauth.Request, s *
 	switch {
 	case s == nil:
 		return bare(http.StatusUnauthorized)
-	case r.Header == nil:
+	case r.Trusted():
 		return bare(http.StatusBadRequest)
 	case p.config.AuthorizeClient == nil:
 		if action == actionConfigureScopes {
@@ -207,7 +207,7 @@ func (p *Plugin) getClientPrelogin(ctx context.Context, _ *betterauth.Request, i
 		return nil, bare(http.StatusBadRequest)
 	}
 	q := netx.ParseQuery(text(in.Query))
-	if !verifyQuery(p.auth.Keys(), q) {
+	if !verifyQuery(p.Auth().Keys(), q) {
 		return nil, Error(http.StatusUnauthorized, "invalid_signature", "")
 	}
 	if id, _ := q.Get("client_id"); id != in.ClientID {
@@ -231,7 +231,7 @@ func (p *Plugin) listClients(ctx context.Context, r *betterauth.Request, _ *bett
 			of = db.Eq("referenceId", owner)
 		}
 	}
-	rows, err := p.auth.DB().Find[Client](ctx, of)
+	rows, err := p.Auth().DB().Find[Client](ctx, of)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +349,7 @@ func (p *Plugin) changeClient(ctx context.Context, r *betterauth.Request, c *Cli
 	if src != discovered { // there it says when the document was read
 		set["updatedAt"] = seconds()
 	}
-	updated, err := p.auth.DB().Update[Client](ctx, set, db.Eq("clientId", c.ClientID))
+	updated, err := p.Auth().DB().Update[Client](ctx, set, db.Eq("clientId", c.ClientID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, Error(http.StatusInternalServerError, codeInvalidClient, "unable to update client")
 	}
@@ -400,7 +400,7 @@ func (p *Plugin) rotateSecret(ctx context.Context, r *betterauth.Request, in *Cl
 	if err != nil {
 		return nil, err
 	}
-	updated, err := p.auth.DB().Update[Client](ctx, db.Patch{"clientSecret": stored, "updatedAt": seconds()}, db.Eq("clientId", c.ClientID))
+	updated, err := p.Auth().DB().Update[Client](ctx, db.Patch{"clientSecret": stored, "updatedAt": seconds()}, db.Eq("clientId", c.ClientID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, Error(http.StatusInternalServerError, codeInvalidClient, "unable to update client")
 	}
@@ -417,7 +417,7 @@ func (p *Plugin) deleteClient(ctx context.Context, r *betterauth.Request, in *Cl
 	if err != nil {
 		return none, err
 	}
-	_, err = p.auth.DB().Delete[Client](ctx, db.Eq("clientId", c.ClientID))
+	_, err = p.Auth().DB().Delete[Client](ctx, db.Eq("clientId", c.ClientID))
 	return none, err
 }
 
@@ -469,7 +469,7 @@ func (p *Plugin) rotateKeys(ctx context.Context, r *betterauth.Request, in *Rota
 		return nil, err
 	}
 	// Only if the keys are still those the assertion was checked with.
-	_, err = p.auth.DB().Update[Client](ctx, db.Patch{"jwks": keys, "updatedAt": time.Now()}, db.Eq("clientId", c.ClientID), db.Eq("jwks", *c.Keys))
+	_, err = p.Auth().DB().Update[Client](ctx, db.Patch{"jwks": keys, "updatedAt": time.Now()}, db.Eq("clientId", c.ClientID), db.Eq("jwks", *c.Keys))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, Error(http.StatusConflict, codeInvalidRequest, "client keys changed while rotating; retry with a fresh client assertion")
 	}
@@ -535,7 +535,7 @@ func (p *Plugin) adminSession(ctx context.Context, r *betterauth.Request, action
 }
 
 func (p *Plugin) findResource(ctx context.Context, identifier string) (*Resource, error) {
-	res, err := p.auth.DB().First[Resource](ctx, db.Eq("identifier", identifier))
+	res, err := p.Auth().DB().First[Resource](ctx, db.Eq("identifier", identifier))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, notFound("resource " + identifier + " not found")
 	}
@@ -559,7 +559,7 @@ func (p *Plugin) createResource(ctx context.Context, r *betterauth.Request, in *
 	if in.Name != nil {
 		row.Name = *in.Name
 	}
-	err := p.auth.DB().Insert(ctx, row)
+	err := p.Auth().DB().Insert(ctx, row)
 	if errors.Is(err, db.ErrUnique) {
 		return nil, badRequest(codeInvalidRequest, "resource "+in.Identifier+" already exists")
 	}
@@ -574,7 +574,7 @@ func (p *Plugin) listResources(ctx context.Context, r *betterauth.Request, _ *be
 	if err := p.adminSession(ctx, r, "list", ""); err != nil {
 		return nil, err
 	}
-	return p.auth.DB().Find[Resource](ctx)
+	return p.Auth().DB().Find[Resource](ctx)
 }
 
 func (p *Plugin) getResource(ctx context.Context, r *betterauth.Request, in *ResourcePath) (*Resource, error) {
@@ -610,7 +610,7 @@ func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *
 	if in.Disabled != nil {
 		set["disabled"] = *in.Disabled
 	}
-	res, err := p.auth.DB().Update[Resource](ctx, set, db.Eq("identifier", identifier))
+	res, err := p.Auth().DB().Update[Resource](ctx, set, db.Eq("identifier", identifier))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, notFound("resource " + identifier + " not found")
 	}
@@ -628,7 +628,7 @@ func (p *Plugin) deleteResource(ctx context.Context, r *betterauth.Request, in *
 	if err := p.adminSession(ctx, r, "delete", identifier); err != nil {
 		return nil, err
 	}
-	n, err := p.auth.DB().Delete[Resource](ctx, db.Eq("identifier", identifier))
+	n, err := p.Auth().DB().Delete[Resource](ctx, db.Eq("identifier", identifier))
 	p.resources.forget(identifier)
 	if err == nil && n == 0 {
 		err = notFound("resource " + identifier + " not found")
@@ -653,7 +653,7 @@ func (p *Plugin) linkResource(ctx context.Context, r *betterauth.Request, in *Re
 	if _, err := p.findResource(ctx, identifier); err != nil {
 		return nil, err
 	}
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	if _, err := conn.First[Client](ctx, db.Eq("clientId", clientID)); errors.Is(err, db.ErrNotFound) {
 		return nil, notFound("client " + clientID + " not found")
 	} else if err != nil {
@@ -680,7 +680,7 @@ func (p *Plugin) unlinkResource(ctx context.Context, r *betterauth.Request, in *
 	if err := p.adminSession(ctx, r, "unlink", identifier); err != nil {
 		return nil, err
 	}
-	if _, err := p.auth.DB().Delete[ClientResource](ctx, db.Eq("clientId", clientID), db.Eq("resourceId", identifier)); err != nil {
+	if _, err := p.Auth().DB().Delete[ClientResource](ctx, db.Eq("clientId", clientID), db.Eq("resourceId", identifier)); err != nil {
 		return nil, err
 	}
 	return &UnlinkResult{Unlinked: true}, nil

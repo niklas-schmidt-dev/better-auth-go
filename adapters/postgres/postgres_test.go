@@ -60,7 +60,7 @@ func newSQL(tb testing.TB) *sql.DB {
 func TestConformance(t *testing.T) {
 	t.Parallel()
 	mode := func(m pgx.QueryExecMode) func(*testing.T, db.Schema) db.Opener {
-		return func(t *testing.T, _ db.Schema) db.Opener { return postgres.New(newPoolMode(t, m)) }
+		return func(t *testing.T, _ db.Schema) db.Opener { return postgres.New(newPoolMode(t, m), postgres.Options{}) }
 	}
 	for name, opener := range map[string]func(t *testing.T, schema db.Schema) db.Opener{
 		"pgx": mode(pgx.QueryExecModeCacheStatement),
@@ -68,11 +68,11 @@ func TestConformance(t *testing.T) {
 		"pgx describe": mode(pgx.QueryExecModeCacheDescribe),
 		"pgx exec":     mode(pgx.QueryExecModeExec),
 		"pgx simple":   mode(pgx.QueryExecModeSimpleProtocol),
-		"sql":          func(t *testing.T, _ db.Schema) db.Opener { return postgres.NewSQL(newSQL(t)) },
+		"sql":          func(t *testing.T, _ db.Schema) db.Opener { return postgres.NewSQL(newSQL(t), postgres.Options{}) },
 		"WithSchema": func(t *testing.T, _ db.Schema) db.Opener {
 			pool, name := newPool(t), sqldbtest.Name()
 			t.Cleanup(func() { dropSchema(t, pool, name) })
-			return postgres.New(pool, postgres.WithSchema(name))
+			return postgres.New(pool, postgres.Options{Schema: name})
 		},
 		"schema in table names": func(t *testing.T, schema db.Schema) db.Opener {
 			pool, name := newPool(t), sqldbtest.Name()
@@ -83,7 +83,7 @@ func TestConformance(t *testing.T) {
 			for _, table := range schema {
 				table.Name = name + "." + table.Name
 			}
-			return postgres.New(pool)
+			return postgres.New(pool, postgres.Options{})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -99,14 +99,69 @@ func TestConformance(t *testing.T) {
 
 func TestQueries(t *testing.T) {
 	t.Parallel()
-	sqldbtest.TestQueries(t, postgres.New(newPool(t)))
+	sqldbtest.TestQueries(t, postgres.New(newPool(t), postgres.Options{}))
+}
+
+func TestPool(t *testing.T) { // not parallel: it counts goroutines
+	config := newPool(t).Config()
+	config.MinConns = 0
+	for name, open := range map[string]func(pool *pgxpool.Pool) sqldbtest.Pool{
+		"pgx": func(pool *pgxpool.Pool) sqldbtest.Pool {
+			return sqldbtest.Pool{Opener: postgres.New(pool, postgres.Options{}), InUse: func() int { return int(pool.Stat().AcquiredConns()) }, Close: pool.Close}
+		},
+		"sql": func(pool *pgxpool.Pool) sqldbtest.Pool {
+			database := stdlib.OpenDBFromPool(pool)
+			p := sqldbtest.SQLPool(database, postgres.NewSQL(database, postgres.Options{}))
+			p.Close = func() { database.Close(); pool.Close() }
+			return p
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sqldbtest.TestPool(t, func(t *testing.T, conns int) sqldbtest.Pool {
+				config := config.Copy()
+				config.MaxConns = int32(conns)
+				pool, err := pgxpool.NewWithConfig(t.Context(), config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(t.Context(), "DROP TABLE IF EXISTS badge, login, app_people"); err != nil {
+					t.Fatal(err)
+				}
+				return open(pool)
+			})
+		})
+	}
+}
+
+func TestSchemaChange(t *testing.T) {
+	t.Parallel()
+	for name, open := range map[string]func(pool *pgxpool.Pool) db.Opener{
+		"pgx": func(pool *pgxpool.Pool) db.Opener { return postgres.New(pool, postgres.Options{}) },
+		"sql": func(pool *pgxpool.Pool) db.Opener {
+			return postgres.NewSQL(stdlib.OpenDBFromPool(pool), postgres.Options{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := newPool(t)
+			exec := func(ctx context.Context, query string) error {
+				_, err := pool.Exec(ctx, query)
+				return err
+			}
+			sqldbtest.TestSchemaChange(t, sqldbtest.Database{Opener: open(pool), Exec: exec},
+				[]string{"ALTER TABLE thing ADD COLUMN extra text"},
+				[]string{"ALTER TABLE thing ALTER COLUMN amount TYPE bigint, ALTER COLUMN label TYPE varchar(200)"},
+				[]string{"DROP TABLE thing", "CREATE TABLE thing (extra text, amount integer, label text, id text primary key)"},
+			)
+		})
+	}
 }
 
 func TestMigrations(t *testing.T) {
 	t.Parallel()
 	sqldbtest.TestMigrations(t, "postgres", func(t *testing.T) sqldbtest.Database {
 		pool := newPool(t)
-		return sqldbtest.Database{Opener: postgres.New(pool), Exec: func(ctx context.Context, query string) error {
+		return sqldbtest.Database{Opener: postgres.New(pool, postgres.Options{}), Exec: func(ctx context.Context, query string) error {
 			_, err := pool.Exec(ctx, query)
 			return err
 		}}
@@ -114,6 +169,6 @@ func TestMigrations(t *testing.T) {
 }
 
 func Benchmark(b *testing.B) {
-	b.Run("pgx", func(b *testing.B) { sqldbtest.Benchmark(b, postgres.New(newPool(b))) })
-	b.Run("sql", func(b *testing.B) { sqldbtest.Benchmark(b, postgres.NewSQL(newSQL(b))) })
+	b.Run("pgx", func(b *testing.B) { sqldbtest.Benchmark(b, postgres.New(newPool(b), postgres.Options{})) })
+	b.Run("sql", func(b *testing.B) { sqldbtest.Benchmark(b, postgres.NewSQL(newSQL(b), postgres.Options{})) })
 }

@@ -68,7 +68,7 @@ func TestDiscoveryRetry(t *testing.T) {
 		if _, ok := srv.Provider("plain"); !ok {
 			t.Error("the other provider is missing")
 		}
-		srv.SignedIn(t) // the server works
+		srv.SignIn(t) // the server works
 
 		for range 2 {
 			if err := trySignIn(t, srv, "acme"); !errors.Is(err, betterauth.ErrProviderNotFound) {
@@ -166,8 +166,11 @@ func TestDiscoveryDocument(t *testing.T) {
 			if ok && p.Policy().Issuer != test.issuer {
 				t.Errorf("issuer %q, want %q", p.Policy().Issuer, test.issuer)
 			}
-			if ok && oauth.SupportsIDToken(p) != (test.issuer != "" && test.document["jwks_uri"] != nil || name == "complete" || strings.HasPrefix(name, "no endpoints but") || strings.HasPrefix(name, "no token endpoint but")) {
-				t.Errorf("accepts ID tokens: %t", oauth.SupportsIDToken(p))
+			if !ok {
+				return
+			}
+			if err := oauth.VerifyIDToken(t.Context(), p, "token", ""); errors.Is(err, oauth.ErrIDTokenNotSupported) == (test.issuer != "" && test.document["jwks_uri"] != nil || name == "complete" || strings.HasPrefix(name, "no endpoints but") || strings.HasPrefix(name, "no token endpoint but")) {
+				t.Errorf("ID tokens: %v", err)
 			}
 		})
 	}

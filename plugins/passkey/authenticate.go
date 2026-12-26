@@ -9,14 +9,14 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// VerifyAuthenticationInput is the input of Plugin.VerifyAuthentication.
+// VerifyAuthenticationInput is the input of API.VerifyAuthentication.
 type VerifyAuthenticationInput struct {
 	// Response is the credential in its JSON form.
 	Response map[string]any `json:"response"`
 }
 
 func (p *Plugin) verifyAuthentication(ctx context.Context, r *betterauth.Request, in *VerifyAuthenticationInput) (*betterauth.GetSessionResult, error) {
-	failed := ErrAuthenticationFailed.With(http.StatusBadRequest)
+	failed := ErrAuthenticationFailed.WithStatus(http.StatusBadRequest)
 	origins, err := p.origins(r, reportedOrigin(in.Response))
 	if err != nil {
 		return nil, err
@@ -29,9 +29,9 @@ func (p *Plugin) verifyAuthentication(ctx context.Context, r *betterauth.Request
 		return nil, err
 	}
 	id, _ := in.Response["id"].(string)
-	pk, err := p.auth.DB().First[Passkey](ctx, db.Eq("credentialID", id))
+	pk, err := p.Auth().DB().First[Passkey](ctx, db.Eq("credentialID", id))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, ErrNotFound.With(http.StatusUnauthorized)
+		return nil, ErrNotFound.WithStatus(http.StatusUnauthorized)
 	}
 	if err != nil {
 		return nil, err
@@ -39,16 +39,16 @@ func (p *Plugin) verifyAuthentication(ctx context.Context, r *betterauth.Request
 
 	s, err := p.signIn(ctx, r, in.Response, pk, p.expectation(r, c, origins))
 	if errors.Is(err, errSignature) {
-		return nil, ErrAuthenticationFailed.With(http.StatusUnauthorized)
+		return nil, ErrAuthenticationFailed.WithStatus(http.StatusUnauthorized)
 	}
 	if _, public := errors.AsType[*betterauth.Error](err); err != nil && !public {
-		p.auth.Logger().ErrorContext(ctx, "failed to verify a passkey", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to verify a passkey", "error", err)
 		return nil, failed.Because(err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &betterauth.GetSessionResult{Session: p.auth.PublicSession(&s.Session), User: p.auth.PublicUser(&s.User)}, nil
+	return &betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)}, nil
 }
 
 func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, response map[string]any, pk *Passkey, want *expectation) (*betterauth.SessionUser, error) {
@@ -67,17 +67,17 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, response map
 	if data.Counter == 0 {
 		smaller = db.Eq("counter", 0)
 	}
-	if _, err := p.auth.DB().Update[Passkey](ctx, db.Patch{"counter": int64(data.Counter)}, db.Eq("id", pk.ID), smaller); err != nil {
+	if _, err := p.Auth().DB().Update[Passkey](ctx, db.Patch{"counter": int64(data.Counter)}, db.Eq("id", pk.ID), smaller); err != nil {
 		return nil, err
 	}
-	u, err := p.auth.Users.Get(ctx, pk.UserID)
+	u, err := p.Auth().Users.Get(ctx, pk.UserID)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.Status(http.StatusInternalServerError, "User not found")
+		return nil, betterauth.StatusError(http.StatusInternalServerError, "User not found")
 	}
 	if err != nil {
 		return nil, err
 	}
-	s, err := p.newSession(ctx, u)
+	s, err := p.newSession(ctx, u, betterauth.MethodPasskey)
 	if err != nil {
 		return nil, err
 	}

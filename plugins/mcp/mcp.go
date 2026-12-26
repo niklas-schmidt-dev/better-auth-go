@@ -66,7 +66,6 @@ type Plugin struct {
 
 	resource     string
 	metadataPath string // of the resource; the document is also at the root
-	auth         *betterauth.Auth
 	started      bool
 	err          error
 }
@@ -104,11 +103,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.err != nil {
 		return p.err
 	}
-	p.auth = reg.Auth()
 	if err := p.Plugin.Register(reg); err != nil {
 		return err
 	}
-	reg.OnRequest(p.serveMetadata) // after the provider, whose documents have other paths
+	reg.Wrap(p.serveMetadata) // after the provider, whose documents have other paths
 	reg.OnInit(func(context.Context) error { p.started = true; return nil })
 	return nil
 }
@@ -159,16 +157,23 @@ func (p *Plugin) ProtectedResource(ctx context.Context) (*oauthprovider.Resource
 	return p.ResourceMetadata(ctx, m)
 }
 
-func (p *Plugin) serveMetadata(ctx context.Context, req *http.Request) (*http.Request, *betterauth.Response, error) {
-	path := req.URL.EscapedPath()
-	if p.auth.Config().Advanced.IgnoreTrailingSlash {
-		path = strings.TrimRight(path, "/")
-	}
-	if path != pathMetadata && path != p.metadataPath {
-		return nil, nil, nil
-	}
-	res, err := oauthprovider.MetadataResponse(req.Method, func() (any, error) { return p.ProtectedResource(ctx) })
-	return nil, res, err
+func (p *Plugin) serveMetadata(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		path := req.URL.EscapedPath()
+		if p.Auth().Config().Advanced.IgnoreTrailingSlash {
+			path = strings.TrimRight(path, "/")
+		}
+		if path != pathMetadata && path != p.metadataPath {
+			next.ServeHTTP(w, req)
+			return
+		}
+		res, err := oauthprovider.MetadataResponse(req.Method, func() (any, error) { return p.ProtectedResource(req.Context()) })
+		if err != nil {
+			p.Auth().ServeError(w, req, err)
+			return
+		}
+		res.ServeHTTP(w, req)
+	})
 }
 
 // Protect lets only requests with an access token for the MCP server reach next,

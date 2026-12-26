@@ -19,7 +19,7 @@ func TestCovers(t *testing.T) {
 		{[]string{"*.example.com"}, "auth.example.com", true}, {[]string{"*"}, "example.com", true},
 		{[]string{"example.com", "auth.example.com"}, "example.com", false}, {[]string{"*.badexample.com"}, "example.com", false},
 	} {
-		if got := covers(&betterauth.DynamicBaseURL{AllowedHosts: tt.hosts}, tt.rpID); got != tt.want {
+		if got := covers(&betterauth.DynamicBaseURLConfig{AllowedHosts: tt.hosts}, tt.rpID); got != tt.want {
 			t.Errorf("covers(%q, %q) = %t", tt.hosts, tt.rpID, got)
 		}
 	}

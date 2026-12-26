@@ -98,7 +98,7 @@ func (s *server) samlInput(config, changes object) object {
 // register adds a provider as the test user.
 func (s *server) register(t *testing.T, in object) *betterauthtest.Client {
 	t.Helper()
-	owner := s.SignedIn(t)
+	owner := s.SignIn(t)
 	owner.Post(t, "/sso/register", in).Want(t, 200)
 	return owner
 }
@@ -167,7 +167,7 @@ func (s *server) provider(t *testing.T, id string) *sso.Provider {
 // insert stores an OpenID Connect provider of the test user without the API.
 func (s *server) insert(t *testing.T, p *sso.Provider, c *sso.OIDCConfig) {
 	t.Helper()
-	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,9 @@ func newProbe(t *testing.T) (*probe, func(*betterauth.Config)) {
 	}
 	t.Cleanup(func() { _ = pool.Close() })
 	p := &probe{selecting: new(func(string) error), inserting: new(func(string) error)}
-	return p, func(c *betterauth.Config) { c.Database = opened{sqlite.New(pool, sqlite.WithoutTransactions()), p} }
+	return p, func(c *betterauth.Config) {
+		c.Database = opened{sqlite.New(pool, sqlite.Options{DisableTransactions: true}), p}
+	}
 }
 
 type opened struct {

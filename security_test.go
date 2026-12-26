@@ -11,7 +11,6 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
-	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
 // TestVerifiedAddressRace lets an attacker switch to the address of a victim
@@ -66,7 +65,9 @@ func TestVerifiedAddressRace(t *testing.T) {
 	t.Run("verification link during the change", func(t *testing.T) {
 		t.Parallel()
 		a := setup(t, func(a *attack) betterauth.DatabaseHooks {
-			return betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{BeforeUpdate: func(_ context.Context, set db.Patch) error {
+			return betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{BeforeUpdate: func(_ context.Context, u *betterauth.Update[betterauth.User]) error {
+				set := u.Set
+
 				if set["email"] == victim {
 					during(a)
 				}
@@ -119,7 +120,7 @@ func TestVerifiedAddressRace(t *testing.T) {
 	t.Run("change during a sign-in with a provider", func(t *testing.T) {
 		t.Parallel()
 		a := setup(t, func(a *attack) betterauth.DatabaseHooks {
-			return betterauth.DatabaseHooks{Account: betterauth.Hooks[betterauth.Account]{BeforeUpdate: func(context.Context, db.Patch) error {
+			return betterauth.DatabaseHooks{Account: betterauth.Hooks[betterauth.Account]{BeforeUpdate: func(context.Context, *betterauth.Update[betterauth.Account]) error {
 				during(a)
 				return nil
 			}}}
@@ -147,16 +148,15 @@ func TestRateLimitLongKeys(t *testing.T) {
 	}
 	before, padding := heap(), strings.Repeat("x", 1<<20)
 	const n = 300
-	rule := betterauth.RateLimitRule{Window: time.Minute, Max: 1}
 	for i := range n {
-		if ok, _, err := limiter.Allow(t.Context(), "1.2.3.4|/"+padding+strconv.Itoa(i), rule); !ok || err != nil {
+		if ok, _, err := limiter.Allow(t.Context(), "1.2.3.4|/"+padding+strconv.Itoa(i), 1, time.Minute); !ok || err != nil {
 			t.Fatalf("%d: %v, %v", i, ok, err)
 		}
 	}
 	if after := heap(); after > before+n<<19 {
 		t.Errorf("%d counters hold %d MB", n, (after-before)>>20)
 	}
-	if ok, _, _ := limiter.Allow(t.Context(), "1.2.3.4|/"+padding+"0", rule); ok {
+	if ok, _, _ := limiter.Allow(t.Context(), "1.2.3.4|/"+padding+"0", 1, time.Minute); ok {
 		t.Error("the request was not counted")
 	}
 	runtime.KeepAlive(limiter)
@@ -203,7 +203,7 @@ func TestPasswordResetRace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, err := srv.Sessions.ByUser(t.Context(), u.ID, true)
+		list, err := srv.Sessions.ByUser(t.Context(), u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

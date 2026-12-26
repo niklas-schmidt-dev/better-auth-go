@@ -16,7 +16,7 @@ import (
 // instance of the server sees them.
 func (p *Plugin) replays() oauth.ReplayStore {
 	return oauth.NewReservationReplayStore(func(ctx context.Context, identifier, value string, expiresAt time.Time) (bool, error) {
-		return p.auth.Verifications.Reserve(ctx, betterauth.Reservation{Identifier: identifier, Value: value, ExpiresAt: expiresAt})
+		return p.Auth().Verifications.Reserve(ctx, betterauth.Reservation{Identifier: identifier, Value: value, ExpiresAt: expiresAt})
 	})
 }
 

@@ -23,8 +23,8 @@ func Example() {
 
 	auth, err := betterauth.New(ctx, betterauth.Config{
 		BaseURL:       "https://example.com",
-		Database:      postgres.New(pool),
-		EmailPassword: betterauth.EmailPassword{Enabled: true},
+		Database:      postgres.New(pool, postgres.Options{}),
+		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true},
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -36,17 +36,17 @@ func Example() {
 }
 
 // WithSchema keeps the tables apart from those of the application.
-func ExampleWithSchema() {
+func ExampleOptions() {
 	pool, err := pgxpool.New(context.Background(), os.Getenv("DATABASE_URL"))
 	if err != nil {
 		log.Fatal(err)
 	}
-	_ = betterauth.Config{Database: postgres.New(pool, postgres.WithSchema("auth"))}
+	_ = betterauth.Config{Database: postgres.New(pool, postgres.Options{Schema: "auth"})}
 }
 
 // Open creates the pool as well.
 func ExampleOpen() {
-	database, err := postgres.Open(os.Getenv("DATABASE_URL"))
+	database, err := postgres.Open(os.Getenv("DATABASE_URL"), postgres.Options{})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func ExampleOpen() {
 // adapter except the one for memory supports it.
 func Example_migration() {
 	ctx := context.Background()
-	database, err := postgres.Open(os.Getenv("DATABASE_URL"))
+	database, err := postgres.Open(os.Getenv("DATABASE_URL"), postgres.Options{})
 	if err != nil {
 		log.Fatal(err)
 	}

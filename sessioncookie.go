@@ -29,8 +29,8 @@ type sessionCookies struct {
 func (a *Auth) newSessionCookies(s cookie.Scheme) *sessionCookies {
 	c := &a.config.Session
 	return &sessionCookies{
-		token: s.New("session_token", c.ExpiresIn), data: s.New("session_data", c.CookieCache.MaxAge),
-		remember: s.New("dont_remember", 0), account: s.New("account_data", c.CookieCache.MaxAge),
+		token: s.New("session_token", c.ExpiresIn), data: s.New("session_data", c.CookieCache.ExpiresIn),
+		remember: s.New("dont_remember", 0), account: s.New("account_data", c.CookieCache.ExpiresIn),
 		state: s.New("oauth_state", 0),
 	}
 }
@@ -44,7 +44,7 @@ func (r *Request) cookieScheme() (cookie.Scheme, bool) {
 		return a.cookies, false
 	}
 	s := a.cookies
-	if !cc.Secure && !cc.Insecure {
+	if cc.Secure == Auto {
 		s.Secure = strings.HasPrefix(r.baseURL, "https://")
 	}
 	if cc.Domain == "" {
@@ -80,22 +80,29 @@ func (r *Request) setCookies(cookies []cookie.Cookie) error {
 // Temporary reports whether the current session ends with the browser, because
 // the user did not want to be remembered.
 func (r *Request) Temporary() bool {
+	return r.temporary.Or(r.remembersNot())
+}
+
+// SetTemporary replaces the choice whether to remember the user for the cookies
+// that are set from here on.
+func (r *Request) SetTemporary(temporary bool) { r.temporary = SwitchOf(temporary) }
+
+// remembersNot reports whether the browser has the cookie of a temporary session.
+func (r *Request) remembersNot() bool {
 	_, temporary := r.SignedCookie(r.sessionCookies().remember.Name)
 	return temporary
 }
 
-// StartSession sets the session cookies for s and records it as the new session
-// of the request. Without remember the choice of the current session is kept.
-func (r *Request) StartSession(ctx context.Context, s *SessionUser, remember ...bool) error {
+// StartSession gives a session to the browser: it sets the session cookies and
+// records it as the [Request.NewSession]. That is the last step of a sign-in whose
+// session [Sessions.Create] or [OAuthFlow.SignIn] has stored. It also renews the
+// cookies when the current session or its user has changed.
+func (r *Request) StartSession(ctx context.Context, s *SessionUser) error {
 	if r.IsTransient(&s.Session) {
 		return nil
 	}
 	c := r.sessionCookies()
-	was := r.Temporary()
-	temporary := was
-	if len(remember) > 0 {
-		temporary = !remember[0]
-	}
+	temporary := r.signInOf(s.Session.Token).Temporary.Or(r.Temporary())
 	token := c.token
 	token.Value, token.MaxAge = s.Session.Token, r.auth.config.Session.ExpiresIn
 	if temporary {
@@ -110,7 +117,7 @@ func (r *Request) StartSession(ctx context.Context, s *SessionUser, remember ...
 		if err := r.SetSignedCookie(marker); err != nil {
 			return err
 		}
-	} else if was {
+	} else if r.remembersNot() {
 		// It would keep the new session from being extended.
 		if err := r.ExpireCookie(c.remember); err != nil {
 			return err
@@ -119,7 +126,7 @@ func (r *Request) StartSession(ctx context.Context, s *SessionUser, remember ...
 	if err := r.cacheSession(ctx, s, temporary); err != nil {
 		return err
 	}
-	r.fresh = s
+	r.SetNewSession(s)
 	return nil
 }
 
@@ -321,7 +328,8 @@ type accountCookie struct {
 
 // SetAccountCookie keeps the account of the current session in an encrypted
 // cookie. It does nothing unless AccountConfig.StoreInCookie is set.
-func (r *Request) SetAccountCookie(acc *Account) error {
+func (f OAuthFlow) SetAccountCookie(acc *Account) error {
+	r := f.r
 	if !r.auth.config.Account.StoreInCookie {
 		return nil
 	}
@@ -347,9 +355,10 @@ func (r *Request) SetAccountCookie(acc *Account) error {
 	return r.setSplit("account", c)
 }
 
-// AccountCookie returns the account that [Request.SetAccountCookie] stored, or
+// AccountCookie returns the account that [OAuthFlow.SetAccountCookie] stored, or
 // nil if there is none. The caller checks that it belongs to the user.
-func (r *Request) AccountCookie() *Account {
+func (f OAuthFlow) AccountCookie() *Account {
+	r := f.r
 	value := r.jar.GetChunked(r.sessionCookies().account.Name)
 	if value == "" {
 		return nil
@@ -385,12 +394,12 @@ func (r *Request) syncAccountCookie(userID string) error {
 	if !r.auth.config.Account.StoreInCookie || cookie.Pending(r.response, r.sessionCookies().account.Name) {
 		return nil
 	}
-	acc := r.AccountCookie()
+	acc := r.OAuth().AccountCookie()
 	if acc == nil {
 		return nil
 	}
 	if r.auth.hasDatabase && acc.UserID != userID {
 		return r.expireAccountCookie()
 	}
-	return r.SetAccountCookie(acc)
+	return r.OAuth().SetAccountCookie(acc)
 }

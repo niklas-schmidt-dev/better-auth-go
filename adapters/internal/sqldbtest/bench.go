@@ -1,6 +1,7 @@
 package sqldbtest
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -31,45 +32,79 @@ func Benchmark(b *testing.B, o db.Opener) {
 	eq := func(t *db.Table, column string, v any) []db.Cond {
 		return []db.Cond{{Column: t.Column(column), Op: db.OpEq, Value: v}}
 	}
-	b.Run("SessionWithUser", func(b *testing.B) {
-		q := &db.Select{
+	read := func(b *testing.B, dest []any) error {
+		rows, err := d.Select(b.Context(), &db.Select{
 			Table: session, Columns: session.Columns, Where: eq(session, "token", "token"), Limit: 1,
 			Join: &db.Join{Table: user, Left: session.Column("userId"), Right: user.Column("id"), Columns: user.Columns},
+		})
+		if err != nil {
+			return err
 		}
-		dest := destinations(append(append([]*db.Column{}, session.Columns...), user.Columns...))
+		if !rows.Next() {
+			return errors.New("no row")
+		}
+		return errors.Join(rows.Scan(dest...), rows.Close())
+	}
+	both := append(append([]*db.Column{}, session.Columns...), user.Columns...)
+	b.Run("SessionWithUser", func(b *testing.B) {
+		dest := destinations(both)
 		b.ReportAllocs()
 		for b.Loop() {
-			rows, err := d.Select(b.Context(), q)
-			if err != nil {
-				b.Fatal(err)
-			}
-			if !rows.Next() {
-				b.Fatal("no row")
-			}
-			if err := rows.Scan(dest...); err != nil {
-				b.Fatal(err)
-			}
-			if err := rows.Close(); err != nil {
+			if err := read(b, dest); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
-	b.Run("UpdateOne", func(b *testing.B) {
-		q := &db.Update{
-			Table: session, One: true, Returning: session.Columns, Where: eq(session, "id", "s"),
-			Set: []db.Assign{{Column: session.Column("updatedAt"), Value: now}},
+	b.Run("SessionWithUserParallel", func(b *testing.B) {
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			dest := destinations(both)
+			for pb.Next() {
+				if err := read(b, dest); err != nil {
+					b.Error(err)
+					return
+				}
+			}
+		})
+	})
+	q := &db.Update{
+		Table: session, One: true, Returning: session.Columns, Where: eq(session, "id", "s"),
+		Set: []db.Assign{{Column: session.Column("updatedAt"), Value: now}},
+	}
+	dest := destinations(session.Columns)
+	update := func(b *testing.B, d db.Driver) {
+		rows, _, err := d.Update(b.Context(), q)
+		if err != nil {
+			b.Fatal(err)
 		}
-		dest := destinations(session.Columns)
+		if !rows.Next() {
+			b.Fatal("no row")
+		}
+		if err := rows.Scan(dest...); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.Run("UpdateOne", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			rows, _, err := d.Update(b.Context(), q)
+			update(b, d)
+		}
+	})
+	// Two reads and a write, about what a sign-in does.
+	b.Run("Transaction", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			tx, err := d.Begin(b.Context())
 			if err != nil {
 				b.Fatal(err)
 			}
-			if !rows.Next() {
-				b.Fatal("no row")
+			for _, t := range []*db.Table{user, session} {
+				if n, err := tx.Count(b.Context(), t, eq(t, "id", "s")); err != nil || n > 1 {
+					b.Fatal(n, err)
+				}
 			}
-			if err := rows.Scan(dest...); err != nil {
+			update(b, tx)
+			if err := tx.Commit(b.Context()); err != nil {
 				b.Fatal(err)
 			}
 		}

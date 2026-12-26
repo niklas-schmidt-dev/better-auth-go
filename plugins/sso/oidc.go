@@ -17,7 +17,7 @@ import (
 
 // flowError ends an OpenID Connect flow with a redirect that has this code and
 // description.
-func flowError(code, description string) *betterauth.OAuthError {
+func flowError(code betterauth.OAuthCode, description string) *betterauth.OAuthError {
 	return &betterauth.OAuthError{Code: code, Description: description}
 }
 
@@ -26,26 +26,26 @@ func invalidProvider(description string) *betterauth.OAuthError {
 }
 
 func (p *Plugin) callback(ctx context.Context, r *betterauth.Request, in *ProviderCallbackInput) (betterauth.None, error) {
-	if _, given := r.Query["state"]; !given && in.Code != "" {
+	if !r.Query.Has("state") && in.Code != "" {
 		if err := p.restart(ctx, r, in.ProviderID); err != nil {
 			return betterauth.None{}, err
 		}
 	}
-	st, err := r.LoadOAuthState(ctx, in.State, betterauth.OAuthStateOptions{})
+	st, err := r.OAuth().Load(ctx, in.State, betterauth.OAuthStateOptions{})
 	if err != nil {
-		return betterauth.None{}, r.RedirectOAuthError("", err)
+		return betterauth.None{}, r.OAuth().RedirectError("", err)
 	}
 	return betterauth.None{}, p.finish(ctx, r, in.ProviderID, st, &in.CallbackInput)
 }
 
 func (p *Plugin) sharedCallback(ctx context.Context, r *betterauth.Request, in *CallbackInput) (betterauth.None, error) {
-	st, err := r.LoadOAuthState(ctx, in.State, betterauth.OAuthStateOptions{})
+	st, err := r.OAuth().Load(ctx, in.State, betterauth.OAuthStateOptions{})
 	if err != nil {
-		return betterauth.None{}, r.RedirectOAuthError("", err)
+		return betterauth.None{}, r.OAuth().RedirectError("", err)
 	}
 	ref := parseReference(st.ServerData[referenceKey])
 	if ref == nil {
-		return betterauth.None{}, r.RedirectOAuthError(st.ErrorURL, flowError("invalid_state", "missing_sso_provider_reference"))
+		return betterauth.None{}, r.OAuth().RedirectError(st.ErrorURL, flowError("invalid_state", "missing_sso_provider_reference"))
 	}
 	return betterauth.None{}, p.finish(ctx, r, ref.ProviderID, st, in)
 }
@@ -66,7 +66,7 @@ func (p *Plugin) restart(ctx context.Context, r *betterauth.Request, providerID 
 		return nil
 	}
 	if c, err = p.complete(ctx, r, provider, c); err != nil {
-		p.auth.Logger().ErrorContext(ctx, "cannot start a flow for a user the provider has sent", "provider", providerID, "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "cannot start a flow for a user the provider has sent", "provider", providerID, "error", err)
 		return nil
 	}
 	target, err := p.authorizationURL(ctx, r, provider, c, &betterauth.OAuthState{}, oauth.AuthorizationRequest{})
@@ -95,16 +95,16 @@ func (p *Plugin) finish(ctx context.Context, r *betterauth.Request, providerID s
 // spaces instead of underscores here, as in the TypeScript server.
 func (p *Plugin) redirectError(ctx context.Context, r *betterauth.Request, st *betterauth.OAuthState, err error) error {
 	if e, ok := errors.AsType[*betterauth.OAuthError](err); ok && e.Description == "" {
-		err = flowError(e.Text(), "")
+		err = flowError(betterauth.OAuthCode(e.Text()), "")
 	} else if ok && e.Err != nil {
-		p.auth.Logger().ErrorContext(ctx, "sign-in with an SSO provider failed", "error", e)
+		p.Auth().Logger().ErrorContext(ctx, "sign-in with an SSO provider failed", "error", e)
 	}
-	return r.RedirectOAuthError(st.ErrorURL, err)
+	return r.OAuth().RedirectError(st.ErrorURL, err)
 }
 
 func (p *Plugin) authenticateOIDC(ctx context.Context, r *betterauth.Request, providerID string, st *betterauth.OAuthState, in *CallbackInput) (*betterauth.ExternalSession, error) {
 	if in.Code == "" || in.Error != "" {
-		return nil, flowError(cmp.Or(in.Error, "invalid_request"), cmp.Or(in.ErrorDescription, in.Error, "authorization_code_not_found"))
+		return nil, flowError(betterauth.OAuthCode(cmp.Or(in.Error, "invalid_request")), cmp.Or(in.ErrorDescription, in.Error, "authorization_code_not_found"))
 	}
 	provider, err := p.find(ctx, providerID, protocolOIDC)
 	if err != nil {
@@ -383,11 +383,11 @@ func (p *Plugin) signInClaims(ctx context.Context, r *betterauth.Request, provid
 	s, err := p.authenticate(ctx, r, &authentication{
 		protocol: protocolOIDC, provider: provider, reference: ref,
 		signIn: betterauth.ExternalSignIn{
-			Identity:      betterauth.NewExternalIdentity(provider.ProviderID, &profile, tokens),
-			CallbackURL:   st.CallbackURL,
-			DisableSignUp: p.config.DisableImplicitSignUp && !st.RequestSignUp,
-			UpdateUser:    c.OverrideUserInfo,
-			Source:        betterauth.ProvisioningSource{Method: "sso-oidc"},
+			Identity:       betterauth.NewExternalIdentity(provider.ProviderID, &profile, tokens),
+			CallbackURL:    st.CallbackURL,
+			DisableSignUp:  p.config.DisableImplicitSignUp && !st.RequestSignUp,
+			UpdateUserInfo: c.OverrideUserInfo,
+			Source:         betterauth.ProvisioningSource{Method: betterauth.MethodOIDC},
 		},
 		identity: Identity{
 			Account: IdentityKey{Issuer: cmp.Or(stringOf(idToken, "iss"), provider.Issuer), AccountID: profile.Subject},

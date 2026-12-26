@@ -44,7 +44,7 @@ func passwordReset(t *testing.T, srv *betterauthtest.Instance, token, password s
 // passwordWorks tells whether the test user can sign in with a password.
 func passwordWorks(t *testing.T, srv *betterauthtest.Instance, password string) bool {
 	t.Helper()
-	r := srv.Client().Post(t, "/sign-in/email", signInBody(betterauthtest.TestUser.Email, password))
+	r := srv.Client().Post(t, "/sign-in/email", signInBody(betterauthtest.TestUser().Email, password))
 	if r.Status != http.StatusOK {
 		r.WantError(t, http.StatusUnauthorized, betterauth.ErrInvalidEmailOrPassword)
 	}
@@ -59,7 +59,7 @@ func passwordSignedIn(t *testing.T, c *betterauthtest.Client) bool {
 func TestRequestPasswordReset(t *testing.T) {
 	t.Parallel()
 	const message = "If this email exists in our system, check your email for the reset link"
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 
 	t.Run("mails a link", func(t *testing.T) {
 		t.Parallel()
@@ -123,7 +123,7 @@ func TestRequestPasswordReset(t *testing.T) {
 func TestResetPasswordLink(t *testing.T) {
 	t.Parallel()
 	srv, mails := passwordServer(t)
-	token := passwordRequestReset(t, srv, mails, betterauthtest.TestUser.Email)
+	token := passwordRequestReset(t, srv, mails, betterauthtest.TestUser().Email)
 	for name, tt := range map[string]struct{ path, want string }{
 		"relative page":       {token + "?callbackURL=/reset", "http://localhost:3000/reset?token=" + token},
 		"page with a query":   {token + "?callbackURL=" + url.QueryEscape("/reset?a=1&token=x#top"), "http://localhost:3000/reset?a=1&token=" + token + "#top"},
@@ -152,13 +152,13 @@ func TestResetPasswordLink(t *testing.T) {
 
 func TestResetPassword(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 
 	t.Run("changes the password once", func(t *testing.T) {
 		t.Parallel()
 		var reset betterauthtest.Recorder[*betterauth.User]
 		srv, mails := passwordServer(t, func(c *betterauth.Config) { c.EmailPassword.OnPasswordReset = reset.Record })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		u := signUpUser(t, srv, user.Email)
 		if _, err := srv.DB().Update[betterauth.Account](t.Context(), db.Patch{"updatedAt": time.Now().Add(-time.Hour)}, db.Eq("userId", u.ID)); err != nil {
 			t.Fatal(err)
@@ -266,7 +266,7 @@ func TestResetPasswordFailures(t *testing.T) {
 	broken := errors.New("unavailable")
 	setup := func(t *testing.T, configure ...func(*betterauth.Config)) (srv *betterauthtest.Instance, browser *betterauthtest.Client, token string) {
 		srv, mails := passwordServer(t, append(configure, func(c *betterauth.Config) { c.EmailPassword.RevokeSessionsOnReset = true })...)
-		return srv, srv.SignedIn(t), passwordRequestReset(t, srv, mails, betterauthtest.TestUser.Email)
+		return srv, srv.SignIn(t), passwordRequestReset(t, srv, mails, betterauthtest.TestUser().Email)
 	}
 
 	t.Run("nothing fails", func(t *testing.T) {
@@ -290,7 +290,7 @@ func TestResetPasswordFailures(t *testing.T) {
 		})
 		fail = true
 		passwordReset(t, srv, token, "new-password").Want(t, http.StatusInternalServerError)
-		if passwordWorks(t, srv, "new-password") || !passwordWorks(t, srv, betterauthtest.TestUser.Password) || !passwordSignedIn(t, browser) {
+		if passwordWorks(t, srv, "new-password") || !passwordWorks(t, srv, betterauthtest.TestUser().Password) || !passwordSignedIn(t, browser) {
 			t.Error("the failure has left traces")
 		}
 		fail = false
@@ -310,10 +310,10 @@ func TestResetPasswordFailures(t *testing.T) {
 	t.Run("password cannot be stored", func(t *testing.T) {
 		t.Parallel()
 		srv, browser, token := setup(t, func(c *betterauth.Config) {
-			c.DatabaseHooks.Account.BeforeUpdate = func(context.Context, db.Patch) error { return broken }
+			c.DatabaseHooks.Account.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Account]) error { return broken }
 		})
 		passwordReset(t, srv, token, "new-password").Want(t, http.StatusInternalServerError)
-		if !passwordSignedIn(t, browser) || !passwordWorks(t, srv, betterauthtest.TestUser.Password) {
+		if !passwordSignedIn(t, browser) || !passwordWorks(t, srv, betterauthtest.TestUser().Password) {
 			t.Error("the failure has left traces")
 		}
 	})
@@ -321,13 +321,13 @@ func TestResetPasswordFailures(t *testing.T) {
 		t.Parallel()
 		srv, browser, token := setup(t, func(c *betterauth.Config) {
 			c.Database, c.SecondaryStorage, c.Session.StoreInDatabase = passwordNoTransactions{memory.New()}, db.NewMemoryKV(), true
-			c.DatabaseHooks.Account.BeforeUpdate = func(context.Context, db.Patch) error { return broken }
+			c.DatabaseHooks.Account.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Account]) error { return broken }
 		})
 		passwordReset(t, srv, token, "new-password").Want(t, http.StatusInternalServerError)
 		if passwordSignedIn(t, browser) {
 			t.Error("a cached session is still valid")
 		}
-		if !passwordWorks(t, srv, betterauthtest.TestUser.Password) {
+		if !passwordWorks(t, srv, betterauthtest.TestUser().Password) {
 			t.Error("the old password is gone")
 		}
 	})
@@ -357,7 +357,7 @@ func TestVerifyPassword(t *testing.T) {
 	t.Parallel()
 	h := &passwordCounter{}
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.EmailPassword.Hasher = h })
-	signedIn := betterauth.WithHeader(srv.SignedIn(t).Header())
+	signedIn := betterauth.WithHeader(srv.SignIn(t).Header())
 	verify := func(password string, opts ...betterauth.CallOption) error {
 		res, err := srv.API.VerifyPassword.Call(t.Context(), betterauth.VerifyPasswordInput{Password: password}, opts...)
 		if err == nil && !res.Status {
@@ -365,11 +365,11 @@ func TestVerifyPassword(t *testing.T) {
 		}
 		return err
 	}
-	if err := verify(betterauthtest.TestUser.Password, signedIn); err != nil {
+	if err := verify(betterauthtest.TestUser().Password, signedIn); err != nil {
 		t.Error(err)
 	}
 	passwordWantError(t, verify("wrong-password", signedIn), http.StatusBadRequest, betterauth.ErrInvalidPassword)
-	passwordWantStatus(t, verify(betterauthtest.TestUser.Password, betterauth.WithHeader(http.Header{})), http.StatusUnauthorized)
+	passwordWantStatus(t, verify(betterauthtest.TestUser().Password, betterauth.WithHeader(http.Header{})), http.StatusUnauthorized)
 	before := h.work()
 	passwordWantError(t, verify(strings.Repeat("x", 129), signedIn), http.StatusBadRequest, betterauth.ErrPasswordTooLong)
 	if h.work() != before {
@@ -394,12 +394,12 @@ func passwordWantError(t *testing.T, err error, status int, want *betterauth.Err
 func TestSetPassword(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	set := func(password string) error {
 		_, err := srv.API.SetPassword.Call(t.Context(), betterauth.SetPasswordInput{NewPassword: password}, betterauth.WithHeader(browser.Header()))
 		return err
 	}
-	u := signUpUser(t, srv, betterauthtest.TestUser.Email)
+	u := signUpUser(t, srv, betterauthtest.TestUser().Email)
 	account, err := srv.Accounts.Credential(t.Context(), u.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -433,7 +433,7 @@ func TestSetPassword(t *testing.T) {
 
 func TestChangePassword(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	change := func(t *testing.T, c *betterauthtest.Client, current, next string, revoke bool) *betterauthtest.Reply {
 		t.Helper()
 		return c.Post(t, "/change-password", map[string]any{"currentPassword": current, "newPassword": next, "revokeOtherSessions": revoke})
@@ -446,7 +446,7 @@ func TestChangePassword(t *testing.T) {
 	t.Run("keeps the sessions", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t)
-		browser, other := srv.SignedIn(t), srv.SignedIn(t)
+		browser, other := srv.SignIn(t), srv.SignIn(t)
 		u := signUpUser(t, srv, user.Email)
 		if _, err := srv.DB().Update[betterauth.Account](t.Context(), db.Patch{"updatedAt": time.Now().Add(-time.Hour)}, db.Eq("userId", u.ID)); err != nil {
 			t.Fatal(err)
@@ -478,14 +478,14 @@ func TestChangePassword(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				srv := betterauthtest.New(t, configure)
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				before := browser.Clone()
 				got := change(t, browser, user.Password, "new-password", true).Want(t, http.StatusOK).Decode[reply](t)
 				now := browser.Get(t, "/get-session").Want(t, http.StatusOK).Decode[*betterauth.SessionUser](t)
 				if got.Token == nil || now == nil || now.Session.Token != *got.Token {
 					t.Fatalf("token %v, session %+v", got.Token, now)
 				}
-				sessions, err := srv.Sessions.ByUser(t.Context(), now.User.ID, true)
+				sessions, err := srv.Sessions.ByUser(t.Context(), now.User.ID)
 				if err != nil || len(sessions) != 1 || sessions[0].Token != *got.Token {
 					t.Errorf("sessions %+v, %v", sessions, err)
 				}
@@ -507,7 +507,7 @@ func TestChangePassword(t *testing.T) {
 				h.Session.BeforeDelete = func(context.Context, *betterauth.Session) error { return fail() }
 			},
 			"password cannot be stored": func(h *betterauth.DatabaseHooks, fail func() error) {
-				h.Account.BeforeUpdate = func(context.Context, db.Patch) error { return fail() }
+				h.Account.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Account]) error { return fail() }
 			},
 			"session cannot be created": func(h *betterauth.DatabaseHooks, fail func() error) {
 				h.Session.BeforeCreate = func(context.Context, *betterauth.Session) error { return fail() }
@@ -532,7 +532,7 @@ func TestChangePassword(t *testing.T) {
 						return nil
 					})
 				})
-				browser := srv.SignedIn(t)
+				browser := srv.SignIn(t)
 				failing = true
 				r := change(t, browser, user.Password, "new-password", true).Want(t, http.StatusInternalServerError)
 				if failing = false; len(r.Cookies()) > 0 {
@@ -549,7 +549,7 @@ func TestChangePassword(t *testing.T) {
 		kv := signUpBrokenKV{db.NewMemoryKV(), new(atomic.Bool)}
 		kv.works.Store(true)
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.SecondaryStorage = kv })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		kv.works.Store(false)
 		change(t, browser, user.Password, "new-password", true).Want(t, http.StatusInternalServerError)
 		kv.works.Store(true)
@@ -560,7 +560,7 @@ func TestChangePassword(t *testing.T) {
 	t.Run("user without a password", func(t *testing.T) {
 		t.Parallel()
 		srv := betterauthtest.New(t)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		if err := srv.Accounts.DeleteByUser(t.Context(), signUpUser(t, srv, user.Email).ID); err != nil {
 			t.Fatal(err)
 		}
@@ -570,7 +570,7 @@ func TestChangePassword(t *testing.T) {
 		t.Parallel()
 		h := &passwordCounter{}
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.EmailPassword.Hasher = h })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		before := h.work()
 		change(t, browser, strings.Repeat("x", 129), "new-password", false).WantError(t, http.StatusBadRequest, betterauth.ErrPasswordTooLong)
 		change(t, browser, user.Password, strings.Repeat("x", 129), false).WantError(t, http.StatusBadRequest, betterauth.ErrPasswordTooLong)
@@ -582,7 +582,7 @@ func TestChangePassword(t *testing.T) {
 		t.Parallel()
 		writes := signUpCountingKV{db.NewMemoryKV(), new(atomic.Int32)}
 		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.SecondaryStorage, c.Session.StoreInDatabase = writes, true })
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		before, broken := writes.writes.Load(), errors.New("commit failed")
 		err := srv.DB().InTx(t.Context(), func(ctx context.Context) error {
 			_, err := srv.API.ChangePassword.Call(ctx, betterauth.ChangePasswordInput{CurrentPassword: user.Password, NewPassword: "new-password", RevokeOtherSessions: true}, betterauth.WithHeader(browser.Header()))
@@ -602,7 +602,7 @@ func TestPasswordPolicy(t *testing.T) {
 	t.Parallel()
 	h := &passwordCounter{}
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.EmailPassword.Hasher = h })
-	with := signUpUser(t, srv, betterauthtest.TestUser.Email).ID
+	with := signUpUser(t, srv, betterauthtest.TestUser().Email).ID
 	without := betterauth.User{Name: "s", Email: "social@test.com"}
 	if err := srv.Users.Create(t.Context(), &without, betterauth.ProvisioningSource{Method: "admin"}); err != nil {
 		t.Fatal(err)
@@ -612,7 +612,7 @@ func TestPasswordPolicy(t *testing.T) {
 		ok                   bool
 		work                 int32
 	}{
-		{"right", with, betterauthtest.TestUser.Password, true, 1},
+		{"right", with, betterauthtest.TestUser().Password, true, 1},
 		{"wrong", with, "wrong-password", false, 1},
 		{"empty", with, "", false, 0},
 		{"no password account", without.ID, "wrong-password", false, 1},
@@ -628,13 +628,9 @@ func TestPasswordPolicy(t *testing.T) {
 			passwordWantError(t, err, http.StatusBadRequest, betterauth.ErrInvalidPassword)
 		}
 	}
-	for _, tt := range []struct {
-		user              string
-		allowPasswordless bool
-		want              bool
-	}{{with, false, true}, {with, true, true}, {without.ID, false, true}, {without.ID, true, false}} {
-		if got, err := srv.NeedsPassword(t.Context(), tt.user, tt.allowPasswordless); got != tt.want || err != nil {
-			t.Errorf("%+v: %v, %v", tt, got, err)
+	for user, want := range map[string]bool{with: true, without.ID: false, "nobody": false} {
+		if got, err := srv.Accounts.HasPassword(t.Context(), user); got != want || err != nil {
+			t.Errorf("%s has a password: %t, %v", user, got, err)
 		}
 	}
 }

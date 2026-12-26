@@ -67,7 +67,7 @@ func start(tb testing.TB, configure func(c *mcp.Config), opts ...options) *env {
 			o.server(bc)
 		}
 	})
-	e.user, e.app = e.SignedIn(tb), e.Client()
+	e.user, e.app = e.SignIn(tb), e.Client()
 	return e
 }
 

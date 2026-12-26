@@ -24,11 +24,18 @@ const (
 // provider (RFC 8628). Create it with [NewDeviceAuthorization].
 type DeviceAuthorization struct {
 	*deviceauthorization.Plugin
+	// API holds the endpoints, for calls from Go.
+	API DeviceAPI
+
+	provider *Plugin
+}
+
+// DeviceAPI holds the endpoints of [DeviceAuthorization].
+type DeviceAPI struct {
+	deviceauthorization.API
 	// Code replaces the endpoint of the embedded plugin with one that also
 	// accepts client credentials and resources.
 	Code *betterauth.Endpoint[DeviceCodeInput, *deviceauthorization.CodeResult]
-
-	provider *Plugin
 }
 
 // NewDeviceAuthorization lets registered clients sign users in on devices
@@ -56,18 +63,8 @@ func NewDeviceAuthorization(c deviceauthorization.Config) *DeviceAuthorization {
 		Errors: deviceErrors,
 	}
 	d.Plugin = deviceauthorization.New(c)
-	return d
-}
-
-var deviceErrors = map[int]string{http.StatusUnauthorized: "Invalid Basic client authentication"}
-
-// Register implements betterauth.Plugin.
-func (d *DeviceAuthorization) Register(reg *betterauth.Registry) error {
-	if err := d.Plugin.Register(reg); err != nil {
-		return err
-	}
-	// It has the name of the endpoint that it replaces.
-	d.Code = betterauth.NewEndpoint(betterauth.Spec{
+	d.API.API = d.Plugin.API
+	d.API.Code = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deviceCode", Methods: []string{http.MethodPost}, Path: pathDeviceCode, NoStore: true, OnInvalid: invalidDeviceRequest,
 		MediaTypes: []string{"application/json", formOnly[0]}, Optional: []string{"client_id"},
 		Doc: betterauth.Doc{
@@ -78,7 +75,17 @@ func (d *DeviceAuthorization) Register(reg *betterauth.Registry) error {
 			},
 		},
 	}, d.issueCode)
-	reg.Endpoints(d.Code)
+	return d
+}
+
+var deviceErrors = map[int]string{http.StatusUnauthorized: "Invalid Basic client authentication"}
+
+// Register implements betterauth.Plugin.
+func (d *DeviceAuthorization) Register(reg *betterauth.Registry) error {
+	if err := d.Plugin.Register(reg); err != nil {
+		return err
+	}
+	reg.Endpoint(d.API.Code) // instead of the one with the same name
 	auth := reg.Auth()
 	reg.OnInit(func(context.Context) error {
 		p, ok := Find(auth)

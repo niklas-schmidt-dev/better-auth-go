@@ -279,7 +279,7 @@ func TestSeedModes(t *testing.T) {
 	t.Parallel()
 	configured := oauthprovider.ResourceConfig{Identifier: api, Name: "Original", AccessTokenTTL: 10 * time.Minute, AllowedScopes: []string{"a", "b"}, Algorithm: jose.EdDSA}
 	run := func(t *testing.T, database db.Opener, mode oauthprovider.SeedMode, resources ...oauthprovider.ResourceConfig) *betterauthtest.Instance {
-		return betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+		return betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 			c.Database = database
 			c.Plugins = append(c.Plugins, oauthprovider.New(config{LoginPage: "/login", ConsentPage: "/consent", OpaqueTokens: true, Resources: resources, Seed: mode}))
 		})

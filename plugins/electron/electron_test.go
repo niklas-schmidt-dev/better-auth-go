@@ -61,7 +61,7 @@ type exchanged struct {
 func (s site) code(t *testing.T) (*betterauthtest.Client, string) {
 	t.Helper()
 	browser := s.Client()
-	r := browser.Post(t, "/sign-in/email"+asked(), body{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password}).Want(t, 200)
+	r := browser.Post(t, "/sign-in/email"+asked(), body{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password}).Want(t, 200)
 	code := r.Decode[transferred](t).Code
 	if code == "" {
 		t.Fatalf("no code in %s", r.Body)
@@ -119,10 +119,10 @@ func TestSignIn(t *testing.T) {
 func TestForeignTransferCookie(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
-	browser := s.SignedIn(t)
+	browser := s.SignIn(t)
 	// The session cookie has a valid signature, but is no request.
 	browser.SetCookie("better-auth.transfer_token", browser.Cookie("better-auth.session_token"))
-	r := browser.Post(t, "/sign-in/email", body{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password}).Want(t, 200)
+	r := browser.Post(t, "/sign-in/email", body{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password}).Want(t, 200)
 	got := r.Decode[transferred](t)
 	if got.Token == "" || got.Code != "" {
 		t.Errorf("%s", r.Body)
@@ -178,7 +178,7 @@ func TestExchange(t *testing.T) {
 	app := s.Client()
 	r := app.Post(t, "/electron/token", exchange(code), betterauthtest.WithHeader("Origin", "myapp:/")).Want(t, 200)
 	got := r.Decode[exchanged](t)
-	if got.User.Email != betterauthtest.TestUser.Email || got.Token == "" {
+	if got.User.Email != betterauthtest.TestUser().Email || got.Token == "" {
 		t.Errorf("%s", r.Body)
 	}
 	if strings.Contains(browser.Cookie("better-auth.session_token"), got.Token) {
@@ -203,7 +203,7 @@ func TestConcurrentExchange(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	_, code := s.code(t)
-	before, err := s.Sessions.ByUser(t.Context(), s.userID(t), true)
+	before, err := s.Sessions.ByUser(t.Context(), s.userID(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestConcurrentExchange(t *testing.T) {
 			t.Errorf("status %d", status)
 		}
 	}
-	after, err := s.Sessions.ByUser(t.Context(), s.userID(t), true)
+	after, err := s.Sessions.ByUser(t.Context(), s.userID(t))
 	if err != nil || ok != 1 || len(after) != len(before)+1 {
 		t.Errorf("%d of %v succeeded, %d sessions became %d, %v", ok, statuses, len(before), len(after), err)
 	}
@@ -231,7 +231,7 @@ func TestConcurrentExchange(t *testing.T) {
 
 func (s site) userID(t *testing.T) string {
 	t.Helper()
-	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser.Email)
+	u, err := s.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestCanceledWrites(t *testing.T) {
 func TestTransferUser(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
-	browser := s.SignedIn(t)
+	browser := s.SignIn(t)
 	r := browser.Post(t, "/electron/transfer-user"+asked(), body{"callbackURL": "https://app.example.com/callback"}).Want(t, 200)
 	got := r.Decode[transferred](t)
 	if got.URL == nil || *got.URL != "https://app.example.com/callback" || !got.Redirect || got.Code == "" {
@@ -384,7 +384,7 @@ func TestTransferUser(t *testing.T) {
 	if _, ok := r.Cookie("better-auth.electron"); !ok {
 		t.Error("no cookie for the website")
 	}
-	if got := s.Client().Post(t, "/electron/token", exchange(got.Code)).Want(t, 200).Decode[exchanged](t); got.User.Email != betterauthtest.TestUser.Email {
+	if got := s.Client().Post(t, "/electron/token", exchange(got.Code)).Want(t, 200).Decode[exchanged](t); got.User.Email != betterauthtest.TestUser().Email {
 		t.Errorf("%+v", got)
 	}
 
@@ -407,7 +407,7 @@ func TestOrigin(t *testing.T) {
 			return nil
 		}
 	})
-	in := body{"email": betterauthtest.TestUser.Email, "password": betterauthtest.TestUser.Password}
+	in := body{"email": betterauthtest.TestUser().Email, "password": betterauthtest.TestUser().Password}
 	s.Client().Post(t, "/sign-in/email", in, betterauthtest.WithHeader("Origin", "myapp:/")).Want(t, 200)
 	origins = nil
 	r := s.Client().Get(t, "/get-session", betterauthtest.WithHeader("Origin", ""), betterauthtest.WithHeader("Electron-Origin", "myapp:/")).Want(t, 200)
@@ -415,7 +415,7 @@ func TestOrigin(t *testing.T) {
 		t.Errorf("%s, origins %q", r.Body, origins)
 	}
 	// Nor does it make a refused origin acceptable.
-	browser := s.SignedIn(t)
+	browser := s.SignIn(t)
 	browser.Post(t, "/update-user", body{"name": "x"}, betterauthtest.WithHeader("Origin", "https://attacker.example"), betterauthtest.WithHeader("Electron-Origin", "myapp:/")).Want(t, 403)
 }
 
@@ -423,7 +423,7 @@ func TestConfig(t *testing.T) {
 	t.Parallel()
 	p := electron.New(electron.Config{ClientID: "desktop", CookiePrefix: "shop", CodeExpiresIn: time.Minute, RedirectCookieExpiresIn: 30 * time.Second})
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	query := "?client_id=desktop&state=abc&code_challenge=" + oauth.CodeChallenge(verifier)
 	r := browser.Post(t, "/electron/transfer-user"+query, body{}).Want(t, 200)
 	if c, ok := r.Cookie("shop.desktop"); !ok || c.MaxAge != 30*time.Second {

@@ -232,7 +232,7 @@ func TestDynamicBaseURL(t *testing.T) {
 	t.Parallel()
 	p := mcp.New(mcp.Config{Resource: resource, Provider: oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"}})
 	betterauthtest.New(t, func(c *betterauth.Config) {
-		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"*.example.com"}}
+		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"*.example.com"}}
 		c.Plugins = append(c.Plugins, jwt.New(jwt.Config{}), p)
 	})
 	if _, err := p.Protect(echo); err == nil {

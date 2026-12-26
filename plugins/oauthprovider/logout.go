@@ -79,7 +79,7 @@ func (l *logout) loadSession(ctx context.Context) error {
 	if !ok || token == "" {
 		return nil
 	}
-	s, err := l.p.auth.Sessions.Get(ctx, token)
+	s, err := l.p.Auth().Sessions.Get(ctx, token)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
 	}
@@ -91,7 +91,7 @@ func (l *logout) loadSession(ctx context.Context) error {
 }
 
 func (l *logout) failure(ctx context.Context, description string, err error) error {
-	l.p.auth.Logger().ErrorContext(ctx, "OAuth logout failed", "error", err)
+	l.p.Auth().Logger().ErrorContext(ctx, "OAuth logout failed", "error", err)
 	return Error(http.StatusInternalServerError, codeServerError, description)
 }
 
@@ -179,7 +179,7 @@ func (l *logout) withHint(ctx context.Context) (any, error) {
 	session := l.current
 	if session == nil {
 		var err error
-		session, err = l.p.auth.DB().First[betterauth.Session](ctx, db.Eq("id", sessionID))
+		session, err = l.p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", sessionID))
 		if err != nil && !errors.Is(err, db.ErrNotFound) {
 			return nil, l.failure(ctx, "Unable to read the hinted session", err)
 		}
@@ -247,7 +247,7 @@ func (l *logout) verifyHint(ctx context.Context, c *Client) string {
 // want to know, see sessionEnded.
 func (l *logout) end(ctx context.Context, s *betterauth.Session, isCurrent bool) error {
 	if s != nil {
-		if err := l.p.auth.Sessions.Delete(ctx, s.Token); err != nil {
+		if err := l.p.Auth().Sessions.Delete(ctx, s.Token); err != nil {
 			return l.failure(ctx, "Unable to complete logout", err)
 		}
 	}

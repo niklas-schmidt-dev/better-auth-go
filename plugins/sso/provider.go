@@ -395,7 +395,7 @@ func (p *Plugin) byID(ctx context.Context, id string) (*Provider, error) {
 
 // stored returns the first matching provider of the database, or nil.
 func (p *Plugin) stored(ctx context.Context, where ...db.Query) (*Provider, error) {
-	provider, err := p.auth.DB().First[Provider](ctx, where...)
+	provider, err := p.Auth().DB().First[Provider](ctx, where...)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}

@@ -14,7 +14,7 @@ import (
 // maxAttempts is the number of wrong TOTP and backup codes per sign-in.
 const maxAttempts = 5
 
-// VerifyInput is the input of Plugin.VerifyTOTP and Plugin.VerifyOTP.
+// VerifyInput is the input of API.VerifyTOTP and API.VerifyOTP.
 type VerifyInput struct {
 	Code string `json:"code" doc:"The otp code to verify. Eg: \"012345\""`
 	TrustInput
@@ -62,19 +62,19 @@ func (p *Plugin) identify(ctx context.Context, r *betterauth.Request) (*verifier
 	if s != nil {
 		return &verifier{p: p, r: r, user: &s.User, session: &s.Session}, nil
 	}
-	invalid := ErrInvalidCookie.With(http.StatusUnauthorized)
+	invalid := ErrInvalidCookie.WithStatus(http.StatusUnauthorized)
 	id, ok := r.SignedCookie(p.newChallengeCookie(r).Name)
 	if !ok {
 		return nil, invalid
 	}
-	challenge, err := p.auth.Verifications.Get(ctx, id)
+	challenge, err := p.Auth().Verifications.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) || err == nil && !challenge.ExpiresAt.After(time.Now()) {
 		return nil, invalid
 	}
 	if err != nil {
 		return nil, err
 	}
-	u, err := p.auth.Users.Get(ctx, challenge.Value)
+	u, err := p.Auth().Users.Get(ctx, challenge.Value)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, invalid
 	}
@@ -91,7 +91,7 @@ func (v *verifier) expireChallengeCookie() error {
 // finish completes the sign-in. The challenge is taken before the session is
 // created, so that it starts only one.
 func (v *verifier) finish(ctx context.Context, trustDevice bool) (*VerifyResult, error) {
-	auth := v.p.auth
+	auth := v.p.Auth()
 	if !v.signingIn() {
 		return &VerifyResult{Token: v.session.Token, User: auth.PublicUser(v.user)}, nil
 	}
@@ -100,14 +100,14 @@ func (v *verifier) finish(ctx context.Context, trustDevice bool) (*VerifyResult,
 		if err := v.expireChallengeCookie(); err != nil {
 			return nil, err
 		}
-		return nil, ErrInvalidCookie.With(http.StatusUnauthorized)
+		return nil, ErrInvalidCookie.WithStatus(http.StatusUnauthorized)
 	}
 	if err != nil {
 		return nil, err
 	}
-	session, err := v.r.SignIn(ctx, v.user, v.r.Temporary())
+	session, err := v.r.SignIn(ctx, v.user, betterauth.SignInOptions{Method: betterauth.MethodTwoFactor, Temporary: betterauth.SwitchOf(v.r.Temporary())})
 	if errors.Is(err, betterauth.ErrFailedToCreateSession) {
-		return nil, betterauth.ErrFailedToCreateSession.With(http.StatusInternalServerError).WithMessage("failed to create session")
+		return nil, betterauth.ErrFailedToCreateSession.WithStatus(http.StatusInternalServerError).WithMessage("failed to create session")
 	}
 	if err != nil {
 		return nil, err
@@ -165,13 +165,13 @@ func (v *verifier) guess(ctx context.Context, f *Factor, matches func() (bool, e
 // many attempts were used. Whoever finds none has lost a race against another
 // guess, which puts it back.
 func (v *verifier) takeAttempt(ctx context.Context) (int, error) {
-	auth := v.p.auth
+	auth := v.p.Auth()
 	counter, err := auth.Verifications.Take(ctx, attemptsOf(v.challenge.Identifier))
 	if err != nil {
 		if !errors.Is(err, db.ErrNotFound) {
 			auth.Logger().ErrorContext(ctx, "failed to read the attempts of a two-factor challenge", "error", err)
 		}
-		return 0, ErrInvalidCookie.With(http.StatusUnauthorized)
+		return 0, ErrInvalidCookie.WithStatus(http.StatusUnauthorized)
 	}
 	used, err := strconv.Atoi(counter.Value)
 	if err != nil || used < 0 {
@@ -190,13 +190,13 @@ func (v *verifier) takeAttempt(ctx context.Context) (int, error) {
 			Status: http.StatusInternalServerError, Code: "FAILED_TO_INVALIDATE_TWO_FACTOR_CHALLENGE", Message: "Failed to invalidate two-factor challenge",
 		}).Because(err)
 	}
-	return 0, ErrTooManyAttempts.With(http.StatusBadRequest)
+	return 0, ErrTooManyAttempts.WithStatus(http.StatusBadRequest)
 }
 
 // putAttempts stores the counter again. If that fails the sign-in cannot go on,
 // which is the safe outcome.
 func (v *verifier) putAttempts(ctx context.Context, used int) {
-	auth := v.p.auth
+	auth := v.p.Auth()
 	err := auth.Verifications.Create(context.WithoutCancel(ctx), &betterauth.Verification{
 		Identifier: attemptsOf(v.challenge.Identifier), Value: strconv.Itoa(used), ExpiresAt: v.challenge.ExpiresAt,
 	})
@@ -213,7 +213,7 @@ func (p *Plugin) checkLock(ctx context.Context, f *Factor) error {
 	}
 	t := time.Now()
 	if f.LockedUntil.After(t) {
-		return ErrLocked.With(http.StatusTooManyRequests)
+		return ErrLocked.WithStatus(http.StatusTooManyRequests)
 	}
 	// The condition keeps a lock that was set since the row was read.
 	return p.changeLock(ctx, db.Patch{"failedVerificationCount": 0, "lockedUntil": nil}, db.Eq("id", f.ID), db.Lte("lockedUntil", t))
@@ -226,7 +226,7 @@ func (p *Plugin) countFailure(ctx context.Context, f *Factor) error {
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx) // hanging up does not make it uncounted
-	updated, err := p.auth.DB().Update[Factor](ctx, db.Patch{"failedVerificationCount": db.Add(1)}, db.Eq("id", f.ID))
+	updated, err := p.Auth().DB().Update[Factor](ctx, db.Patch{"failedVerificationCount": db.Add(1)}, db.Eq("id", f.ID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
 	}
@@ -250,6 +250,6 @@ func (p *Plugin) unlock(ctx context.Context, f *Factor) error {
 }
 
 func (p *Plugin) changeLock(ctx context.Context, set db.Patch, where ...db.Query) error {
-	_, err := p.auth.DB().UpdateAll[Factor](ctx, set, where...)
+	_, err := p.Auth().DB().UpdateAll[Factor](ctx, set, where...)
 	return err
 }

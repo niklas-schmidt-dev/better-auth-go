@@ -84,7 +84,7 @@ func (p *Plugin) verifyKey(ctx context.Context, _ *betterauth.Request, in *Verif
 	}
 	refused, ok := errors.AsType[*betterauth.Error](err)
 	if !ok {
-		p.auth.Logger().ErrorContext(ctx, "failed to validate an API key", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "failed to validate an API key", "error", err)
 		refused = ErrInvalidKey
 	}
 	e := &VerifyError{Message: refused.Message, Code: refused.Code}
@@ -110,7 +110,7 @@ func (c *configuration) check(ctx context.Context, key string, refusal *betterau
 		return err
 	}
 	if !ok {
-		return refusal.With(http.StatusUnauthorized)
+		return refusal.WithStatus(http.StatusUnauthorized)
 	}
 	return nil
 }
@@ -123,7 +123,7 @@ type demand struct {
 	validate bool // ask Validate of the key's own configuration
 }
 
-func unauthorized(e *betterauth.Error) error { return e.With(http.StatusUnauthorized) }
+func unauthorized(e *betterauth.Error) error { return e.WithStatus(http.StatusUnauthorized) }
 
 // use checks a key and counts its use. lookup says how keys are stored; the
 // other rules come from the configuration of the key, which is returned.
@@ -137,7 +137,7 @@ func (p *Plugin) use(ctx context.Context, key string, lookup *configuration, wan
 	}
 	k, err := p.byHash(ctx, lookup, hashed)
 	if err != nil {
-		return nil, nil, orNotFound(err, ErrInvalidKey.With(http.StatusUnauthorized))
+		return nil, nil, orNotFound(err, ErrInvalidKey.WithStatus(http.StatusUnauthorized))
 	}
 	if want.scoped && !same(k.ConfigID, want.configID) {
 		return nil, nil, unauthorized(ErrInvalidKey)
@@ -167,7 +167,7 @@ func (p *Plugin) use(ctx context.Context, key string, lookup *configuration, wan
 		if err := p.discard(ctx, c, k); err != nil {
 			return nil, nil, err
 		}
-		return nil, nil, ErrUsageExceeded.With(http.StatusTooManyRequests)
+		return nil, nil, ErrUsageExceeded.WithStatus(http.StatusTooManyRequests)
 	}
 	if c.Storage == SecondaryStorage {
 		k, err = p.countCached(ctx, c, k)
@@ -184,7 +184,7 @@ func (p *Plugin) discard(ctx context.Context, c *configuration, k *Key) error {
 	if !c.DeferUpdates {
 		return p.remove(ctx, c, k)
 	}
-	p.auth.Background(ctx, "delete an API key", func(ctx context.Context) error { return p.remove(ctx, c, k) })
+	p.Auth().Background(ctx, "delete an API key", func(ctx context.Context) error { return p.remove(ctx, c, k) })
 	return nil
 }
 
@@ -207,8 +207,8 @@ func (p *Plugin) count(ctx context.Context, c *configuration, k *Key, fresh bool
 	for range maxClaims {
 		if !fresh {
 			var err error
-			if k, err = p.auth.DB().First[Key](ctx, db.Eq("id", id)); err != nil {
-				return nil, orNotFound(err, ErrInvalidKey.With(http.StatusUnauthorized))
+			if k, err = p.Auth().DB().First[Key](ctx, db.Eq("id", id)); err != nil {
+				return nil, orNotFound(err, ErrInvalidKey.WithStatus(http.StatusUnauthorized))
 			}
 			k = p.repaired(ctx, c, k)
 		}
@@ -230,7 +230,7 @@ func (p *Plugin) count(ctx context.Context, c *configuration, k *Key, fresh bool
 				set[column] = v
 			}
 		}
-		counted, err := p.auth.DB().Update[Key](ctx, set, where...)
+		counted, err := p.Auth().DB().Update[Key](ctx, set, where...)
 		if errors.Is(err, db.ErrNotFound) {
 			continue
 		}
@@ -239,7 +239,7 @@ func (p *Plugin) count(ctx context.Context, c *configuration, k *Key, fresh bool
 		}
 		return p.copied(ctx, c, counted)
 	}
-	return nil, ErrFailedToUpdate.With(http.StatusInternalServerError)
+	return nil, ErrFailedToUpdate.WithStatus(http.StatusInternalServerError)
 }
 
 // countCached claims a use of a key that is only in secondary storage.
@@ -261,13 +261,13 @@ func (p *Plugin) countCached(ctx context.Context, c *configuration, k *Key) (*Ke
 	}
 	if !c.DeferUpdates {
 		k, err := p.changeCached(ctx, c, k.ID, use)
-		return k, orNotFound(err, ErrFailedToUpdate.With(http.StatusInternalServerError))
+		return k, orNotFound(err, ErrFailedToUpdate.WithStatus(http.StatusInternalServerError))
 	}
 	id, counted := k.ID, *k
 	if err := use(&counted); err != nil {
 		return nil, err
 	}
-	p.auth.Background(ctx, "count the use of an API key", func(ctx context.Context) error {
+	p.Auth().Background(ctx, "count the use of an API key", func(ctx context.Context) error {
 		_, err := p.changeCached(ctx, c, id, use)
 		if _, refused := errors.AsType[*betterauth.Error](err); refused || errors.Is(err, db.ErrNotFound) {
 			return nil // used up or deleted in the meantime
@@ -302,7 +302,7 @@ func claimRemaining(k *Key, t time.Time) (claim, error) {
 		}
 	}
 	if *k.Remaining <= 0 {
-		return claim{}, ErrUsageExceeded.With(http.StatusTooManyRequests)
+		return claim{}, ErrUsageExceeded.WithStatus(http.StatusTooManyRequests)
 	}
 	return claim{
 		guards: []db.Query{db.Gt("remaining", 0)},
@@ -341,7 +341,7 @@ func claimSlot(k *Key, c *configuration, t time.Time) (claim, error) {
 	case k.LastRequest.Before(start):
 		return first(db.Lt("lastRequest", start))
 	case k.RequestCount >= limit:
-		return claim{}, rateLimited(k.LastRequest.Sub(start)).With(http.StatusTooManyRequests)
+		return claim{}, rateLimited(k.LastRequest.Sub(start)).WithStatus(http.StatusTooManyRequests)
 	}
 	seen.guards = append(seen.guards, db.Gte("lastRequest", start), db.Or(db.Lt("requestCount", limit), db.Eq("requestCount", nil)))
 	seen.set["requestCount"] = db.Add(1)

@@ -14,6 +14,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // stores are the places a code can be in.
@@ -35,7 +36,7 @@ var stores = []struct {
 		c.Verification.StoreInDatabase = true
 	}},
 	{"hashed identifiers", betterauthtest.Options{}, func(c *betterauth.Config) {
-		c.Verification.Identifiers = map[string]betterauth.IdentifierStorage{"": {Hashed: true}}
+		c.Verification.Identifiers = map[string]secret.Storage{"": secret.Hashed}
 	}},
 }
 
@@ -43,7 +44,7 @@ const key = "test-otp-ada@example.com"
 
 func newCodes(t *testing.T, opts betterauthtest.Options, configure ...func(*betterauth.Config)) *otp.Codes {
 	t.Helper()
-	opts.NoTestUser = true
+	opts.DisableTestUser = true
 	srv := opts.New(t, configure...)
 	return &otp.Codes{Auth: srv.Auth, ExpiresIn: 5 * time.Minute, MaxAttempts: 3}
 }
@@ -319,7 +320,7 @@ func TestConcurrentIssue(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			c := newCodes(t, betterauthtest.Options{Database: test.database}, func(c *betterauth.Config) {
+			c := newCodes(t, betterauthtest.Options{Database: betterauthtest.Database(test.database)}, func(c *betterauth.Config) {
 				c.DatabaseHooks.Verification.BeforeCreate = arrive()
 				if test.unique {
 					c.Verification.Table.Indexes = []db.Index{{Columns: []string{"identifier"}, Unique: true}}
@@ -361,7 +362,7 @@ func TestVeto(t *testing.T) {
 	}
 	c := newCodes(t, betterauthtest.Options{}, func(c *betterauth.Config) {
 		c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error { return refuse(&refuseCreate) }
-		c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, db.Patch) error { return refuse(&refuseUpdate) }
+		c.DatabaseHooks.Verification.BeforeUpdate = func(context.Context, *betterauth.Update[betterauth.Verification]) error { return refuse(&refuseUpdate) }
 	})
 	ctx := t.Context()
 	issue(t, c, "111111")

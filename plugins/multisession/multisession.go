@@ -34,17 +34,23 @@ type Config struct {
 // ErrInvalidSessionToken refuses a token the browser has no cookie for.
 var ErrInvalidSessionToken = betterauth.NewError("INVALID_SESSION_TOKEN", "Invalid session token")
 
-// Plugin is the multi-session plugin. Create it with [New].
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// List returns the sessions of the browser, one per user.
 	List *betterauth.Endpoint[betterauth.None, []betterauth.GetSessionResult]
 	// SetActive switches to another session.
 	SetActive *betterauth.Endpoint[SessionInput, *betterauth.GetSessionResult]
 	// Revoke ends a session. If it was the active one another one takes its place.
 	Revoke *betterauth.Endpoint[SessionInput, betterauth.StatusResult]
+}
+
+// Plugin is the multi-session plugin. Create it with [New].
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
 
 	config Config
-	auth   *betterauth.Auth
 }
 
 // New returns the plugin. A value belongs to one server.
@@ -52,7 +58,20 @@ func New(c Config) *Plugin {
 	if c.MaxSessions == 0 {
 		c.MaxSessions = 5
 	}
-	return &Plugin{config: c}
+	p := &Plugin{config: c}
+	p.API.List = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "listDeviceSessions", Methods: []string{http.MethodGet}, Path: "/multi-session/list-device-sessions", NeedsHeader: true,
+	}, p.list)
+	p.API.SetActive = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "setActiveSession", Methods: []string{http.MethodPost}, Path: "/multi-session/set-active", NeedsHeader: true,
+		Doc: betterauth.Doc{Description: "Set the active session"},
+	}, p.setActive)
+	p.API.Revoke = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "revokeDeviceSession", Methods: []string{http.MethodPost}, Path: "/multi-session/revoke", NeedsHeader: true,
+		Use: []betterauth.Middleware{betterauth.NeedSession},
+		Doc: betterauth.Doc{Description: "Revoke a device session"},
+	}, p.revoke)
+	return p
 }
 
 // ID implements betterauth.Plugin.
@@ -60,26 +79,10 @@ func (*Plugin) ID() string { return "multi-session" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
-	p.auth = reg.Auth()
 	if p.config.MaxSessions < 0 {
 		return errors.New("MaxSessions must be positive")
 	}
-	p.List = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "listDeviceSessions", Methods: []string{http.MethodGet}, Path: "/multi-session/list-device-sessions", NeedsHeader: true,
-	}, p.list)
-	p.SetActive = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "setActiveSession", Methods: []string{http.MethodPost}, Path: "/multi-session/set-active", NeedsHeader: true,
-		Doc: betterauth.Doc{Description: "Set the active session"},
-	}, p.setActive)
-	p.Revoke = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "revokeDeviceSession", Methods: []string{http.MethodPost}, Path: "/multi-session/revoke", NeedsHeader: true,
-		Use: []betterauth.Middleware{betterauth.RequireSession},
-		Doc: betterauth.Doc{Description: "Revoke a device session"},
-	}, p.revoke)
-	reg.Endpoints(p.List, p.SetActive, p.Revoke)
+	reg.Endpoints(&p.API)
 	reg.Errors(ErrInvalidSessionToken)
 	reg.After(betterauth.Always, p.remember)
 	reg.After(betterauth.Paths("/sign-out"), p.signOut)
@@ -128,12 +131,12 @@ func tokens(sessions []held) []string {
 }
 
 func (p *Plugin) result(s *betterauth.SessionUser) betterauth.GetSessionResult {
-	return betterauth.GetSessionResult{Session: p.auth.PublicSession(&s.Session), User: p.auth.PublicUser(&s.User)}
+	return betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)}
 }
 
 func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]betterauth.GetSessionResult, error) {
 	mine, _ := cookies(r)
-	sessions, err := p.auth.Sessions.GetMany(ctx, tokens(mine))
+	sessions, err := p.Auth().Sessions.GetMany(ctx, tokens(mine))
 	if err != nil {
 		return nil, err
 	}
@@ -155,13 +158,13 @@ func expire(r *betterauth.Request, name string) error {
 }
 
 func (p *Plugin) setActive(ctx context.Context, r *betterauth.Request, in *SessionInput) (*betterauth.GetSessionResult, error) {
-	invalid := ErrInvalidSessionToken.With(http.StatusUnauthorized)
+	invalid := ErrInvalidSessionToken.WithStatus(http.StatusUnauthorized)
 	name := newCookie(r, in.SessionToken).Name
 	token, ok := r.SignedCookie(name)
 	if !ok {
 		return nil, invalid
 	}
-	s, err := p.auth.Sessions.Get(ctx, token)
+	s, err := p.Auth().Sessions.Get(ctx, token)
 	if errors.Is(err, db.ErrNotFound) || err == nil && s.Session.ExpiresAt.Before(time.Now()) {
 		if err := expire(r, name); err != nil {
 			return nil, err
@@ -182,9 +185,9 @@ func (p *Plugin) revoke(ctx context.Context, r *betterauth.Request, in *SessionI
 	name := newCookie(r, in.SessionToken).Name
 	token, ok := r.SignedCookie(name)
 	if !ok {
-		return betterauth.StatusResult{}, ErrInvalidSessionToken.With(http.StatusUnauthorized)
+		return betterauth.StatusResult{}, ErrInvalidSessionToken.WithStatus(http.StatusUnauthorized)
 	}
-	if err := p.auth.Sessions.Delete(ctx, token); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, token); err != nil {
 		return betterauth.StatusResult{}, err
 	}
 	if err := expire(r, name); err != nil {
@@ -195,7 +198,7 @@ func (p *Plugin) revoke(ctx context.Context, r *betterauth.Request, in *SessionI
 		return done, nil
 	}
 	mine, _ := cookies(r)
-	left, err := p.auth.Sessions.GetMany(ctx, tokens(mine))
+	left, err := p.Auth().Sessions.GetMany(ctx, tokens(mine))
 	if err != nil {
 		return betterauth.StatusResult{}, err
 	}
@@ -220,7 +223,7 @@ func (p *Plugin) remember(ctx context.Context, r *betterauth.Request) error {
 	mine, count := cookies(r)
 	var replaced []string
 	for _, h := range mine {
-		other, err := p.auth.Sessions.Get(ctx, h.token)
+		other, err := p.Auth().Sessions.Get(ctx, h.token)
 		if errors.Is(err, db.ErrNotFound) {
 			continue
 		}
@@ -235,7 +238,7 @@ func (p *Plugin) remember(ctx context.Context, r *betterauth.Request) error {
 			return err
 		}
 	}
-	if err := p.auth.Sessions.Delete(ctx, replaced...); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, replaced...); err != nil {
 		return err
 	}
 	count -= len(replaced)
@@ -258,5 +261,5 @@ func (p *Plugin) signOut(ctx context.Context, r *betterauth.Request) error {
 			return err
 		}
 	}
-	return p.auth.Sessions.Delete(ctx, tokens(mine)...)
+	return p.Auth().Sessions.Delete(ctx, tokens(mine)...)
 }

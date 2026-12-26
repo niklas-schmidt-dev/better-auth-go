@@ -367,7 +367,7 @@ type RefreshFormat struct {
 var ErrForeignToken = errors.New("oauthprovider: not a refresh token of this server")
 
 // RateLimits are the limits per client address. The zero value of each has a
-// default for one minute; see betterauth.RateLimitRule for how to turn one off.
+// default for one minute; a negative Max leaves only the limit of the server.
 type RateLimits struct {
 	Token      betterauth.RateLimitRule // 20
 	Authorize  betterauth.RateLimitRule // 30

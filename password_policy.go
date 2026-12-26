@@ -14,7 +14,7 @@ import (
 func (a *Auth) CheckNewPassword(ctx context.Context, password string) error {
 	if js.Len(password) < a.config.EmailPassword.MinPasswordLength {
 		a.log.WarnContext(ctx, "Password is too short")
-		return ErrPasswordTooShort.With(http.StatusBadRequest)
+		return ErrPasswordTooShort.WithStatus(http.StatusBadRequest)
 	}
 	return a.CheckPasswordLength(ctx, password)
 }
@@ -23,9 +23,9 @@ func (a *Auth) CheckNewPassword(ctx context.Context, password string) error {
 // Call it before hashing or verifying input, whose cost would otherwise be up to
 // the client.
 func (a *Auth) CheckPasswordLength(ctx context.Context, password string) error {
-	if js.Len(password) > a.config.EmailPassword.MaxPasswordLength {
+	if longest := a.config.EmailPassword.MaxPasswordLength; longest >= 0 && js.Len(password) > longest {
 		a.log.WarnContext(ctx, "Password is too long")
-		return ErrPasswordTooLong.With(http.StatusBadRequest)
+		return ErrPasswordTooLong.WithStatus(http.StatusBadRequest)
 	}
 	return nil
 }
@@ -66,7 +66,7 @@ func (a *Auth) ConfirmPassword(ctx context.Context, userID, password string) err
 		return err
 	}
 	if !ok {
-		return ErrInvalidPassword.With(http.StatusBadRequest)
+		return ErrInvalidPassword.WithStatus(http.StatusBadRequest)
 	}
 	if r, ok := RequestFrom(ctx); ok {
 		r.SetValue(confirmedKey{userID}, hash)
@@ -86,19 +86,9 @@ func (a *Auth) keepSession(ctx context.Context, s *Session, hash string) error {
 		return nil
 	}
 	if err == nil {
-		err = ErrInvalidPassword.With(http.StatusBadRequest)
+		err = ErrInvalidPassword.WithStatus(http.StatusBadRequest)
 	}
 	return errors.Join(err, a.Sessions.Delete(ctx, s.Token))
-}
-
-// NeedsPassword reports whether a user has to confirm an operation with a
-// password. With allowPasswordless that is only so if the user has one.
-func (a *Auth) NeedsPassword(ctx context.Context, userID string, allowPasswordless bool) (bool, error) {
-	if !allowPasswordless {
-		return true, nil
-	}
-	hash, err := a.passwordHash(ctx, userID)
-	return hash != "", err
 }
 
 // passwordHash returns the stored password of a user, or "".
@@ -138,7 +128,7 @@ func (a *Auth) ResetPassword(ctx context.Context, userID, hash string, spend fun
 		_, err := a.Accounts.Credential(ctx, userID)
 		switch {
 		case errors.Is(err, db.ErrNotFound):
-			err = a.Accounts.Link(ctx, passwordAccount(userID, hash))
+			err = a.Accounts.Create(ctx, passwordAccount(userID, hash))
 		case err == nil:
 			err = a.Accounts.SetPassword(ctx, userID, hash)
 		}
@@ -176,7 +166,7 @@ func InputError(err error) error {
 	case errors.Is(err, db.ErrMissingField):
 		e = ErrMissingField
 	}
-	return e.With(http.StatusBadRequest).WithMessage(invalid.Error())
+	return e.WithStatus(http.StatusBadRequest).WithMessage(invalid.Error())
 }
 
 // AfterCommit runs work that must neither fail nor undo the operation, such as

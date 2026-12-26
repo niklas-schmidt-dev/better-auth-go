@@ -168,7 +168,7 @@ func (p *Plugin) ConsumeAssertion(ctx context.Context, namespace string, claims 
 		return badRequest(codeInvalidClient, "client assertion must include jti claim")
 	}
 
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	digest := sha256.Sum256([]byte(namespace + ":" + id))
 	rowID, err := conn.DeterministicID[usedAssertion](digest[:24])
 	if err != nil {
@@ -192,8 +192,8 @@ func (p *Plugin) pruneAssertions(ctx context.Context) {
 	if now.UnixNano() < next || !p.pruneAt.CompareAndSwap(next, now.Add(pruneInterval).UnixNano()) {
 		return
 	}
-	p.auth.Background(ctx, "remove expired client assertions", func(ctx context.Context) error {
-		_, err := p.auth.DB().Delete[usedAssertion](ctx, db.Lt("expiresAt", now.Add(-time.Minute)))
+	p.Auth().Background(ctx, "remove expired client assertions", func(ctx context.Context) error {
+		_, err := p.Auth().DB().Delete[usedAssertion](ctx, db.Lt("expiresAt", now.Add(-time.Minute)))
 		return err
 	})
 }
@@ -228,7 +228,7 @@ func (p *Plugin) clientKeys(ctx context.Context, r *betterauth.Request, c *Clien
 		return nil, badRequest(codeInvalidClient, "failed to fetch client JWKS").Because(err)
 	}
 	if stale != "" {
-		p.auth.Logger().WarnContext(ctx, "verifying an OAuth client with cached keys because they could not be refreshed", "client", c.ClientID, "jwks_uri", *c.KeysURI, "error", stale)
+		p.Auth().Logger().WarnContext(ctx, "verifying an OAuth client with cached keys because they could not be refreshed", "client", c.ClientID, "jwks_uri", *c.KeysURI, "error", stale)
 	}
 	return set, nil
 }
@@ -250,7 +250,7 @@ func (p *Plugin) keyRequest(c *Client, d *ClientDiscovery) keyRequest {
 	if d != nil {
 		req.owner, req.client = d.ID, &http.Client{Transport: d.Transport}
 	} else {
-		own := *p.auth.HTTPClient()
+		own := *p.Auth().HTTPClient()
 		req.client = &own
 	}
 	return req
@@ -286,7 +286,7 @@ func (p *Plugin) checkKeysURI(ctx context.Context, r *betterauth.Request, uri, c
 	if d.AllowKeysURI != nil {
 		ok, err := d.AllowKeysURI(ctx, clientID, uri)
 		if err != nil {
-			p.auth.Logger().ErrorContext(ctx, "an OAuth client discovery could not check a jwks_uri", "discovery", d.ID, "error", err)
+			p.Auth().Logger().ErrorContext(ctx, "an OAuth client discovery could not check a jwks_uri", "discovery", d.ID, "error", err)
 		} else if ok {
 			return ""
 		}

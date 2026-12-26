@@ -20,12 +20,22 @@ import (
 // newDB returns a pool for a new, empty database.
 func newDB(tb testing.TB, configure func(*driver.Config)) *sql.DB {
 	tb.Helper()
+	config := newDatabase(tb)
+	if configure != nil {
+		configure(config)
+	}
+	return open(tb, config)
+}
+
+func newDatabase(tb testing.TB) *driver.Config {
+	tb.Helper()
 	config, err := driver.ParseDSN(sqldbtest.DSN(tb, "BETTERAUTH_TEST_MYSQL"))
 	if err != nil {
 		tb.Fatal(err)
 	}
 	config.MultiStatements = false
 	admin := open(tb, config)
+	admin.SetMaxIdleConns(0) // it is needed again at the end only
 	name := sqldbtest.Name()
 	if _, err := admin.ExecContext(tb.Context(), "CREATE DATABASE "+name); err != nil {
 		tb.Fatal(err)
@@ -37,10 +47,7 @@ func newDB(tb testing.TB, configure func(*driver.Config)) *sql.DB {
 	})
 	config = config.Clone()
 	config.DBName = name
-	if configure != nil {
-		configure(config)
-	}
-	return open(tb, config)
+	return config
 }
 
 func open(tb testing.TB, config *driver.Config) *sql.DB {
@@ -59,16 +66,16 @@ func TestConformance(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
 		configure func(*driver.Config)
-		opts      []mysql.Option
+		opts      mysql.Options
 	}{
-		"defaults":    {func(c *driver.Config) { c.ParseTime = false }, nil},
-		"parseTime":   {func(c *driver.Config) { c.ParseTime = true }, nil},
-		"interpolate": {func(c *driver.Config) { c.InterpolateParams, c.ClientFoundRows = true, true }, []mysql.Option{mysql.WithFoundRows()}},
+		"defaults":    {func(c *driver.Config) { c.ParseTime = false }, mysql.Options{}},
+		"parseTime":   {func(c *driver.Config) { c.ParseTime = true }, mysql.Options{PreparedStatements: -1}},
+		"interpolate": {func(c *driver.Config) { c.InterpolateParams, c.ClientFoundRows = true, true }, mysql.Options{FoundRows: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			open := func(t *testing.T, schema db.Schema, ids db.IDs) db.Driver {
-				return sqldbtest.Open(t, mysql.New(newDB(t, tt.configure), tt.opts...), schema, ids)
+				return sqldbtest.Open(t, mysql.New(newDB(t, tt.configure), tt.opts), schema, ids)
 			}
 			t.Run("Driver", func(t *testing.T) { dbtest.TestDriver(t, open) })
 			t.Run("Conn", func(t *testing.T) { dbtest.TestConn(t, open) })
@@ -78,14 +85,41 @@ func TestConformance(t *testing.T) {
 
 func TestQueries(t *testing.T) {
 	t.Parallel()
-	sqldbtest.TestQueries(t, mysql.New(newDB(t, nil)))
+	sqldbtest.TestQueries(t, mysql.New(newDB(t, nil), mysql.Options{}))
+}
+
+func TestPool(t *testing.T) { // not parallel: it counts goroutines
+	config := newDatabase(t)
+	sqldbtest.TestPool(t, func(t *testing.T, conns int) sqldbtest.Pool {
+		pool := open(t, config)
+		pool.SetMaxOpenConns(conns)
+		if _, err := pool.ExecContext(t.Context(), "DROP TABLE IF EXISTS badge, login, app_people"); err != nil {
+			t.Fatal(err)
+		}
+		return sqldbtest.SQLPool(pool, mysql.New(pool, mysql.Options{}))
+	})
+}
+
+func TestSchemaChange(t *testing.T) {
+	t.Parallel()
+	for name, interpolate := range map[string]bool{"defaults": false, "interpolate": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := newDB(t, func(c *driver.Config) { c.InterpolateParams = interpolate })
+			sqldbtest.TestSchemaChange(t, sqldbtest.Database{Opener: mysql.New(pool, mysql.Options{}), Exec: sqldbtest.Exec(pool)},
+				[]string{"ALTER TABLE thing ADD COLUMN extra text"},
+				[]string{"ALTER TABLE thing MODIFY amount bigint, MODIFY label varchar(500)"},
+				[]string{"DROP TABLE thing", "CREATE TABLE thing (amount varchar(20), extra text, label varchar(20), id varchar(36) primary key)"},
+			)
+		})
+	}
 }
 
 func TestMigrations(t *testing.T) {
 	t.Parallel()
 	sqldbtest.TestMigrations(t, "mysql", func(t *testing.T) sqldbtest.Database {
 		pool := newDB(t, nil)
-		return sqldbtest.Database{Opener: mysql.New(pool), Exec: sqldbtest.Exec(pool)}
+		return sqldbtest.Database{Opener: mysql.New(pool, mysql.Options{}), Exec: sqldbtest.Exec(pool)}
 	})
 }
 
@@ -100,7 +134,7 @@ func ticket(kind db.Kind) *db.Table {
 
 func openTable(t *testing.T, pool *sql.DB, table *db.Table, ids db.IDs) db.Driver {
 	t.Helper()
-	d, err := mysql.New(pool).Open(t.Context(), db.OpenOptions{Schema: db.Schema{table}, IDs: ids})
+	d, err := mysql.New(pool, mysql.Options{}).Open(t.Context(), db.OpenOptions{Schema: db.Schema{table}, IDs: ids})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +326,11 @@ func TestDeadlockEndsTransaction(t *testing.T) {
 }
 
 func Benchmark(b *testing.B) {
-	sqldbtest.Benchmark(b, mysql.New(newDB(b, func(c *driver.Config) { c.InterpolateParams = true })))
+	for name, interpolate := range map[string]bool{"defaults": false, "interpolate": true} {
+		b.Run(name, func(b *testing.B) {
+			sqldbtest.Benchmark(b, mysql.New(newDB(b, func(c *driver.Config) { c.InterpolateParams = interpolate }), mysql.Options{}))
+		})
+	}
 }
 
 // TestExistingIndexes judges tables that were not created by a migration.

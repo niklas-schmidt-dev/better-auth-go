@@ -74,7 +74,7 @@ func TestSessionUserReferencesAppTable(t *testing.T) {
 	srv := betterauthtest.Options{Database: "memory"}.New(t, func(c *betterauth.Config) {
 		c.User.Table.Extra = []*db.Column{{Name: "roleId", Kind: db.KindString, Nullable: true, Ref: &db.Reference{Table: "roles", Column: "id"}}}
 	})
-	if s := currentSession(t, srv.SignedIn(t), ""); s == nil || s.Session["id"] == "" {
+	if s := currentSession(t, srv.SignIn(t), ""); s == nil || s.Session["id"] == "" {
 		t.Errorf("session %+v", s)
 	}
 }
@@ -83,7 +83,7 @@ func TestSessionUserReferencesAppTable(t *testing.T) {
 func TestSessionCacheIsRenewedByOtherEndpoints(t *testing.T) {
 	t.Parallel()
 	srv := cacheModes[2].server(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	browser.SetCookie(dataCookie, "")
 	r := browser.Get(t, "/list-sessions").Want(t, http.StatusOK)
 	if c, ok := r.Cookie(dataCookie); !ok || c.Value == "" || c.MaxAge != 5*time.Minute {
@@ -99,7 +99,7 @@ func TestCookieCacheBothInvalid(t *testing.T) {
 	t.Parallel()
 	forCacheModes(t, func(t *testing.T, m cacheMode) {
 		srv := m.server(t)
-		browser := srv.SignedIn(t)
+		browser := srv.SignIn(t)
 		browser.SetCookie(dataCookie, "invalid")
 		browser.SetCookie(tokenCookie, "invalid.signature")
 		if currentSession(t, browser, "") != nil || srv.reads.Load() != 0 {
@@ -113,7 +113,7 @@ func TestCookieCacheBothInvalid(t *testing.T) {
 func TestCookieCacheUnknownMembers(t *testing.T) {
 	t.Parallel()
 	srv := cacheModes[0].server(t)
-	browser := srv.SignedIn(t)
+	browser := srv.SignIn(t)
 	cached, err := srv.CachedSession(requestOf(t, browser))
 	if err != nil {
 		t.Fatal(err)
@@ -131,10 +131,10 @@ func TestCookieCacheUnknownMembers(t *testing.T) {
 	browser.SetCookie(dataCookie, value)
 	srv.reads.Store(0)
 	s := currentSession(t, browser, "")
-	if s == nil || srv.reads.Load() != 0 || s.User["department"] != "engineering" || s.User["email"] != betterauthtest.TestUser.Email {
+	if s == nil || srv.reads.Load() != 0 || s.User["department"] != "engineering" || s.User["email"] != betterauthtest.TestUser().Email {
 		t.Errorf("session %+v after %d reads", s, srv.reads.Load())
 	}
-	if got, err := cacheModes[0].reader(srv).Read(requestOf(t, browser)); err != nil || got == nil || got.User.Extra["department"] != "engineering" {
+	if got, err := cacheModes[0].reader(t, srv).Read(requestOf(t, browser)); err != nil || got == nil || got.User.Extra["department"] != "engineering" {
 		t.Errorf("reader %+v, %v", got, err)
 	}
 }

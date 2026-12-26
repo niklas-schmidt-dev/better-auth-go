@@ -36,7 +36,7 @@ type Redeemed struct {
 // Refusals are errors in the format of OAuth, such as authorization_pending and
 // slow_down.
 func (p *Plugin) Redeem(ctx context.Context, rd Redemption) (*Redeemed, error) {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	code, err := conn.First[DeviceCode](ctx, db.Eq("deviceCode", rd.DeviceCode))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, badRequest("invalid_grant", ErrInvalidDeviceCode)
@@ -81,7 +81,7 @@ func (p *Plugin) Redeem(ctx context.Context, rd Redemption) (*Redeemed, error) {
 			return nil, err
 		}
 	}
-	user, err := p.auth.Users.Get(ctx, *code.UserID)
+	user, err := p.Auth().Users.Get(ctx, *code.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, serverError(ErrUserNotFound)
 	}
@@ -133,7 +133,7 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 	if err != nil {
 		return nil, err
 	}
-	s, err := p.auth.Sessions.Create(ctx, betterauth.CreateSession{UserID: res.User.ID})
+	s, err := p.Auth().Sessions.Create(ctx, betterauth.SessionParams{UserID: res.User.ID})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
 		return nil, serverError(ErrSessionNotCreated)
 	}

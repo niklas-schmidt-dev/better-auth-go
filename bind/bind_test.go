@@ -27,7 +27,7 @@ func TestBadTags(t *testing.T) {
 	}{
 		"no tag": {compile[struct{ Name string }], "no json, query or path tag"},
 		"two sources": {compile[struct {
-			V string `json:"v" query:"v"`
+			V string `json:"v" path:"v"`
 		}], "more than one"},
 		"unknown constraint": {compile[struct {
 			V string `json:"v" check:"mail"`
@@ -934,5 +934,102 @@ func TestOptional(t *testing.T) {
 	}
 	if _, err := bind.For[input](bind.Optional("nickname")); err == nil {
 		t.Error("an unknown member was accepted")
+	}
+}
+
+func TestBodyOrQuery(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		_     struct{}       `check:"optional"`
+		State *string        `json:"state" query:"state"`
+		Token string         `json:"token" query:"t" check:"optional,max=3"`
+		Count opt.Value[int] `json:"count" query:"count" check:"coerce"`
+	}
+	plan := bind.MustFor[input]()
+	str := func(s string) *string { return &s }
+	for name, tt := range map[string]struct {
+		body  any
+		query map[string]any
+		want  input
+		err   string
+	}{
+		"nothing":             {},
+		"query":               {query: map[string]any{"state": "q", "t": "q", "count": "2"}, want: input{State: str("q"), Token: "q", Count: opt.Of(2)}},
+		"body":                {body: map[string]any{"state": "b", "token": "b", "count": 1.0}, want: input{State: str("b"), Token: "b", Count: opt.Of(1)}},
+		"both":                {body: map[string]any{"state": "b", "token": "b"}, query: map[string]any{"state": "q", "t": "q", "count": "2"}, want: input{State: str("b"), Token: "b", Count: opt.Of(2)}},
+		"empty in the body":   {body: map[string]any{"state": "", "token": ""}, query: map[string]any{"state": "q", "t": "q"}, want: input{State: str(""), Token: "q"}},
+		"invalid body":        {body: map[string]any{"token": "long"}, query: map[string]any{"t": "long"}, err: "[body.token] Too big: expected string to have <=3 characters"},
+		"invalid query":       {query: map[string]any{"t": "long"}, err: "[query.t] Too big: expected string to have <=3 characters"},
+		"invalid, but unused": {body: map[string]any{"state": "b"}, query: map[string]any{"state": []any{"a", "b"}}, err: "[query.state] Invalid input: expected string, received array"},
+	} {
+		got, err := plan.Decode(bind.Source{Body: tt.body, Query: tt.query})
+		if tt.err != "" {
+			if err == nil || err.Error() != tt.err {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(*got, tt.want) {
+			t.Errorf("%s: %+v, %v", name, got, err)
+			continue
+		}
+		src, err := plan.Encode(got)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if again, err := plan.Decode(src); err != nil || !reflect.DeepEqual(again, got) {
+			t.Errorf("%s: %+v became %+v, %v", name, got, again, err)
+		}
+	}
+	if p := plan.Parameters(); len(p) != 3 {
+		t.Errorf("%d parameters", len(p))
+	}
+	for name, err := range map[string]error{
+		"required": second(bind.For[struct {
+			A string `json:"a" query:"a"`
+		}]()),
+		"default": second(bind.For[struct {
+			A string `json:"a" query:"a" default:"x"`
+		}]()),
+		"with path": second(bind.For[struct {
+			A *string `json:"a" query:"a" path:"a"`
+		}]()),
+		"with an option": second(bind.For[struct {
+			A map[string]any `json:",embed" query:",embed"`
+		}]()),
+	} {
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
+func TestNumber(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		Limit bind.Number `query:"limit" check:"type=string|number,optional"`
+	}
+	plan := bind.MustFor[input]()
+	for v, want := range map[any]bind.Number{"20": 20, 20.0: 20, " 7 ": 7, "x": 0, "": 0, "1e99": 0, "-3": -3, "2.9": 2} {
+		in, err := plan.Decode(bind.Source{Query: map[string]any{"limit": v}})
+		if err != nil || in.Limit != want {
+			t.Errorf("%#v: %+v, %v", v, in, err)
+		}
+	}
+	if in, err := plan.Decode(bind.Source{}); err != nil || in.Limit != 0 {
+		t.Errorf("missing: %+v, %v", in, err)
+	}
+	if _, err := plan.Decode(bind.Source{Query: map[string]any{"limit": []any{"1", "2"}}}); err == nil {
+		t.Error("a list is a number")
+	}
+	src, err := plan.Encode(&input{Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := plan.Decode(src); err != nil || again.Limit != 5 {
+		t.Errorf("round trip: %+v, %v", again, err)
 	}
 }

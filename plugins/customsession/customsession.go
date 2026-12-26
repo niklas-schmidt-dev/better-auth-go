@@ -19,7 +19,7 @@
 //
 // Clients get the JSON of a Session. The type also stays with the value in Go:
 // handlers behind [Plugin.RequireSession] get it from [Plugin.From], and
-// [Plugin.Get] calls the endpoint.
+// [API.Get] calls the endpoint.
 //
 //	mux.Handle("/api/", sessions.RequireSession(api))
 //	...
@@ -48,36 +48,41 @@ type Config[T any] struct {
 	DeviceSessions bool
 }
 
-// Plugin is the custom-session plugin. Create it with [New].
-type Plugin[T any] struct {
+// API holds the endpoints of the plugin.
+type API[T any] struct {
 	// Get is the endpoint getSession. It returns nil if the user is not signed
 	// in.
 	Get *betterauth.Endpoint[betterauth.GetSessionInput, *T]
+}
+
+// Plugin is the custom-session plugin. Create it with [New].
+type Plugin[T any] struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API[T]
 
 	config Config[T]
-	auth   *betterauth.Auth
 }
 
 // New returns the plugin. A value belongs to one server.
-func New[T any](c Config[T]) *Plugin[T] { return &Plugin[T]{config: c} }
+func New[T any](c Config[T]) *Plugin[T] {
+	p := &Plugin[T]{config: c}
+	p.API.Get = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "getSession", Methods: []string{http.MethodGet}, Path: "/get-session", NeedsHeader: true,
+		Doc: betterauth.Doc{Description: "Get custom session data"},
+	}, p.get)
+	return p
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin[T]) ID() string { return "custom-session" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin[T]) Register(reg *betterauth.Registry) error {
-	if p.auth != nil {
-		return errors.New("the plugin value already belongs to another server")
-	}
-	p.auth = reg.Auth()
 	if p.config.Build == nil {
 		return errors.New("Build is required")
 	}
-	p.Get = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "getSession", Methods: []string{http.MethodGet}, Path: "/get-session", NeedsHeader: true,
-		Doc: betterauth.Doc{Description: "Get custom session data"},
-	}, p.get)
-	reg.Endpoints(p.Get)
+	reg.Endpoints(&p.API)
 	if p.config.DeviceSessions {
 		reg.After(betterauth.Paths("/multi-session/list-device-sessions"), p.buildList)
 	}
@@ -85,7 +90,7 @@ func (p *Plugin[T]) Register(reg *betterauth.Registry) error {
 }
 
 func (p *Plugin[T]) get(ctx context.Context, r *betterauth.Request, in *betterauth.GetSessionInput) (*T, error) {
-	s, err := p.auth.API.GetSession.Invoke(ctx, r, in)
+	s, err := p.Auth().API.GetSession.Invoke(ctx, r, in)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +126,7 @@ func (p *Plugin[T]) buildList(ctx context.Context, r *betterauth.Request) error 
 
 // build turns the session of a request to the application into a T.
 func (p *Plugin[T]) build(ctx context.Context, s *betterauth.SessionUser) (*T, error) {
-	v, err := p.config.Build(ctx, &betterauth.GetSessionResult{Session: p.auth.PublicSession(&s.Session), User: p.auth.PublicUser(&s.User)})
+	v, err := p.config.Build(ctx, &betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)})
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +136,7 @@ func (p *Plugin[T]) build(ctx context.Context, s *betterauth.SessionUser) (*T, e
 // Session is betterauth.Auth.Session with the type of the application. It returns
 // nil if the user is not signed in.
 func (p *Plugin[T]) Session(req *http.Request) (*T, error) {
-	s, err := p.auth.Session(req)
+	s, err := p.Auth().Session(req)
 	if s == nil || err != nil {
 		return nil, err
 	}
@@ -143,12 +148,12 @@ type sessionKey[T any] struct{}
 // RequireSession is betterauth.Auth.RequireSession for handlers that get the
 // session with [Plugin.From]. An error of Build is the answer.
 func (p *Plugin[T]) RequireSession(next http.Handler) http.Handler {
-	return p.auth.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return p.Auth().RequireSession(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		ctx := req.Context()
 		s, _ := betterauth.SessionFrom(ctx)
 		v, err := p.build(ctx, s)
 		if err != nil {
-			p.auth.ServeError(w, req, err)
+			p.Auth().ServeError(w, req, err)
 			return
 		}
 		next.ServeHTTP(w, req.WithContext(context.WithValue(ctx, sessionKey[T]{}, v)))

@@ -23,7 +23,7 @@ func (p *Plugin) revoke(ctx context.Context, r *betterauth.Request, in *TokenAct
 	case err == nil:
 		return betterauth.None{}, nil
 	case !isAnswer(err):
-		p.auth.Logger().ErrorContext(ctx, "OAuth revocation failed", "error", err)
+		p.Auth().Logger().ErrorContext(ctx, "OAuth revocation failed", "error", err)
 		err = bare(http.StatusInternalServerError)
 	}
 	return nil, err
@@ -68,7 +68,7 @@ func (p *Plugin) revokeAccessToken(ctx context.Context, r *betterauth.Request, c
 	if t.ClientID != clientID {
 		return true, errNothingRevoked
 	}
-	_, err = p.auth.DB().Delete[AccessToken](ctx, db.Eq("id", t.ID))
+	_, err = p.Auth().DB().Delete[AccessToken](ctx, db.Eq("id", t.ID))
 	return true, err
 }
 
@@ -97,7 +97,7 @@ func (p *Plugin) revokeRefreshToken(ctx context.Context, clientID, token string)
 	case t.ClientID != clientID:
 		return errNothingRevoked
 	}
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	_, err = conn.Update[RefreshToken](ctx, db.Patch{"revoked": seconds()}, db.Eq("id", t.ID), db.Eq("revoked", nil))
 	if errors.Is(err, db.ErrNotFound) {
 		// It was rotated in the meantime, so its successor has to go as well.

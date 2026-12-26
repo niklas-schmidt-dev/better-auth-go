@@ -24,11 +24,11 @@ func list(t *testing.T, c *betterauthtest.Client, path string) []loginhistory.En
 
 func TestList(t *testing.T) {
 	t.Parallel()
-	srv := newServer(t, &loginhistory.Plugin{Keep: 3})
+	srv := newServer(t, loginhistory.New(loginhistory.Config{Keep: 3}))
 	browser := srv.Client()
 	browser.SetHeader("User-Agent", "first")
 	for range 4 {
-		browser.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+		browser.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 		browser.SetHeader("User-Agent", "later")
 	}
 	entries := list(t, browser, "/login-history/list")
@@ -50,8 +50,8 @@ func TestList(t *testing.T) {
 func TestForget(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		srv := newServer(t, &loginhistory.Plugin{})
-		owner, other := srv.SignedIn(t), srv.Client()
+		srv := newServer(t, loginhistory.New(loginhistory.Config{}))
+		owner, other := srv.SignIn(t), srv.Client()
 		other.SignUp(t, betterauthtest.Credentials{Name: "Eve", Email: "eve@example.com", Password: "password-1234"})
 		id := map[string]any{"id": list(t, owner, "/login-history/list")[0].ID}
 
@@ -65,9 +65,9 @@ func TestForget(t *testing.T) {
 
 func TestDeletedUser(t *testing.T) {
 	t.Parallel()
-	srv := newServer(t, &loginhistory.Plugin{})
-	browser := srv.SignedIn(t)
-	browser.Post(t, "/delete-user", map[string]any{"password": betterauthtest.TestUser.Password}).Want(t, 200)
+	srv := newServer(t, loginhistory.New(loginhistory.Config{}))
+	browser := srv.SignIn(t)
+	browser.Post(t, "/delete-user", map[string]any{"password": betterauthtest.TestUser().Password}).Want(t, 200)
 	if n, err := srv.DB().Count[loginhistory.Entry](t.Context()); n != 0 || err != nil {
 		t.Errorf("%d entries are left, %v", n, err)
 	}
@@ -76,14 +76,14 @@ func TestDeletedUser(t *testing.T) {
 // The endpoints can be called from Go as well.
 func TestCall(t *testing.T) {
 	t.Parallel()
-	p := &loginhistory.Plugin{}
+	p := loginhistory.New(loginhistory.Config{})
 	srv := newServer(t, p)
-	browser := srv.SignedIn(t)
-	res, err := p.List.Call(t.Context(), loginhistory.ListInput{Limit: 5}, betterauth.WithHeader(browser.Header()))
+	browser := srv.SignIn(t)
+	res, err := p.API.List.Call(t.Context(), loginhistory.ListInput{Limit: 5}, betterauth.WithHeader(browser.Header()))
 	if err != nil || len(res.Entries) == 0 {
 		t.Errorf("Call = %+v, %v", res, err)
 	}
-	if found, ok := betterauth.Lookup[*loginhistory.Plugin](srv.Auth); !ok || found != p {
+	if found, ok := srv.Auth.Plugin[*loginhistory.Plugin](); !ok || found != p {
 		t.Error("the plugin cannot be looked up")
 	}
 }

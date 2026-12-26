@@ -1,11 +1,21 @@
 // Package postgres stores Better Auth data in PostgreSQL.
 //
 //	pool, err := pgxpool.New(ctx, dsn)
-//	auth, err := betterauth.New(ctx, betterauth.Config{Database: postgres.New(pool)})
+//	auth, err := betterauth.New(ctx, betterauth.Config{Database: postgres.New(pool, postgres.Options{})})
 //
-// Tables are found through the search_path of the connection, or in the schema
-// given with [WithSchema]. The drivers implement [db.Migrator] and
-// [db.SchemaChecker].
+// Tables are found through the search_path of the connection, or in
+// [Options.Schema]. The drivers implement [db.Migrator] and [db.SchemaChecker].
+//
+// # Connection poolers
+//
+// pgx keeps prepared statements on each connection. PgBouncer 1.21 and later
+// supports that in transaction mode. Older versions, and other poolers that hand
+// every transaction to another connection, need
+//
+//	default_query_exec_mode=exec
+//
+// in the connection string. In that mode the search_path does not last either, so
+// set Options.Schema.
 package postgres
 
 import (
@@ -20,79 +30,83 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
 
-// Option configures the adapter.
-type Option func(*options)
-
-type options struct {
-	sqldb.Options
-	isolation   sql.IsolationLevel
-	emptySchema bool
+// Options configures a [Database]. The zero value is ready to use.
+type Options struct {
+	// Schema keeps all tables in the named schema, independent of the
+	// search_path. Migrations create it if needed.
+	Schema string
+	// Isolation is the isolation level of transactions. The default is that of
+	// the server. Transactions that fail because of a stricter level are retried.
+	Isolation sql.IsolationLevel
+	// DisableTransactions runs the steps of an operation one after another, for
+	// proxies that do not support transactions. A failure then leaves the
+	// completed steps in place.
+	DisableTransactions bool
 }
 
-// WithSchema keeps all tables in the named schema, independent of the
-// search_path. Migrations create it if needed.
-func WithSchema(name string) Option {
-	return func(o *options) { o.Schema, o.emptySchema = name, name == "" }
+func (o Options) shared() sqldb.Options {
+	return sqldb.Options{Schema: o.Schema, NoTransactions: o.DisableTransactions, NativeUUID: true}
 }
 
-// WithoutTransactions runs the steps of an operation one after another instead
-// of in a transaction, for proxies that do not support transactions. A failure
-// then leaves the completed steps in place.
-func WithoutTransactions() Option { return func(o *options) { o.NoTransactions = true } }
-
-// WithIsolationLevel sets the isolation level of transactions. The default is
-// that of the server. Transactions that fail because of a stricter level are
-// retried.
-func WithIsolationLevel(level sql.IsolationLevel) Option {
-	return func(o *options) { o.isolation = level }
+// Database is the adapter. It implements [db.SchemaWriter].
+type Database struct {
+	pool    *pgxpool.Pool
+	sql     *sql.DB
+	owned   bool // the pool was created by Open
+	options Options
 }
 
-func apply(opts []Option) options {
-	var o options
-	for _, opt := range opts {
-		opt(&o)
-	}
-	o.NativeUUID = true
-	return o
-}
+var _ db.SchemaWriter = (*Database)(nil)
 
 // New returns an adapter that uses the pool. The caller closes the pool.
-func New(pool *pgxpool.Pool, opts ...Option) db.Opener {
-	return &opener{pool: pool, options: apply(opts)}
-}
+func New(pool *pgxpool.Pool, o Options) *Database { return &Database{pool: pool, options: o} }
 
 // NewSQL returns an adapter for a database/sql driver, such as pgx/v5/stdlib or
 // lib/pq. Prefer [New], which avoids the conversions of database/sql.
-func NewSQL(database *sql.DB, opts ...Option) db.Opener {
-	return &opener{sql: database, options: apply(opts)}
-}
+func NewSQL(pool *sql.DB, o Options) *Database { return &Database{sql: pool, options: o} }
 
-type opener struct {
-	pool *pgxpool.Pool
-	sql  *sql.DB
-	options
-}
-
-func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
-	if o.emptySchema {
-		return nil, errors.New("postgres: WithSchema needs a name")
-	}
-	if o.sql != nil {
-		return sqldb.New(dialect{}, &sqldb.SQLPool{DB: o.sql, Isolation: o.isolation, NoInsertID: true}, opts, o.Options), nil
-	}
-	if o.pool == nil {
-		return nil, errors.New("postgres: nil pool")
-	}
-	level, err := isoLevel(o.isolation)
+// Open creates a connection pool for a connection string and returns an adapter
+// that uses it. Connections are made on demand. Close the Database after the
+// Auth that uses it.
+func Open(dsn string, o Options) (*Database, error) {
+	pool, err := pgxpool.New(context.Background(), dsn)
 	if err != nil {
 		return nil, err
 	}
-	return sqldb.New(dialect{}, &pgxPool{o.pool, pgx.TxOptions{IsoLevel: level}, o.pool.Stat().MaxConns() == 1}, opts, o.Options), nil
+	return &Database{pool: pool, owned: true, options: o}, nil
+}
+
+// Open implements [db.Opener].
+func (d *Database) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error) {
+	shared := d.options.shared()
+	if d.sql != nil {
+		return sqldb.New(dialect{}, &sqldb.SQLPool{DB: d.sql, Isolation: d.options.Isolation, NoInsertID: true}, opts, shared), nil
+	}
+	if d.pool == nil {
+		return nil, errors.New("postgres: nil pool")
+	}
+	level, err := isoLevel(d.options.Isolation)
+	if err != nil {
+		return nil, err
+	}
+	return sqldb.New(dialect{}, &pgxPool{d.pool, pgx.TxOptions{IsoLevel: level}, d.pool.Stat().MaxConns() == 1}, opts, shared), nil
 }
 
 // CreateStatements implements [db.SchemaWriter]. The pool may be nil.
-func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
-	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+func (d *Database) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, d.options.shared())
+}
+
+// Pool returns the connection pool, or nil after [NewSQL].
+func (d *Database) Pool() *pgxpool.Pool { return d.pool }
+
+// Close waits for running queries and closes the pool that [Open] has created. A
+// pool that was given to [New] or [NewSQL] stays open.
+func (d *Database) Close() error {
+	if d.owned {
+		d.pool.Close()
+	}
+	return nil
 }
 
 func isoLevel(l sql.IsolationLevel) (pgx.TxIsoLevel, error) {
@@ -109,30 +123,4 @@ func isoLevel(l sql.IsolationLevel) (pgx.TxIsoLevel, error) {
 		return pgx.Serializable, nil
 	}
 	return "", errors.New("postgres: unsupported isolation level " + l.String())
-}
-
-// Database is an adapter that owns its connection pool. It implements
-// [db.Opener] and io.Closer.
-type Database struct {
-	opener
-}
-
-// Open creates a connection pool for a connection string and returns an adapter
-// that uses it. Connections are made on demand. Close the Database after the
-// Auth that uses it.
-func Open(dsn string, opts ...Option) (*Database, error) {
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		return nil, err
-	}
-	return &Database{opener{pool: pool, options: apply(opts)}}, nil
-}
-
-// Pool returns the connection pool.
-func (d *Database) Pool() *pgxpool.Pool { return d.pool }
-
-// Close waits for running queries and closes the pool.
-func (d *Database) Close() error {
-	d.pool.Close()
-	return nil
 }

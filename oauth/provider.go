@@ -50,25 +50,24 @@ type Provider interface {
 	Policy() Policy
 }
 
-// Refresher is implemented by providers that issue refresh tokens.
+// Refresher is implemented by providers that issue refresh tokens. The error
+// matches [errors.ErrUnsupported] if this one does not. That includes an empty
+// refreshToken, with which a caller asks for it; no request is sent then.
 type Refresher interface {
 	Refresh(ctx context.Context, refreshToken string) (*Tokens, error)
 }
 
-// Revoker is implemented by providers that can revoke tokens.
-type Revoker interface {
-	Revoke(ctx context.Context, token string) error
-}
-
 // IDTokenVerifier is implemented by providers that accept a directly posted
-// ID token (native apps, One Tap). An invalid token is an error.
+// ID token (native apps, One Tap). An invalid token is an error, which matches
+// [errors.ErrUnsupported] if the provider accepts none at all.
 type IDTokenVerifier interface {
 	VerifyIDToken(ctx context.Context, token, nonce string) error
 }
 
 // IDTokenProfiler is implemented by providers whose directly posted ID tokens
 // carry the whole profile. The caller has verified the token. Other providers
-// get such tokens through Profile.
+// get such tokens through Profile, also those whose error matches
+// [errors.ErrUnsupported].
 type IDTokenProfiler interface {
 	ProfileFromIDToken(ctx context.Context, token string) (*Profile, error)
 }
@@ -163,14 +162,14 @@ type Policy struct {
 	// Issuer is compared with the RFC 9207 iss callback parameter.
 	Issuer string
 	// CallbackPath overrides /callback/{id}.
-	CallbackPath           string
-	DisableSignUp          bool
-	DisableImplicitSignUp  bool
-	DisableIDTokenSignIn   bool
-	RequireEmailVerified   bool
-	UpdateUserInfoOnSignIn bool
-	AllowIDPInitiated      bool
-	RequireNonce           bool
+	CallbackPath             string
+	DisableSignUp            bool
+	DisableImplicitSignUp    bool
+	DisableIDTokenSignIn     bool
+	RequireEmailVerification bool
+	UpdateUserInfo           bool
+	AllowIDPInitiated        bool
+	RequireNonce             bool
 	// AccountFields computes additional account columns.
 	AccountFields func(ctx context.Context, tokens *Tokens, profile *Profile) (map[string]any, error)
 }

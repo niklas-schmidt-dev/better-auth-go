@@ -23,7 +23,7 @@
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "should await promise-based context before passing to middleware", "skip": "runtime-specific: the server is complete when New returns"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "should execute all plugins onRequest handlers in chain", "go": ".:TestHookOrder"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "should pass modified request from previous plugin to next plugin", "go": ".:TestHookOrder"},
-  {"file": "packages/better-auth/src/api/index.test.ts", "title": "should stop chain when response is returned", "go": ".:TestInterceptorAnswers"},
+  {"file": "packages/better-auth/src/api/index.test.ts", "title": "should stop chain when response is returned", "go": ".:TestWrapAnswers"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "should return 404 for trailing slash requests by default", "go": ".:TestRoutes"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "should handle trailing slash requests when skipTrailingSlashes is enabled", "go": ".:TestRoutes"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "should work with POST requests with trailing slash", "go": ".:TestRoutes"},

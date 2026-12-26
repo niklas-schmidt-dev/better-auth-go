@@ -25,7 +25,7 @@ type object = map[string]any
 
 const defaultName = "better-auth.last_used_login_method"
 
-var user = betterauthtest.TestUser
+var user = betterauthtest.TestUser()
 
 func newServer(t *testing.T, c lastloginmethod.Config, configure ...func(*betterauth.Config)) *betterauthtest.Instance {
 	t.Helper()
@@ -52,19 +52,19 @@ func stored(t *testing.T, srv *betterauthtest.Instance, email string) string {
 	return lastloginmethod.Of(u)
 }
 
-// endpoint stands for endpoints of plugins that sign users in, such as siwe. One
-// without a path can only be called from Go.
-type endpoint struct{ paths []string }
+// endpoint stands for endpoints of plugins that sign users in, by path. One without
+// a path can only be called from Go.
+type endpoint map[string]betterauth.SignInOptions
 
 func (endpoint) ID() string { return "test-endpoints" }
 
 func (p endpoint) Register(reg *betterauth.Registry) error {
-	for _, path := range p.paths {
-		reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: cmp.Or(path, "sign in from Go"), Methods: []string{"POST"}, Path: path},
+	for path, how := range p {
+		reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: cmp.Or(path, "sign in from Go"), Methods: []string{"POST"}, Path: path},
 			func(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (betterauth.SuccessResult, error) {
 				u, err := r.Auth().Users.ByEmail(ctx, user.Email)
 				if err == nil {
-					_, err = r.SignIn(ctx, u, false)
+					_, err = r.SignIn(ctx, u, how)
 				}
 				return betterauth.SuccessResult{Success: err == nil}, err
 			}))
@@ -79,17 +79,28 @@ func TestMethods(t *testing.T) {
 			t.Parallel()
 			var links betterauthtest.Recorder[magiclink.Mail]
 			var codes betterauthtest.Recorder[emailotp.Mail]
-			others := map[string]string{
-				"/siwe/verify": "siwe", "/passkey/verify-authentication": "passkey",
-				"/one-tap/callback": "google", "/callback/my-provider": "my-provider", "/somewhere": "",
+			others := endpoint{
+				"/siwe": {Method: betterauth.MethodSIWE}, "/passkey/": {Method: betterauth.MethodPasskey},
+				"/google": {Method: betterauth.MethodOAuth, ProviderID: "google"}, "/my-provider": {Method: betterauth.MethodOAuth, ProviderID: "my-provider"},
+				"/of-another-plugin": {Method: "of-another-plugin"},
 			}
-			var paths []string
-			for path := range others {
-				paths = append(paths, path)
+			unnamed := endpoint{
+				"/no-sign-in": {},
+				"/phone-code": {Method: betterauth.MethodPhoneNumber}, "/sso": {Method: betterauth.MethodOIDC, ProviderID: "corp"},
+				"/verify-email": {Method: betterauth.MethodEmailVerification}, "/second-step": {Method: betterauth.MethodTwoFactor},
+				"/anonymous": {Method: betterauth.MethodAnonymous},
+			}
+			paths := endpoint{}
+			want := map[string]string{}
+			for path, how := range others {
+				paths[path], want[path] = how, strings.Trim(path, "/")
+			}
+			for path, how := range unnamed {
+				paths[path], want[path] = how, ""
 			}
 			srv := newServer(t, config, func(c *betterauth.Config) {
 				c.Plugins = append(c.Plugins, magiclink.New(magiclink.Config{Send: links.Record}), emailotp.New(emailotp.Config{Send: codes.Record}),
-					username.New(username.Config{}), phonenumber.New(phonenumber.Config{}), endpoint{paths})
+					username.New(username.Config{}), phonenumber.New(phonenumber.Config{}), paths)
 				c.Account.Linking.TrustedProviders = []string{"google"}
 				c.DatabaseHooks.User.BeforeCreate = func(_ context.Context, u *betterauth.User) error { u.EmailVerified = true; return nil }
 			})
@@ -126,7 +137,7 @@ func TestMethods(t *testing.T) {
 			c.SignIn(t, ada.Email, ada.Password)
 			check(t, c, ada.Email, "email")
 
-			for path, want := range others {
+			for path, want := range want {
 				c := srv.Client()
 				c.Post(t, path, object{}).Want(t, 200)
 				if got := c.Cookie(defaultName); got != want {
@@ -170,7 +181,7 @@ func TestOutsideRequest(t *testing.T) {
 	if err := srv.Users.Create(t.Context(), u, betterauth.ProvisioningSource{Method: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.Sessions.Create(t.Context(), betterauth.CreateSession{UserID: u.ID}); err != nil {
+	if _, err := srv.Sessions.Create(t.Context(), betterauth.SessionParams{UserID: u.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got := stored(t, srv, u.Email); got != "" || called {
@@ -188,7 +199,7 @@ func TestEndpointWithoutPath(t *testing.T) {
 		}
 		return ""
 	}}, func(c *betterauth.Config) {
-		c.Plugins = append(c.Plugins, endpoint{[]string{""}})
+		c.Plugins = append(c.Plugins, endpoint{"": {}})
 	})
 	seen = nil
 	res, err := srv.CallByName(t.Context(), "sign in from Go", betterauth.RawCall{})
@@ -329,7 +340,7 @@ func TestOtherCookies(t *testing.T) {
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.Plugins = append(c.Plugins, second{}, lastloginmethod.New(lastloginmethod.Config{}))
 	})
-	c := srv.SignedIn(t)
+	c := srv.SignIn(t)
 	if c.Cookie("additional") != "test-value" || c.Cookie(defaultName) != "email" {
 		t.Errorf("cookies %v", c.CookieNames())
 	}

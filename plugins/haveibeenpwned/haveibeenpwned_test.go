@@ -41,7 +41,7 @@ func answer(n *betterauthtest.Network, status int, body string) {
 
 func newServer(t *testing.T, c haveibeenpwned.Config, configure ...func(*betterauth.Config)) *betterauthtest.Instance {
 	t.Helper()
-	srv := betterauthtest.Options{NoTestUser: true}.New(t, append([]func(*betterauth.Config){func(cfg *betterauth.Config) {
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, append([]func(*betterauth.Config){func(cfg *betterauth.Config) {
 		cfg.Plugins = append(cfg.Plugins, haveibeenpwned.New(c))
 		cfg.OnError.Handle = func(context.Context, error) {}
 	}}, configure...)...)

@@ -3,6 +3,7 @@ package twofactor_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -108,8 +109,8 @@ func TestMethods(t *testing.T) {
 				srv.updateFactor(t, db.Patch{"verified": tt.verified})
 			}
 			r := srv.Client().SignIn(t, user.Email, user.Password)
-			got := r.Decode[twofactor.Challenge](t)
-			if got.TwoFactorRedirect != (tt.want != nil) || tt.want != nil && !reflect.DeepEqual(got.TwoFactorMethods, tt.want) {
+			got := r.Decode[twofactor.Required](t)
+			if got.Redirect != (tt.want != nil) || tt.want != nil && !reflect.DeepEqual(got.Methods, tt.want) {
 				t.Errorf("reply %s, want methods %v", r.Body, tt.want)
 			}
 			if tt.want == nil && r.Decode[betterauth.SignInEmailResult](t).User == nil {
@@ -119,27 +120,23 @@ func TestMethods(t *testing.T) {
 	}
 }
 
-// From Go a challenge is a result of another type.
+// From Go a challenge is an error, so that nobody takes it for a session.
 func TestChallengeFromGo(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, twofactor.Config{})
-	enableOTP(t, srv.SignedIn(t))
-	var raw any
+	enableOTP(t, srv.SignIn(t))
 	var header http.Header
 	res, err := srv.API.SignInEmail.Call(t.Context(), betterauth.SignInEmailInput{Email: user.Email, Password: user.Password},
-		betterauth.WithHeader(srv.Client().Header()), betterauth.WithResult(&raw), betterauth.WithResponseHeader(&header))
-	if err != nil || res.Token != "" {
+		betterauth.WithHeader(srv.Client().Header()), betterauth.WithResponseHeader(&header))
+	if second, ok := errors.AsType[*twofactor.Required](err); !ok || !slices.Equal(second.Methods, []twofactor.Method{"otp"}) || res.Token != "" {
 		t.Fatalf("result %+v, %v", res, err)
-	}
-	if c, ok := raw.(*twofactor.Challenge); !ok || !slices.Equal(c.TwoFactorMethods, []twofactor.Method{"otp"}) {
-		t.Fatalf("raw result %#v", raw)
 	}
 	cookies := http.Header{}
 	cookie.ApplyToRequest(cookies, header.Values("Set-Cookie")...)
-	if _, err := srv.plugin.SendOTP.Call(t.Context(), twofactor.SendOTPInput{}, betterauth.WithHeader(cookies)); err != nil {
+	if _, err := srv.plugin.API.SendOTP.Call(t.Context(), twofactor.SendOTPInput{}, betterauth.WithHeader(cookies)); err != nil {
 		t.Fatal(err)
 	}
-	verified, err := srv.plugin.VerifyOTP.Call(t.Context(), twofactor.VerifyInput{Code: srv.sent.Last(t).Code}, betterauth.WithHeader(cookies))
+	verified, err := srv.plugin.API.VerifyOTP.Call(t.Context(), twofactor.VerifyInput{Code: srv.sent.Last(t).Code}, betterauth.WithHeader(cookies))
 	if err != nil || verified.Token == "" {
 		t.Errorf("result %+v, %v", verified, err)
 	}
@@ -258,14 +255,14 @@ func TestTrustedDevice(t *testing.T) {
 	t.Parallel()
 	signIn := func(t *testing.T, c *betterauthtest.Client) (challenged bool) {
 		t.Helper()
-		return c.SignIn(t, user.Email, user.Password).Decode[twofactor.Challenge](t).TwoFactorRedirect
+		return c.SignIn(t, user.Email, user.Password).Decode[twofactor.Required](t).Redirect
 	}
 	for name, age := range map[string]time.Duration{"default": 0, "7 days": 7 * 24 * time.Hour} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				srv := newServer(t, twofactor.Config{TrustDeviceFor: age, ChallengeExpiresIn: 15 * time.Minute})
-				enableOTP(t, srv.SignedIn(t))
+				enableOTP(t, srv.SignIn(t))
 				want := age
 				if want == 0 {
 					want = 30 * 24 * time.Hour
@@ -301,7 +298,7 @@ func TestTrustedDevice(t *testing.T) {
 	t.Run("expired", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.challenged(t)
 		trust(t, srv, c)
 		if _, err := srv.Verifications.Update(t.Context(), trustedID(t, c), db.Patch{"expiresAt": time.Now().Add(-time.Second)}); err != nil {
@@ -314,21 +311,21 @@ func TestTrustedDevice(t *testing.T) {
 	t.Run("of another user", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.challenged(t)
 		trust(t, srv, c)
 		eve := betterauthtest.Credentials{Name: "Eve", Email: "eve@example.com", Password: "eve-password"}
 		other := srv.Client()
 		other.SignUp(t, eve)
 		other.Post(t, "/two-factor/enable", object{"password": eve.Password, "method": "otp"}).Want(t, 200)
-		if !c.SignIn(t, eve.Email, eve.Password).Decode[twofactor.Challenge](t).TwoFactorRedirect {
+		if !c.SignIn(t, eve.Email, eve.Password).Decode[twofactor.Required](t).Redirect {
 			t.Error("the trust of one user counts for another")
 		}
 	})
 	t.Run("sign out", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.challenged(t)
 		trust(t, srv, c)
 		c.Post(t, "/sign-out", object{}).Want(t, 200)
@@ -339,7 +336,7 @@ func TestTrustedDevice(t *testing.T) {
 	t.Run("disabled second factor", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.challenged(t)
 		trust(t, srv, c)
 		id := trustedID(t, c)
@@ -354,7 +351,7 @@ func TestTrustedDevice(t *testing.T) {
 	t.Run("ends the choice not to be remembered", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.Client()
 		c.Post(t, "/sign-in/email", object{"email": user.Email, "password": user.Password, "rememberMe": false}).Want(t, 200)
 		trust(t, srv, c)
@@ -372,7 +369,7 @@ func TestTrustedDevice(t *testing.T) {
 				return nil
 			}
 		})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.challenged(t)
 		c.Post(t, "/two-factor/verify-otp", object{"code": srv.sendCode(t, c), "trustDevice": true}).Want(t, 200)
 		if c.Cookie("better-auth.trust_device") != "" || current(t, c) == nil {
@@ -390,7 +387,7 @@ func TestTrustedDevice(t *testing.T) {
 				return nil
 			}
 		})
-		enableOTP(t, srv.SignedIn(t))
+		enableOTP(t, srv.SignIn(t))
 		c := srv.challenged(t)
 		trust(t, srv, c)
 		c.SetCookie("better-auth.session_token", "")
@@ -412,13 +409,13 @@ func (p customSignIn) Register(reg *betterauth.Registry) error {
 		Email string `json:"email"`
 	}
 	for _, path := range []string{"/sign-in/ticket", "/sign-in/open"} {
-		reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{Name: path[9:], Methods: []string{"POST"}, Path: path},
+		reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{Name: path[9:], Methods: []string{"POST"}, Path: path},
 			func(ctx context.Context, r *betterauth.Request, in *input) (*betterauth.SignInEmailResult, error) {
 				u, err := r.Auth().Users.ByEmail(ctx, in.Email)
 				if err != nil {
 					return nil, err
 				}
-				s, err := r.SignIn(ctx, u, false)
+				s, err := r.SignIn(ctx, u, betterauth.SignInOptions{Method: "ticket"})
 				if err != nil {
 					return nil, err
 				}
@@ -436,7 +433,7 @@ func TestOtherSignIns(t *testing.T) {
 		second = c.Plugins[0].(*twofactor.Plugin)
 		c.Plugins = append(c.Plugins, customSignIn{second})
 	})
-	signedIn := srv.SignedIn(t)
+	signedIn := srv.SignIn(t)
 	enableOTP(t, signedIn)
 
 	// Only sign-ins with a password are challenged by default.
@@ -453,12 +450,12 @@ func TestOtherSignIns(t *testing.T) {
 	ticket := func() *betterauthtest.Reply {
 		return c.Post(t, "/sign-in/ticket", object{"email": user.Email}).Want(t, 200)
 	}
-	if r := ticket(); !r.Decode[twofactor.Challenge](t).TwoFactorRedirect || current(t, c.Clone()) != nil {
+	if r := ticket(); !r.Decode[twofactor.Required](t).Redirect || current(t, c.Clone()) != nil {
 		t.Errorf("reply %s", r.Body)
 	}
 	trust(t, srv, c)
 	before := c.Cookie("better-auth.trust_device")
-	if r := ticket(); r.Decode[betterauth.SignInEmailResult](t).Token == "" || r.Decode[twofactor.Challenge](t).TwoFactorRedirect {
+	if r := ticket(); r.Decode[betterauth.SignInEmailResult](t).Token == "" || r.Decode[twofactor.Required](t).Redirect {
 		t.Errorf("reply %s", r.Body)
 	}
 	if after := c.Cookie("better-auth.trust_device"); after == "" || after == before {
@@ -483,7 +480,7 @@ func TestRequiresSecondFactor(t *testing.T) {
 			return err
 		}
 	})
-	setup := srv.SignedIn(t)
+	setup := srv.SignIn(t)
 	enableOTP(t, setup)
 	seen = nil
 	c := srv.challenged(t)
@@ -500,7 +497,7 @@ func TestBackupCodes(t *testing.T) {
 	c, setup := srv.enrolled(t)
 	view := func() []string {
 		t.Helper()
-		res, err := srv.plugin.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID})
+		res, err := srv.plugin.API.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID})
 		if err != nil || !res.Status {
 			t.Fatalf("result %+v, %v", res, err)
 		}
@@ -545,7 +542,7 @@ func TestBackupCodes(t *testing.T) {
 	})
 	t.Run("pending setup", func(t *testing.T) {
 		srv := newServer(t, twofactor.Config{})
-		c := srv.SignedIn(t)
+		c := srv.SignIn(t)
 		enableOTP(t, c)
 		setup := enableTOTP(t, c)
 		other := srv.challenged(t)
@@ -556,7 +553,7 @@ func TestBackupCodes(t *testing.T) {
 		srv := newServer(t, twofactor.Config{BackupCodes: twofactor.BackupCodes{Plaintext: true}})
 		srv.enrolled(t)
 		srv.updateFactor(t, db.Patch{"backupCodes": "no list"})
-		if _, err := srv.plugin.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID}); err == nil {
+		if _, err := srv.plugin.API.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID}); err == nil {
 			t.Error("damaged codes were returned")
 		}
 		verifyBackup(t, srv.challenged(t), "no list").WantError(t, 401, twofactor.ErrInvalidBackupCode)
@@ -599,7 +596,7 @@ func TestBackupCodeStorage(t *testing.T) {
 				}
 				return codes
 			}
-			setup := enableTOTP(t, srv.SignedIn(t))
+			setup := enableTOTP(t, srv.SignIn(t))
 			if !slices.Equal(stored(), setup.BackupCodes) {
 				t.Errorf("stored %q, want %q", stored(), setup.BackupCodes)
 			}

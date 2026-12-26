@@ -13,7 +13,7 @@ import (
 
 // List returns all values of an identifier, newest first, also expired ones.
 func (s *Verifications) List(ctx context.Context, identifier string) ([]Verification, error) {
-	candidates, err := s.candidates(identifier)
+	candidates, err := s.candidates(ctx, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,17 @@ func (s *Verifications) List(ctx context.Context, identifier string) ([]Verifica
 // UpdateOne changes a value returned by List, and leaves others with the same
 // identifier alone. The error is db.ErrNotFound if it is gone.
 func (s *Verifications) UpdateOne(ctx context.Context, v *Verification, set db.Patch) (*Verification, error) {
-	updated, err := s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*Verification, error) {
+	load := func(ctx context.Context) (*Verification, error) {
+		if s.stored {
+			return s.a.conn.First[Verification](ctx, db.Eq("id", v.ID))
+		}
+		c, _, err := s.copyOf(ctx, v)
+		if c == nil && err == nil {
+			err = db.ErrNotFound
+		}
+		return c, err
+	}
+	updated, err := s.w.update(ctx, set, load, func(ctx context.Context, set db.Patch) (*Verification, error) {
 		copied, stored, err := s.copyOf(ctx, v)
 		if err != nil {
 			return nil, err
@@ -96,7 +106,7 @@ func (s *Verifications) copyOf(ctx context.Context, v *Verification) (*Verificat
 	if s.a.kv == nil {
 		return nil, "", nil
 	}
-	candidates, err := s.candidates(v.Identifier)
+	candidates, err := s.candidates(ctx, v.Identifier)
 	if err != nil {
 		return nil, "", err
 	}

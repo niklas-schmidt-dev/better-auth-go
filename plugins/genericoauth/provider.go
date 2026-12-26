@@ -62,7 +62,7 @@ func (p *provider) Policy() oauth.Policy {
 	c := &p.cfg
 	policy := oauth.Policy{
 		DisableSignUp: c.DisableSignUp, DisableImplicitSignUp: c.DisableImplicitSignUp,
-		RequireEmailVerified: c.RequireEmailVerified, UpdateUserInfoOnSignIn: c.UpdateUserInfoOnSignIn,
+		RequireEmailVerification: c.RequireEmailVerified, UpdateUserInfo: c.UpdateUserInfoOnSignIn,
 		AllowIDPInitiated: c.AllowIDPInitiated, DisableIDTokenSignIn: true,
 	}
 	if s := p.state.Load(); s != nil {
@@ -86,7 +86,7 @@ func (p *provider) AuthorizationURL(_ context.Context, req oauth.AuthorizationRe
 		return nil, errNotAvailable
 	}
 	if s.client.AuthorizationEndpoint == "" {
-		return nil, ErrInvalidConfiguration.With(http.StatusBadRequest)
+		return nil, ErrInvalidConfiguration.WithStatus(http.StatusBadRequest)
 	}
 	c := &p.cfg
 	req.Scopes = slices.Concat(req.Scopes, c.Scopes)
@@ -118,7 +118,7 @@ func (p *provider) Exchange(ctx context.Context, req oauth.CodeExchange) (*oauth
 	case c.Exchange != nil:
 		tokens, err = c.Exchange(ctx, req)
 	case s.client.TokenEndpoint == "":
-		return nil, ErrTokenURLNotFound.With(http.StatusBadRequest)
+		return nil, ErrTokenURLNotFound.WithStatus(http.StatusBadRequest)
 	default:
 		if c.DisablePKCE {
 			req.CodeVerifier = ""
@@ -140,7 +140,10 @@ func (p *provider) Refresh(ctx context.Context, refreshToken string) (*oauth.Tok
 		return nil, errNotAvailable
 	}
 	if s.client.TokenEndpoint == "" {
-		return nil, ErrTokenURLNotFound.With(http.StatusBadRequest)
+		return nil, ErrTokenURLNotFound.WithStatus(http.StatusBadRequest)
+	}
+	if refreshToken == "" {
+		return nil, errors.New("the refresh token is empty")
 	}
 	opts := &oauth.TokenOptions{Header: c.TokenHeader}
 	if c.RefreshParams != nil {

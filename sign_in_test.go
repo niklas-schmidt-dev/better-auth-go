@@ -28,7 +28,7 @@ func signInBody(email, password string) map[string]any {
 func TestSignInEmail(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t, func(c *betterauth.Config) { c.User.Table.Extra = signUpColumns })
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 
 	t.Run("starts a session", func(t *testing.T) {
 		t.Parallel()
@@ -121,7 +121,7 @@ func TestSignInRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	account.UserID, account.AccountID = empty.ID, empty.ID
-	if err := srv.Accounts.Link(t.Context(), account); err != nil {
+	if err := srv.Accounts.Create(t.Context(), account); err != nil {
 		t.Fatal(err)
 	}
 	long := strings.Repeat("x", 129)
@@ -132,12 +132,12 @@ func TestSignInRefused(t *testing.T) {
 		work                  int32
 		log                   string
 	}{
-		{"wrong password", betterauthtest.TestUser.Email, "wrong-password", 401, betterauth.ErrInvalidEmailOrPassword, 1, "Invalid password"},
+		{"wrong password", betterauthtest.TestUser().Email, "wrong-password", 401, betterauth.ErrInvalidEmailOrPassword, 1, "Invalid password"},
 		{"unknown address", "missing@test.com", "password", 401, betterauth.ErrInvalidEmailOrPassword, 1, "User not found"},
 		{"no password account", "social@test.com", "password", 401, betterauth.ErrInvalidEmailOrPassword, 1, "User not found"},
 		{"account without password", "empty@test.com", "password", 401, betterauth.ErrInvalidEmailOrPassword, 1, "User not found"},
 		{"no address", "nobody", "password", 400, betterauth.ErrInvalidEmail, 0, ""},
-		{"too long", betterauthtest.TestUser.Email, long, 400, betterauth.ErrPasswordTooLong, 0, "Password is too long"},
+		{"too long", betterauthtest.TestUser().Email, long, 400, betterauth.ErrPasswordTooLong, 0, "Password is too long"},
 		{"too long for an unknown address", "missing@test.com", long, 400, betterauth.ErrPasswordTooLong, 0, "Password is too long"},
 	} {
 		// The hasher and the log are shared, so one after the other.
@@ -179,7 +179,7 @@ func TestSignInRefused(t *testing.T) {
 			}
 		})
 		veto = true
-		srv.Client().Post(t, "/sign-in/email", signInBody(betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)).
+		srv.Client().Post(t, "/sign-in/email", signInBody(betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)).
 			WantError(t, http.StatusUnauthorized, betterauth.ErrFailedToCreateSession)
 	})
 }
@@ -195,7 +195,7 @@ func signInLogged(t *testing.T, logs *bytes.Buffer, message string) {
 
 func TestSignInUnverified(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	for name, tt := range map[string]struct {
 		onSignIn bool
 		noSender bool
@@ -245,7 +245,7 @@ func TestSignInUnverified(t *testing.T) {
 func TestSignInOrigins(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	for name, tt := range signUpOrigins {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -268,7 +268,7 @@ func TestSignInOrigins(t *testing.T) {
 // no-referrer. Fetch metadata then tell whether it is the server's own.
 func TestSignInNullOrigin(t *testing.T) {
 	t.Parallel()
-	user := betterauthtest.TestUser
+	user := betterauthtest.TestUser()
 	srv := betterauthtest.New(t)
 	proxied := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.TrustedOrigins, c.Advanced.TrustProxyHeaders = []string{"https://app.example.com"}, true
@@ -311,8 +311,8 @@ func TestSignInIDs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Advanced.IDs = ids })
-			u := srv.SignedIn(t).Get(t, "/get-session").Want(t, http.StatusOK).Decode[*betterauth.SessionUser](t)
-			if u == nil || u.User.Email != betterauthtest.TestUser.Email || u.Session.UserID != u.User.ID {
+			u := srv.SignIn(t).Get(t, "/get-session").Want(t, http.StatusOK).Decode[*betterauth.SessionUser](t)
+			if u == nil || u.User.Email != betterauthtest.TestUser().Email || u.Session.UserID != u.User.ID {
 				t.Errorf("session %+v", u)
 			}
 		})

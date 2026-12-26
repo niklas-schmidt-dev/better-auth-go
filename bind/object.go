@@ -37,6 +37,7 @@ type field struct {
 	null     func(dst reflect.Value)
 	fallback any // the default, when hasDefault is set
 	defaults bool
+	fills    bool // only sets a target that is empty
 }
 
 // extra collects members without a field.
@@ -101,6 +102,9 @@ func (n *objectNode) decodeFields(d *decoder, m map[string]any, dst reflect.Valu
 			}
 		}
 		target := dst.FieldByIndex(f.index)
+		if f.fills && !target.IsZero() {
+			target = reflect.New(target.Type()).Elem()
+		}
 		if v == nil && f.nullable {
 			if f.null != nil {
 				f.null(target)

@@ -10,12 +10,8 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
-type signOutAPI struct {
-	SignOut *Endpoint[SignOutInput, *SignOutResult]
-}
-
-// SignOutInput is the input of sign-out. Its fields concern the logout at the
-// identity provider.
+// SignOutInput concerns the logout at the identity provider, see [API.SignOut].
+// The zero value is fine.
 type SignOutInput struct {
 	_               struct{} `check:"optional"`
 	CallbackURL     *string  `json:"callbackURL" doc:"The URL to redirect to after provider logout"`
@@ -23,24 +19,24 @@ type SignOutInput struct {
 	State           *string  `json:"state" doc:"State to pass to the provider logout endpoint"`
 }
 
-// SignOutResult is the output of sign-out. URL and Redirect are set if the user
-// signed in with a provider that has a logout page.
+// SignOutResult has URL and Redirect if the user signed in with a provider that
+// has a logout page, see [API.SignOut].
 type SignOutResult struct {
 	Success  bool   `json:"success"`
 	URL      string `json:"url,omitzero"`
 	Redirect *bool  `json:"redirect,omitzero"`
 }
 
-func newSignOutAPI(a *Auth) signOutAPI {
-	return signOutAPI{SignOut: NewEndpoint(Spec{
+func (a *Auth) signOutEndpoints(api *API) {
+	api.SignOut = NewEndpoint(Spec{
 		Name: "signOut", Methods: []string{"POST"}, Path: "/sign-out", NeedsHeader: true,
 		Doc: Doc{Description: "Sign out the current user"},
-	}, a.signOut)}
+	}, a.signOut)
 }
 
 // signOut always deletes the cookies. A store that fails is logged, since the
 // browser must not stay signed in because of it.
-func (a *Auth) signOut(ctx context.Context, r *Request, in *SignOutInput) (*SignOutResult, error) {
+func (a *Auth) signOut(ctx context.Context, r *Request, in *SignOutInput) (SignOutResult, error) {
 	var s *SessionUser
 	if token, ok := r.SignedCookie(r.sessionCookies().token.Name); ok {
 		var err error
@@ -52,9 +48,9 @@ func (a *Auth) signOut(ctx context.Context, r *Request, in *SignOutInput) (*Sign
 		}
 	}
 	if err := r.EndSession(); err != nil {
-		return nil, err
+		return SignOutResult{}, err
 	}
-	res := &SignOutResult{Success: true}
+	res := SignOutResult{Success: true}
 	if s == nil {
 		return res, nil
 	}

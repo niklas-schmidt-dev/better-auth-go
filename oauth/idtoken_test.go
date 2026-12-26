@@ -266,18 +266,15 @@ func TestVerifyIDToken(t *testing.T) {
 	t.Parallel()
 	disabled := fakeProvider{oauth.Policy{DisableIDTokenSignIn: true}}
 	for name, tt := range map[string]struct {
-		provider  oauth.Provider
-		supported bool
-		want      error
+		provider oauth.Provider
+		want     error
 	}{
-		"supported":     {verifyingProvider{}, true, nil},
-		"invalid token": {verifyingProvider{err: errRefused}, true, errRefused},
-		"not supported": {fakeProvider{}, false, oauth.ErrIDTokenNotSupported},
-		"disabled":      {verifyingProvider{fakeProvider: disabled}, false, oauth.ErrIDTokenNotSupported},
+		"supported":     {verifyingProvider{}, nil},
+		"invalid token": {verifyingProvider{err: errRefused}, errRefused},
+		"not supported": {fakeProvider{}, oauth.ErrIDTokenNotSupported},
+		"unsupported":   {verifyingProvider{err: errors.ErrUnsupported}, oauth.ErrIDTokenNotSupported},
+		"disabled":      {verifyingProvider{fakeProvider: disabled}, oauth.ErrIDTokenNotSupported},
 	} {
-		if got := oauth.SupportsIDToken(tt.provider); got != tt.supported {
-			t.Errorf("%s: SupportsIDToken = %t", name, got)
-		}
 		if err := oauth.VerifyIDToken(t.Context(), tt.provider, "token", "nonce"); !errors.Is(err, tt.want) {
 			t.Errorf("%s: error = %v, want %v", name, err, tt.want)
 		}

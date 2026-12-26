@@ -12,20 +12,8 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-type passwordAPI struct {
-	RequestPasswordReset         *Endpoint[RequestPasswordResetInput, RequestPasswordResetResult]
-	RequestPasswordResetCallback *Endpoint[RequestPasswordResetCallbackInput, None]
-	ResetPassword                *Endpoint[ResetPasswordInput, StatusResult]
-	// VerifyPassword checks the password of the signed-in user.
-	VerifyPassword *Endpoint[VerifyPasswordInput, StatusResult]
-	ChangePassword *Endpoint[ChangePasswordInput, *ChangePasswordResult]
-	// SetPassword adds a password to the signed-in user, who must not have one.
-	// It is not reachable over HTTP, since the application has to make sure
-	// that the user means it.
-	SetPassword *Endpoint[SetPasswordInput, StatusResult]
-}
-
-// RequestPasswordResetInput is the input of API.RequestPasswordReset.
+// RequestPasswordResetInput names the user of [API.RequestPasswordReset], who
+// is not signed in.
 type RequestPasswordResetInput struct {
 	Email string `json:"email" check:"email" doc:"The email address of the user to send a password reset email to"`
 	// RedirectTo is the page of the application that asks for the new password.
@@ -33,34 +21,35 @@ type RequestPasswordResetInput struct {
 	RedirectTo string `json:"redirectTo" check:"optional" doc:"The URL to redirect the user to reset their password. If the token isn't valid or expired, it'll be redirected with a query parameter ?error=INVALID_TOKEN. If the token is valid, it'll be redirected with a query parameter ?token=VALID_TOKEN"`
 }
 
-// RequestPasswordResetResult is the output of API.RequestPasswordReset. It is
-// the same for unknown addresses.
+// RequestPasswordResetResult is the same for unknown addresses, see
+// [API.RequestPasswordReset].
 type RequestPasswordResetResult struct {
 	Status  bool   `json:"status"`
 	Message string `json:"message"`
 }
 
-// RequestPasswordResetCallbackInput is the input of
-// API.RequestPasswordResetCallback, the target of the mailed link.
+// RequestPasswordResetCallbackInput is the link in the mail, see
+// [API.RequestPasswordResetCallback]. It leads to CallbackURL with the token.
 type RequestPasswordResetCallbackInput struct {
 	Token       string `path:"token" doc:"The token to reset the password"`
 	CallbackURL string `query:"callbackURL" doc:"The URL to redirect the user to reset their password"`
 }
 
-// ResetPasswordInput is the input of API.ResetPassword.
+// ResetPasswordInput sets a password with the token of a mailed link, see
+// [API.ResetPassword]. No session is needed.
 type ResetPasswordInput struct {
 	NewPassword string `json:"newPassword" doc:"The new password to set"`
-	Token       string `json:"token" check:"optional" doc:"The token to reset the password"`
-	// QueryToken is used if Token is empty.
-	QueryToken string `query:"token" check:"optional"`
+	Token       string `json:"token" query:"token" check:"optional" doc:"The token to reset the password"`
 }
 
-// VerifyPasswordInput is the input of API.VerifyPassword.
+// VerifyPasswordInput is a password to compare with that of the current user,
+// see [API.VerifyPassword].
 type VerifyPasswordInput struct {
 	Password string `json:"password" doc:"The password to verify"`
 }
 
-// ChangePasswordInput is the input of API.ChangePassword.
+// ChangePasswordInput replaces the password of the current user, see
+// [API.ChangePassword].
 type ChangePasswordInput struct {
 	NewPassword     string `json:"newPassword" doc:"The new password to set"`
 	CurrentPassword string `json:"currentPassword" doc:"The current password is required"`
@@ -69,51 +58,50 @@ type ChangePasswordInput struct {
 	RevokeOtherSessions bool `json:"revokeOtherSessions" check:"optional" doc:"Must be a boolean value"`
 }
 
-// ChangePasswordResult is the output of API.ChangePassword.
+// ChangePasswordResult is the answer of [API.ChangePassword].
 type ChangePasswordResult struct {
 	// Token is that of the new session, or nil if the current one goes on.
 	Token *string     `json:"token" doc:"New session token if other sessions were revoked"`
 	User  *PublicUser `json:"user"`
 }
 
-// SetPasswordInput is the input of API.SetPassword.
+// SetPasswordInput is the first password of the current user, see
+// [API.SetPassword].
 type SetPasswordInput struct {
 	NewPassword string `json:"newPassword" doc:"The new password to set is required"`
 }
 
-func newPasswordAPI(a *Auth) passwordAPI {
-	return passwordAPI{
-		RequestPasswordReset: NewEndpoint(Spec{
-			Name: "requestPasswordReset", Methods: []string{http.MethodPost}, Path: "/request-password-reset",
-			Use: []Middleware{CheckRedirects(func(r *Request) []string { return []string{r.Input().(*RequestPasswordResetInput).RedirectTo} })},
-			Doc: Doc{Description: "Send a password reset email to the user"},
-		}, a.requestPasswordReset),
-		RequestPasswordResetCallback: NewEndpoint(Spec{
-			Name: "requestPasswordResetCallback", Methods: []string{http.MethodGet}, Path: "/reset-password/{token}",
-			Use: []Middleware{CheckRedirects(func(r *Request) []string {
-				return []string{r.Input().(*RequestPasswordResetCallbackInput).CallbackURL}
-			})},
-			Doc: Doc{OperationID: "resetPasswordCallback", Description: "Redirects the user to the callback URL with the token"},
-		}, a.requestPasswordResetCallback),
-		ResetPassword: NewEndpoint(Spec{
-			Name: "resetPassword", Methods: []string{http.MethodPost}, Path: "/reset-password",
-			Doc: Doc{Description: "Reset the password for a user"},
-		}, a.resetPassword),
-		VerifyPassword: NewEndpoint(Spec{
-			Name: "verifyPassword", Methods: []string{http.MethodPost}, Path: "/verify-password",
-			Use: []Middleware{RequireStoredSession},
-			Doc: Doc{Description: "Verify the current user's password"},
-		}, a.verifyPassword),
-		ChangePassword: NewEndpoint(Spec{
-			Name: "changePassword", Methods: []string{http.MethodPost}, Path: "/change-password",
-			Use: []Middleware{RequireStoredSession},
-			Doc: Doc{Description: "Change the password of the user"},
-		}, a.changePassword),
-		SetPassword: NewEndpoint(Spec{
-			Name: "setPassword", Methods: []string{http.MethodPost},
-			Use: []Middleware{RequireStoredSession},
-		}, a.setPassword),
-	}
+func (a *Auth) passwordEndpoints(api *API) {
+	api.RequestPasswordReset = NewEndpoint(Spec{
+		Name: "requestPasswordReset", Methods: []string{http.MethodPost}, Path: "/request-password-reset",
+		Use: []Middleware{CheckRedirects(func(r *Request) []string { return []string{r.Input().(*RequestPasswordResetInput).RedirectTo} })},
+		Doc: Doc{Description: "Send a password reset email to the user"},
+	}, a.requestPasswordReset)
+	api.RequestPasswordResetCallback = NewEndpoint(Spec{
+		Name: "requestPasswordResetCallback", Methods: []string{http.MethodGet}, Path: "/reset-password/{token}",
+		Use: []Middleware{CheckRedirects(func(r *Request) []string {
+			return []string{r.Input().(*RequestPasswordResetCallbackInput).CallbackURL}
+		})},
+		Doc: Doc{OperationID: "resetPasswordCallback", Description: "Redirects the user to the callback URL with the token"},
+	}, a.requestPasswordResetCallback)
+	api.ResetPassword = NewEndpoint(Spec{
+		Name: "resetPassword", Methods: []string{http.MethodPost}, Path: "/reset-password",
+		Doc: Doc{Description: "Reset the password for a user"},
+	}, a.resetPassword)
+	api.VerifyPassword = NewEndpoint(Spec{
+		Name: "verifyPassword", Methods: []string{http.MethodPost}, Path: "/verify-password",
+		Use: []Middleware{NeedStoredSession},
+		Doc: Doc{Description: "Verify the current user's password"},
+	}, a.verifyPassword)
+	api.ChangePassword = NewEndpoint(Spec{
+		Name: "changePassword", Methods: []string{http.MethodPost}, Path: "/change-password",
+		Use: []Middleware{NeedStoredSession},
+		Doc: Doc{Description: "Change the password of the user"},
+	}, a.changePassword)
+	api.SetPassword = NewEndpoint(Spec{
+		Name: "setPassword", Methods: []string{http.MethodPost},
+		Use: []Middleware{NeedStoredSession},
+	}, a.setPassword)
 }
 
 const resetIdentifier = "reset-password:"
@@ -178,7 +166,7 @@ func (a *Auth) requestPasswordResetCallback(ctx context.Context, r *Request, in 
 // resetVerification returns the stored value of a reset token without spending
 // it.
 func (a *Auth) resetVerification(ctx context.Context, token string) (*Verification, error) {
-	invalid := ErrInvalidToken.With(http.StatusBadRequest)
+	invalid := ErrInvalidToken.WithStatus(http.StatusBadRequest)
 	if token == "" {
 		return nil, invalid
 	}
@@ -190,9 +178,9 @@ func (a *Auth) resetVerification(ctx context.Context, token string) (*Verificati
 }
 
 func (a *Auth) resetPassword(ctx context.Context, r *Request, in *ResetPasswordInput) (StatusResult, error) {
-	token := cmp.Or(in.Token, in.QueryToken)
+	token := in.Token
 	if token == "" {
-		return StatusResult{}, ErrInvalidToken.With(http.StatusBadRequest)
+		return StatusResult{}, ErrInvalidToken.WithStatus(http.StatusBadRequest)
 	}
 	if err := a.CheckNewPassword(ctx, in.NewPassword); err != nil {
 		return StatusResult{}, err
@@ -205,7 +193,7 @@ func (a *Auth) resetPassword(ctx context.Context, r *Request, in *ResetPasswordI
 	}
 	user, err := a.Users.Get(ctx, verification.Value)
 	if errors.Is(err, db.ErrNotFound) {
-		return StatusResult{}, ErrUserNotFound.With(http.StatusBadRequest)
+		return StatusResult{}, ErrUserNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
 		return StatusResult{}, err
@@ -217,7 +205,7 @@ func (a *Auth) resetPassword(ctx context.Context, r *Request, in *ResetPasswordI
 	err = a.ResetPassword(ctx, user.ID, hash, func(ctx context.Context) error {
 		_, err := a.Verifications.Take(ctx, resetIdentifier+token)
 		if errors.Is(err, db.ErrNotFound) {
-			return ErrInvalidToken.With(http.StatusBadRequest)
+			return ErrInvalidToken.WithStatus(http.StatusBadRequest)
 		}
 		return err
 	})
@@ -238,34 +226,34 @@ func (a *Auth) verifyPassword(ctx context.Context, r *Request, in *VerifyPasswor
 		return StatusResult{}, err
 	}
 	if !ok {
-		return StatusResult{}, ErrInvalidPassword.With(http.StatusBadRequest)
+		return StatusResult{}, ErrInvalidPassword.WithStatus(http.StatusBadRequest)
 	}
 	return StatusResult{Status: true}, nil
 }
 
-func (a *Auth) changePassword(ctx context.Context, r *Request, in *ChangePasswordInput) (*ChangePasswordResult, error) {
+func (a *Auth) changePassword(ctx context.Context, r *Request, in *ChangePasswordInput) (ChangePasswordResult, error) {
 	user := r.Session().User
 	if err := a.CheckNewPassword(ctx, in.NewPassword); err != nil {
-		return nil, err
+		return ChangePasswordResult{}, err
 	}
 	if err := a.CheckPasswordLength(ctx, in.CurrentPassword); err != nil {
-		return nil, err
+		return ChangePasswordResult{}, err
 	}
 	account, err := a.Accounts.Credential(ctx, user.ID)
 	if errors.Is(err, db.ErrNotFound) || err == nil && (account.Password == nil || *account.Password == "") {
-		return nil, ErrCredentialAccountNotFound.With(http.StatusBadRequest)
+		return ChangePasswordResult{}, ErrCredentialAccountNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
-		return nil, err
+		return ChangePasswordResult{}, err
 	}
 	hash, err := a.hasher.Hash(ctx, in.NewPassword)
 	if err != nil {
-		return nil, err
+		return ChangePasswordResult{}, err
 	}
 	if ok, err := a.hasher.Verify(ctx, *account.Password, in.CurrentPassword); err != nil {
-		return nil, err
+		return ChangePasswordResult{}, err
 	} else if !ok {
-		return nil, ErrInvalidPassword.With(http.StatusBadRequest)
+		return ChangePasswordResult{}, ErrInvalidPassword.WithStatus(http.StatusBadRequest)
 	}
 
 	var session *Session
@@ -281,7 +269,7 @@ func (a *Auth) changePassword(ctx context.Context, r *Request, in *ChangePasswor
 		// checked, or whoever knows the old one could take the account back.
 		_, err := a.Accounts.Update(ctx, account.ID, db.Patch{"password": hash}, db.Eq("password", *account.Password))
 		if errors.Is(err, db.ErrNotFound) {
-			return ErrInvalidPassword.With(http.StatusBadRequest)
+			return ErrInvalidPassword.WithStatus(http.StatusBadRequest)
 		}
 		if unlessCanceled(err) != nil {
 			return err
@@ -289,19 +277,19 @@ func (a *Auth) changePassword(ctx context.Context, r *Request, in *ChangePasswor
 		if !in.RevokeOtherSessions {
 			return nil
 		}
-		session, err = a.Sessions.Create(ctx, CreateSession{UserID: user.ID})
+		session, err = a.Sessions.Create(ctx, SessionParams{UserID: user.ID})
 		if errors.Is(err, ErrCancelWrite) {
-			return ErrFailedToGetSession.With(http.StatusInternalServerError)
+			return ErrFailedToGetSession.WithStatus(http.StatusInternalServerError)
 		}
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return ChangePasswordResult{}, err
 	}
-	res := &ChangePasswordResult{User: a.PublicUser(&user)}
+	res := ChangePasswordResult{User: a.PublicUser(&user)}
 	if session != nil {
 		if err := r.StartSession(ctx, &SessionUser{Session: *session, User: user}); err != nil {
-			return nil, err
+			return ChangePasswordResult{}, err
 		}
 		res.Token = &session.Token
 	}
@@ -319,7 +307,7 @@ func (a *Auth) setPassword(ctx context.Context, r *Request, in *SetPasswordInput
 	}
 	exists := err == nil
 	if exists && account.Password != nil && *account.Password != "" {
-		return StatusResult{}, ErrPasswordAlreadySet.With(http.StatusBadRequest)
+		return StatusResult{}, ErrPasswordAlreadySet.WithStatus(http.StatusBadRequest)
 	}
 	hash, err := a.hasher.Hash(ctx, in.NewPassword)
 	if err != nil {
@@ -328,7 +316,7 @@ func (a *Auth) setPassword(ctx context.Context, r *Request, in *SetPasswordInput
 	if exists {
 		_, err = a.Accounts.Update(ctx, account.ID, db.Patch{"password": hash})
 	} else {
-		err = a.Accounts.Link(ctx, passwordAccount(userID, hash))
+		err = a.Accounts.Create(ctx, passwordAccount(userID, hash))
 	}
 	if err := unlessCanceled(err); err != nil {
 		return StatusResult{}, err

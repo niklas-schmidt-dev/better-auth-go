@@ -58,7 +58,7 @@ func newAccounts(t *testing.T, ids db.IDs, opts ...*options.ClientOptions) accou
 	t.Helper()
 	database := newDatabase(t, opts...)
 	schema := accountSchema(t, db.SchemaOptions{IDs: ids})
-	d := open(t, mongodb.New(database), schema, ids, nil)
+	d := open(t, mongodb.New(database, mongodb.Options{}), schema, ids, nil)
 	conn, err := db.NewConn(d, schema, db.ConnOptions{IDs: ids})
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestErrorsHideValues(t *testing.T) {
 
 func TestUnknownTable(t *testing.T) {
 	t.Parallel()
-	d := open(t, mongodb.New(newDatabase(t)), nil, db.RandomIDs, nil)
+	d := open(t, mongodb.New(newDatabase(t), mongodb.Options{}), nil, db.RandomIDs, nil)
 	if _, err := d.Count(t.Context(), dbtest.Schema(db.RandomIDs).Table("item"), nil); err == nil {
 		t.Error("a table outside the schema was accepted")
 	}

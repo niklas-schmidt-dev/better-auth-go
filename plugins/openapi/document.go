@@ -143,39 +143,39 @@ func (p *Plugin) build() (*Document, error) {
 		}},
 		Paths: map[string]map[string]*Operation{},
 	}
-	for _, t := range p.auth.Tables() {
-		if t.Key != "session" && p.auth.Schema().Table(t.Key) == nil {
+	for _, t := range p.Auth().Tables() {
+		if t.Key != "session" && p.Auth().Schema().Table(t.Key) == nil {
 			continue // only in secondary storage; responses contain sessions
 		}
 		d.Components.Schemas[capitalize(t.Key)] = tableSchema(t)
 	}
 	ids := map[string]bool{}
-	for _, e := range p.auth.Endpoints() {
-		s := e.Info()
-		if e.Plugin() == p.ID() || s.ServerOnly || s.Path == "" || p.disabled(s.Path) {
+	for _, e := range p.Auth().Endpoints() {
+		s := e.Describe()
+		if s.Plugin == p.ID() || s.ServerOnly || s.Path == "" || p.disabled(s.Path) {
 			continue
 		}
 		doc, known := docs[s.Name]
-		core := e.Plugin() == "" || known && doc.Plugin == "" // or a replacement
-		if known && !core && doc.Plugin != e.Plugin() {
+		core := s.Plugin == "" || known && doc.Plugin == "" // or a replacement
+		if known && !core && doc.Plugin != s.Plugin {
 			known = false // an endpoint of another plugin with this name
 		}
 		if !known {
 			if s.Doc.Hidden {
 				continue
 			}
-			doc = ownDoc(e)
+			doc = ownDoc(&s)
 		}
 		o := Operation{
-			Tags: []string{capitalize(e.Plugin())}, Description: doc.Description,
-			Security: []map[string][]string{{"bearerAuth": {}}}, Parameters: parameters(e, doc.Parameters),
+			Tags: []string{capitalize(s.Plugin)}, Description: doc.Description,
+			Security: []map[string][]string{{"bearerAuth": {}}}, Parameters: parameters(&s, doc.Parameters),
 			Responses: maps.Clone(failures),
 		}
 		if core {
 			o.Tags = []string{"Default"}
 		}
 		maps.Copy(o.Responses, doc.Responses)
-		body := p.body(e, doc.RequestBody)
+		body := p.body(&s, doc.RequestBody)
 		if body == nil && core {
 			body = requestBody{Content: content(object(nil))}
 		}
@@ -237,19 +237,18 @@ var parameter = regexp.MustCompile(`\{(\w+)\}`)
 
 // disabled reports whether a route is in Config.DisabledPaths.
 func (p *Plugin) disabled(path string) bool {
-	return slices.Contains(p.auth.Config().DisabledPaths, path) ||
-		slices.Contains(p.auth.Config().DisabledPaths, parameter.ReplaceAllString(path, ":$1"))
+	match := betterauth.Paths(p.Auth().Config().DisabledPaths...)
+	return match(&betterauth.Request{Path: path}) || match(&betterauth.Request{Path: parameter.ReplaceAllString(path, ":$1")})
 }
 
 // ownDoc describes an endpoint that Better Auth does not have.
-func ownDoc(e betterauth.AnyEndpoint) upstreamDoc {
-	s := e.Info()
+func ownDoc(s *betterauth.Description) upstreamDoc {
 	doc := upstreamDoc{OperationID: s.Doc.OperationID, Description: s.Doc.Description, Responses: map[string]any{}}
 	if doc.OperationID == "" {
 		doc.OperationID = s.Name
 	}
 	ok := response{Description: "Success"}
-	if out := e.OutputSchema(); out != nil && (len(out.Properties) > 0 || len(out.Type) == 0 || out.Type[0] != "object" || out.AdditionalProperties != nil) {
+	if out := s.Output; out != nil && (len(out.Properties) > 0 || len(out.Type) == 0 || out.Type[0] != "object" || out.AdditionalProperties != nil) {
 		ok.Content = content(out)
 	}
 	doc.Responses["200"] = ok
@@ -261,7 +260,7 @@ func ownDoc(e betterauth.AnyEndpoint) upstreamDoc {
 
 // parameters returns those given or, without any, the query parameters. Those
 // of the path are added if they are missing.
-func parameters(e betterauth.AnyEndpoint, given []any) []any {
+func parameters(s *betterauth.Description, given []any) []any {
 	list := append([]any{}, given...)
 	seen := map[string]bool{}
 	for _, g := range given {
@@ -271,7 +270,7 @@ func parameters(e betterauth.AnyEndpoint, given []any) []any {
 		}
 	}
 	var path []any
-	for _, param := range e.Parameters() {
+	for _, param := range s.Parameters {
 		switch {
 		case param.In == "path" && seen[param.Name]:
 		case param.In == "path":
@@ -282,7 +281,7 @@ func parameters(e betterauth.AnyEndpoint, given []any) []any {
 			list = append(list, param)
 		}
 	}
-	for _, match := range parameter.FindAllStringSubmatch(e.Info().Path, -1) {
+	for _, match := range parameter.FindAllStringSubmatch(s.Path, -1) {
 		if !seen[match[1]] { // the handler reads it from Request.Params
 			path = append(path, bind.Parameter{Name: match[1], In: "path", Required: true, Schema: &bind.Schema{Type: bind.Types{"string"}}})
 		}
@@ -293,20 +292,18 @@ func parameters(e betterauth.AnyEndpoint, given []any) []any {
 // userInput are the paths that take values for additional columns of the user.
 var userInput = map[string]bool{"/sign-up/email": true, "/update-user": true}
 
-func (p *Plugin) body(e betterauth.AnyEndpoint, given map[string]any) any {
-	path := e.Info().Path
+func (p *Plugin) body(e *betterauth.Description, given map[string]any) any {
 	if given == nil {
-		schema := e.InputSchema()
+		schema := e.Input
 		if schema == nil {
 			return nil
 		}
-		required := e.InputRequired()
-		return requestBody{Required: &required, Content: content(schema)}
+		return requestBody{Required: &e.InputRequired, Content: content(schema)}
 	}
-	if !userInput[path] {
+	if !userInput[e.Path] {
 		return given
 	}
-	columns, err := p.auth.DB().ExtraColumns[betterauth.User]()
+	columns, err := p.Auth().DB().ExtraColumns[betterauth.User]()
 	if err != nil {
 		return given
 	}
@@ -325,7 +322,7 @@ func (p *Plugin) body(e betterauth.AnyEndpoint, given map[string]any) any {
 		s := columnSchema(c)
 		s.ReadOnly = false
 		properties[c.Name] = s
-		if path == "/sign-up/email" && !c.Nullable && !c.Optional && c.Default == nil {
+		if e.Path == "/sign-up/email" && !c.Nullable && !c.Optional && c.Default == nil {
 			required = append(required, c.Name)
 		}
 	}

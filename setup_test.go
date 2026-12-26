@@ -19,6 +19,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 	"github.com/niklas-schmidt-dev/better-auth-go/social"
 )
 
@@ -55,18 +56,20 @@ func TestSetupErrors(t *testing.T) {
 	for want, configure := range map[string]func(*betterauth.Config){
 		"must start with http":           func(c *betterauth.Config) { c.BaseURL = "localhost:3000" },
 		"ftp://example.com":              func(c *betterauth.Config) { c.BaseURL = "ftp://example.com" },
-		"AllowedHosts must not be empty": func(c *betterauth.Config) { c.DynamicBaseURL = &betterauth.DynamicBaseURL{} },
+		"AllowedHosts must not be empty": func(c *betterauth.Config) { c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{} },
 		`Protocol "gopher"`: func(c *betterauth.Config) {
-			c.DynamicBaseURL = &betterauth.DynamicBaseURL{AllowedHosts: []string{"a.com"}, Protocol: "gopher"}
+			c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"a.com"}, Protocol: "gopher"}
 		},
 		"nonsense": func(c *betterauth.Config) {
-			c.DynamicBaseURL = &betterauth.DynamicBaseURL{AllowedHosts: []string{"a.com"}, Fallback: "nonsense"}
+			c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"a.com"}, Fallback: "nonsense"}
 		},
-		`"sign-up/email" must start with`:    func(c *betterauth.Config) { c.DisabledPaths = []string{"sign-up/email"} },
-		`"/x/" must start with`:              func(c *betterauth.Config) { c.Advanced.OriginCheckExempt = []string{"/x/"} },
-		"Session.ExpiresIn must not be":      func(c *betterauth.Config) { c.Session.ExpiresIn = -time.Hour },
-		"greater than MaxPasswordLength":     func(c *betterauth.Config) { c.EmailPassword.MinPasswordLength = 200 },
-		"Secure and Insecure exclude":        func(c *betterauth.Config) { c.Advanced.Cookies.Secure, c.Advanced.Cookies.Insecure = true, true },
+		`"sign-up/email" must start with`: func(c *betterauth.Config) { c.DisabledPaths = []string{"sign-up/email"} },
+		`"/x/" must start with`:           func(c *betterauth.Config) { c.Advanced.OriginCheckExempt = []string{"/x/"} },
+		"Session.ExpiresIn must not be":   func(c *betterauth.Config) { c.Session.ExpiresIn = -time.Hour },
+		"greater than MaxPasswordLength":  func(c *betterauth.Config) { c.EmailPassword.MinPasswordLength = 200 },
+		"identifiers are looked up": func(c *betterauth.Config) {
+			c.Verification.Identifiers = map[string]secret.Storage{"": secret.Encrypted}
+		},
 		"needs a Domain or BaseURL":          func(c *betterauth.Config) { c.BaseURL, c.Advanced.Cookies.CrossSubDomain = "", true },
 		"OnError.URL":                        func(c *betterauth.Config) { c.OnError.URL = "error page" },
 		"a memory database generates no ids": func(c *betterauth.Config) { c.Database, c.Advanced.IDs = memory.New(), db.DatabaseIDs },
@@ -87,8 +90,8 @@ func TestSetupErrors(t *testing.T) {
 		}
 	}
 	// Several problems are reported at once.
-	err := setupError(t, func(c *betterauth.Config) { c.DisabledPaths, c.RateLimit.Max = []string{"x"}, -1 })
-	if err == nil || !strings.Contains(err.Error(), "DisabledPaths") || !strings.Contains(err.Error(), "RateLimit.Max") {
+	err := setupError(t, func(c *betterauth.Config) { c.DisabledPaths, c.RateLimit.Window = []string{"x"}, -1 })
+	if err == nil || !strings.Contains(err.Error(), "DisabledPaths") || !strings.Contains(err.Error(), "RateLimit.Window") {
 		t.Error(err)
 	}
 }
@@ -102,9 +105,9 @@ func TestSetupWarnings(t *testing.T) {
 	t.Parallel()
 	for want, configure := range map[string]func(*betterauth.Config){
 		"no base URL is configured": func(c *betterauth.Config) { c.BaseURL = "" },
-		"CookieCache.Refresh only":  func(c *betterauth.Config) { c.Database, c.Session.CookieCache.Refresh = memory.New(), true },
+		"CookieCache.Refresh only":  func(c *betterauth.Config) { c.Database, c.Session.CookieCache.Refresh = memory.New(), betterauth.On },
 		"only applies to a server without a database": func(c *betterauth.Config) {
-			c.SecondaryStorage, c.Session.CookieCache.Refresh = db.NewMemoryKV(), true
+			c.SecondaryStorage, c.Session.CookieCache.Refresh = db.NewMemoryKV(), betterauth.On
 		},
 		"trusted origin has a path": func(c *betterauth.Config) { c.TrustedOrigins = []string{"https://a.com/"} },
 		"provider=github": func(c *betterauth.Config) {
@@ -126,8 +129,10 @@ func TestSetupWarnings(t *testing.T) {
 	if got := log.String(); strings.Contains(got, "level=WARN") || strings.Contains(got, "level=ERROR") {
 		t.Error(got)
 	}
-	secure := pipeNoUser.New(t, func(c *betterauth.Config) { c.Database, c.Session.CookieCache.Refresh = db.Opener(memory.New()), true })
-	if secure.Config().Session.CookieCache.Refresh {
+	secure := pipeNoUser.New(t, func(c *betterauth.Config) {
+		c.Database, c.Session.CookieCache.Refresh = db.Opener(memory.New()), betterauth.On
+	})
+	if secure.Config().Session.CookieCache.Refresh != betterauth.Off {
 		t.Error("the setting is not ignored")
 	}
 }
@@ -149,7 +154,7 @@ func TestEnvironment(t *testing.T) {
 		t.Errorf("the configuration must win, got %q", got)
 	}
 	if got := bare(func(c *betterauth.Config) {
-		c.DynamicBaseURL = &betterauth.DynamicBaseURL{AllowedHosts: []string{"a.com"}}
+		c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"a.com"}}
 	}).Auth.BaseURL(); got != "" {
 		t.Errorf("base URL %q", got)
 	}
@@ -175,7 +180,7 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("%q %q %+v", c.AppName, c.BasePath, c.EmailPassword)
 	}
 	s := c.Session
-	if s.ExpiresIn != 7*24*time.Hour || s.UpdateAge != 24*time.Hour || s.FreshAge != 24*time.Hour || s.CookieCache.Enabled || s.CookieCache.Refresh || s.CookieCache.MaxAge != 5*time.Minute || s.CookieCache.RefreshAge != time.Minute {
+	if s.ExpiresIn != 7*24*time.Hour || s.UpdateAge != 24*time.Hour || s.FreshAge != 24*time.Hour || s.CookieCache.Enabled || s.CookieCache.Refresh != betterauth.Off || s.CookieCache.ExpiresIn != 5*time.Minute || s.CookieCache.RefreshAge != time.Minute {
 		t.Errorf("%+v", s)
 	}
 	if c.Account.StoreInCookie || c.Account.StoreStateInCookie {
@@ -185,13 +190,13 @@ func TestDefaults(t *testing.T) {
 	stateless := func(c *betterauth.Config) { c.Database = nil }
 	c = pipeNoUser.New(t, stateless).Config()
 	cache := c.Session.CookieCache
-	if !cache.Enabled || cache.Strategy != betterauth.CacheJWE || !cache.Refresh || cache.MaxAge != 7*24*time.Hour || cache.RefreshAge != 7*24*time.Hour/5 || !c.Account.StoreInCookie || !c.Account.StoreStateInCookie {
+	if !cache.Enabled || cache.Strategy != betterauth.CacheJWE || cache.Refresh != betterauth.On || cache.ExpiresIn != 7*24*time.Hour || cache.RefreshAge != 7*24*time.Hour/5 || !c.Account.StoreInCookie || !c.Account.StoreStateInCookie {
 		t.Errorf("%+v %+v", cache, c.Account)
 	}
 	c = pipeNoUser.New(t, stateless, func(c *betterauth.Config) {
 		c.Session.ExpiresIn, c.Session.UpdateAge, c.Session.CookieCache.RefreshAge = 2*time.Hour, time.Hour, 5*time.Minute
 	}).Config()
-	if c.Session.ExpiresIn != 2*time.Hour || c.Session.UpdateAge != time.Hour || c.Session.CookieCache.MaxAge != 2*time.Hour || c.Session.CookieCache.RefreshAge != 5*time.Minute {
+	if c.Session.ExpiresIn != 2*time.Hour || c.Session.UpdateAge != time.Hour || c.Session.CookieCache.ExpiresIn != 2*time.Hour || c.Session.CookieCache.RefreshAge != 5*time.Minute {
 		t.Errorf("%+v", c.Session.CookieCache)
 	}
 	// Secondary storage holds sessions but no accounts.
@@ -200,12 +205,12 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("%+v %+v", c.Session.CookieCache, c.Account)
 	}
 
-	custom := betterauth.Config{AppName: "Shop", Session: betterauth.SessionConfig{NoFreshAge: true, AlwaysUpdate: true, CookieCache: betterauth.CookieCache{MaxAge: 100 * time.Second}}}
+	custom := betterauth.Config{AppName: "Shop", Session: betterauth.SessionConfig{FreshAge: -1, UpdateAge: -1, CookieCache: betterauth.CookieCacheConfig{ExpiresIn: 100 * time.Second}}}
 	custom.EmailPassword.MinPasswordLength = 4
 	c = pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.AppName, c.Session, c.EmailPassword = custom.AppName, custom.Session, custom.EmailPassword
 	}).Config()
-	if c.AppName != "Shop" || c.EmailPassword.MinPasswordLength != 4 || c.Session.FreshAge != 0 || c.Session.UpdateAge != 0 || c.Session.CookieCache.RefreshAge != 20*time.Second {
+	if c.AppName != "Shop" || c.EmailPassword.MinPasswordLength != 4 || c.Session.FreshAge != -1 || c.Session.UpdateAge != -1 || c.Session.CookieCache.RefreshAge != 20*time.Second {
 		t.Errorf("%+v", c.Session)
 	}
 }
@@ -230,7 +235,7 @@ func TestPluginSetup(t *testing.T) {
 		}}
 	}
 	quota := betterauth.NewError("QUOTA", "Quota exceeded")
-	cfg := betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Logger: new(pipeLog).logger(), EmailPassword: betterauth.EmailPassword{MaxPasswordLength: 50}}
+	cfg := betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Logger: new(pipeLog).logger(), EmailPassword: betterauth.EmailPasswordConfig{MaxPasswordLength: 50}}
 	kv := db.NewMemoryKV()
 	cfg.Plugins = []betterauth.Plugin{
 		plugin("a", func(reg *betterauth.Registry) {
@@ -274,10 +279,10 @@ func TestPluginSetup(t *testing.T) {
 	if _, ok := a.Provider("google"); ok {
 		t.Error("unknown provider")
 	}
-	if p, ok := betterauth.Lookup[*pipePlugin](a); !ok || p.ID() != "a" {
+	if p, ok := a.Plugin[*pipePlugin](); !ok || p.ID() != "a" {
 		t.Error(p, ok)
 	}
-	if _, ok := betterauth.Lookup[*brokenPlugin](a); ok {
+	if _, ok := a.Plugin[*brokenPlugin](); ok {
 		t.Error("a plugin that is not there was found")
 	}
 	order = nil
@@ -301,15 +306,15 @@ func TestDynamicBaseURL(t *testing.T) {
 			return nil
 		}
 	}
-	hosts := func(d betterauth.DynamicBaseURL, trust bool) *betterauthtest.Instance {
+	hosts := func(d betterauth.DynamicBaseURLConfig, trust bool) *betterauthtest.Instance {
 		return pipeNoUser.New(t, tell, func(c *betterauth.Config) {
 			c.BaseURL, c.DynamicBaseURL, c.Advanced.TrustProxyHeaders = "", &d, trust
 		})
 	}
 	allowed := []string{"myapp.com", "*.vercel.app", "preview-*.myapp.com", "localhost:*"}
-	proxied := hosts(betterauth.DynamicBaseURL{AllowedHosts: allowed}, true)
-	direct := hosts(betterauth.DynamicBaseURL{AllowedHosts: allowed}, false)
-	fallback := hosts(betterauth.DynamicBaseURL{AllowedHosts: allowed, Protocol: "https", Fallback: "https://main.example.com"}, true)
+	proxied := hosts(betterauth.DynamicBaseURLConfig{AllowedHosts: allowed}, true)
+	direct := hosts(betterauth.DynamicBaseURLConfig{AllowedHosts: allowed}, false)
+	fallback := hosts(betterauth.DynamicBaseURLConfig{AllowedHosts: allowed, Protocol: "https", Fallback: "https://main.example.com"}, true)
 	inferred := pipeNoUser.New(t, tell, func(c *betterauth.Config) { c.BaseURL = "" })
 	inferredProxied := pipeNoUser.New(t, tell, func(c *betterauth.Config) { c.BaseURL, c.Advanced.TrustProxyHeaders = "", true })
 
@@ -348,18 +353,17 @@ func TestDynamicBaseURLOfCalls(t *testing.T) {
 	t.Parallel()
 	var hosts betterauthtest.Recorder[string]
 	var base string
-	open := func(d *betterauth.DynamicBaseURL, trust bool) func(h http.Header) (string, error) {
+	open := func(d *betterauth.DynamicBaseURLConfig, trust bool) func(h http.Header) (string, error) {
 		srv := pipeNoUser.New(t, func(c *betterauth.Config) {
 			if d != nil {
 				c.BaseURL, c.DynamicBaseURL = "", d
 			}
 			c.Advanced.TrustProxyHeaders = trust
 			c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error { base = r.BaseURL(); return nil }
-			c.TrustedOriginsFunc = func(ctx context.Context, r *http.Request) ([]string, error) {
-				if r == nil {
-					return nil, nil
-				}
-				return nil, hosts.Record(ctx, r.Host+r.Header.Get("X-Tenant"))
+			c.TrustedOriginsFunc = func(ctx context.Context) ([]string, error) {
+				r, _ := betterauth.RequestFrom(ctx)
+				host, _, _ := strings.Cut(strings.TrimPrefix(r.BaseURL(), "https://"), "/")
+				return nil, hosts.Record(ctx, host+r.Header.Get("X-Tenant"))
 			}
 		})
 		return func(h http.Header) (string, error) {
@@ -370,10 +374,10 @@ func TestDynamicBaseURLOfCalls(t *testing.T) {
 	}
 	const example = "example.com"
 	forwarded := http.Header{"Host": {example}, "X-Forwarded-Host": {"proxy.example.com"}, "X-Forwarded-Proto": {"http"}}
-	plain := &betterauth.DynamicBaseURL{AllowedHosts: []string{example, "proxy.example.com", "localhost:3000"}}
+	plain := &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{example, "proxy.example.com", "localhost:3000"}}
 	for _, tc := range []struct {
 		name   string
-		config *betterauth.DynamicBaseURL
+		config *betterauth.DynamicBaseURLConfig
 		trust  bool
 		header http.Header
 		want   string // empty for an error
@@ -386,7 +390,7 @@ func TestDynamicBaseURLOfCalls(t *testing.T) {
 		{"other host", plain, false, http.Header{"Host": {"evil.com"}}, ""},
 		{"no host", plain, false, http.Header{"X-Tenant": {"a"}}, ""},
 		{"no header", plain, false, nil, ""},
-		{"fallback", &betterauth.DynamicBaseURL{AllowedHosts: []string{example}, Fallback: "https://default.example.com"}, false, nil, "https://default.example.com/api/auth"},
+		{"fallback", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{example}, Fallback: "https://default.example.com"}, false, nil, "https://default.example.com/api/auth"},
 	} {
 		got, err := open(tc.config, tc.trust)(tc.header)
 		var public *betterauth.Error
@@ -403,10 +407,10 @@ func TestDynamicBaseURLOfCalls(t *testing.T) {
 // AllowedHosts are trusted origins, whichever of them a request is for.
 func TestDynamicBaseURLOrigins(t *testing.T) {
 	t.Parallel()
-	check := func(protocol string, want map[string]bool) {
+	check := func(protocol betterauth.Protocol, want map[string]bool) {
 		srv := originServer(t, func(c *betterauth.Config) {
 			c.BaseURL, c.TrustedOrigins = "", nil
-			c.DynamicBaseURL = &betterauth.DynamicBaseURL{
+			c.DynamicBaseURL = &betterauth.DynamicBaseURLConfig{
 				AllowedHosts: []string{"myapp.com", "*.vercel.app", "localhost:3000", "http://plain.example.com"}, Protocol: protocol, Fallback: "https://fallback.example.com/x",
 			}
 		})
@@ -423,15 +427,15 @@ func TestDynamicBaseURLOrigins(t *testing.T) {
 	}
 	with := func(more map[string]bool) map[string]bool { m := maps.Clone(always); maps.Copy(m, more); return m }
 	check("", with(map[string]bool{"https://myapp.com": true, "http://myapp.com": false, "https://x.vercel.app": true, "https://localhost:3000": true}))
-	check("https", with(map[string]bool{"https://myapp.com": true, "http://myapp.com": false, "http://x.vercel.app": false}))
-	check("auto", with(map[string]bool{"https://myapp.com": true, "http://myapp.com": true, "http://x.vercel.app": true}))
-	check("http", with(map[string]bool{"http://myapp.com": true, "https://myapp.com": false}))
+	check(betterauth.HTTPS, with(map[string]bool{"https://myapp.com": true, "http://myapp.com": false, "http://x.vercel.app": false}))
+	check(betterauth.HTTPOrHTTPS, with(map[string]bool{"https://myapp.com": true, "http://myapp.com": true, "http://x.vercel.app": true}))
+	check(betterauth.HTTP, with(map[string]bool{"http://myapp.com": true, "https://myapp.com": false}))
 }
 
 func TestDynamicCookieDomain(t *testing.T) {
 	t.Parallel()
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
-		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURL{AllowedHosts: []string{"auth.example1.com", "auth.example2.com"}, Protocol: "https"}
+		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"auth.example1.com", "auth.example2.com"}, Protocol: "https"}
 		c.Advanced.Cookies.CrossSubDomain = true
 		c.Hooks.Before = func(_ context.Context, r *betterauth.Request) error { return r.SetCookie(r.NewCookie("x", time.Hour)) }
 	})
@@ -477,9 +481,8 @@ func TestSchemaCheck(t *testing.T) {
 		srv := open(t, func(context.Context) ([]db.SchemaFinding, error) { checks.Add(1); return drift, nil }, func(c *betterauth.Config) {
 			c.OnError.Handle = func(ctx context.Context, err error) { _ = seen.Record(ctx, err) }
 		}, pipeWith(func(reg *betterauth.Registry) {
-			reg.OnRequest(func(context.Context, *http.Request) (*http.Request, *betterauth.Response, error) {
-				t.Error("a plugin handled the request")
-				return nil, nil, nil
+			reg.Wrap(func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a plugin handled the request") })
 			})
 		}))
 		if checks.Load() != 0 {
@@ -527,7 +530,7 @@ func TestSchemaCheck(t *testing.T) {
 	})
 	t.Run("skipped", func(t *testing.T) {
 		t.Parallel()
-		srv := open(t, func(context.Context) ([]db.SchemaFinding, error) { return drift, nil }, func(c *betterauth.Config) { c.Advanced.SkipSchemaCheck = true })
+		srv := open(t, func(context.Context) ([]db.SchemaFinding, error) { return drift, nil }, func(c *betterauth.Config) { c.Advanced.DisableSchemaCheck = true })
 		srv.Client().Get(t, "/ok").Want(t, 200)
 		// Tools can still ask for it.
 		if found, err := srv.DB().Driver().(db.SchemaChecker).CheckSchema(t.Context()); len(found) != 1 || err != nil {
@@ -549,7 +552,7 @@ func TestSchemaCheck(t *testing.T) {
 	})
 	t.Run("migration", func(t *testing.T) {
 		t.Parallel()
-		srv := betterauthtest.Options{Database: "sqlite", NoMigration: true}.New(t)
+		srv := betterauthtest.Options{Database: "sqlite", DisableMigration: true}.New(t)
 		srv.Client().Get(t, "/ok").Want(t, 500)
 		srv.Migrate(t)
 		srv.Client().Get(t, "/ok").Want(t, 200)
@@ -581,7 +584,7 @@ func TestCoreTables(t *testing.T) {
 		}, []string{"user", "session", "account", "verification"}},
 		"rate limits": {func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase }, []string{"user", "session", "account", "verification", "rateLimit"}},
 	} {
-		srv := betterauthtest.Options{Database: "sqlite", NoTestUser: true}.New(t, tc.configure)
+		srv := betterauthtest.Options{Database: "sqlite", DisableTestUser: true}.New(t, tc.configure)
 		var got []string
 		for _, table := range srv.Schema() {
 			got = append(got, table.Key)
@@ -650,4 +653,119 @@ func TestBackground(t *testing.T) {
 			t.Error(err, done)
 		}
 	})
+}
+
+type basePlugin struct {
+	betterauth.Base
+	API struct {
+		Hello *betterauth.Endpoint[betterauth.None, string]
+		Off   *betterauth.Endpoint[betterauth.None, string]
+	}
+	endpoints any
+}
+
+func (*basePlugin) ID() string { return "base" }
+
+func (p *basePlugin) Register(reg *betterauth.Registry) error {
+	if p.Auth() != reg.Auth() {
+		return errors.New("Register runs before the plugin knows its server")
+	}
+	if p.endpoints == nil {
+		p.endpoints = &p.API
+	}
+	reg.Endpoints(p.endpoints)
+	return nil
+}
+
+func TestPluginBase(t *testing.T) {
+	t.Parallel()
+	p := &basePlugin{}
+	p.API.Hello = betterauth.NewEndpoint(betterauth.Spec{Name: "hello", Methods: []string{"GET"}, Path: "/hello"},
+		func(context.Context, *betterauth.Request, *betterauth.None) (string, error) { return "hi", nil })
+	if _, err := p.API.Hello.Call(t.Context(), betterauth.None{}); err == nil {
+		t.Error("an endpoint without a server works")
+	}
+	with := func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) }
+	srv := pipeNoUser.New(t, with)
+	if out, err := p.API.Hello.Call(t.Context(), betterauth.None{}); out != "hi" || err != nil {
+		t.Error(out, err)
+	}
+	// A field that is nil stands for an endpoint that is turned off.
+	if _, err := p.API.Off.Call(t.Context(), betterauth.None{}); err == nil || !strings.Contains(err.Error(), "turns it off") {
+		t.Error(err)
+	}
+	if found, ok := srv.Plugin[*basePlugin](); !ok || found != p || p.Auth() != srv.Auth {
+		t.Error("the plugin is not found or has another server")
+	}
+	// The second server must not take the plugin away from the first one.
+	if err := setupError(t, with); err == nil || !strings.Contains(err.Error(), "belongs to another server") {
+		t.Error(err)
+	}
+	if p.Auth() != srv.Auth {
+		t.Error("the plugin has changed its server")
+	}
+	for _, wrong := range []any{p.API, []betterauth.AnyEndpoint{p.API.Hello}, new(int)} {
+		if err := setupError(t, func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{&basePlugin{endpoints: wrong}} }); err == nil || !strings.Contains(err.Error(), "pointer to a struct") {
+			t.Errorf("%T: %v", wrong, err)
+		}
+	}
+}
+
+// earlyPlugin asks for a plugin that is configured after it.
+type earlyPlugin struct{ found bool }
+
+func (*earlyPlugin) ID() string { return "early" }
+
+func (p *earlyPlugin) Register(reg *betterauth.Registry) error {
+	_, inAuth := reg.Auth().Plugin[*basePlugin]()
+	_, configured := reg.Plugin[*basePlugin]()
+	p.found = !inAuth && configured
+	return nil
+}
+
+func TestRegistryPlugin(t *testing.T) {
+	t.Parallel()
+	early := &earlyPlugin{}
+	pipeNoUser.New(t, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, early, &basePlugin{}) })
+	if !early.found {
+		t.Error("Registry.Plugin does not find a plugin that comes later")
+	}
+}
+
+// closingDatabase counts the drivers that are open.
+type closingDatabase struct {
+	db.Opener
+	open atomic.Int64
+}
+
+type closingDriver struct {
+	db.Driver
+	open *atomic.Int64
+}
+
+func (d *closingDriver) Close() error { d.open.Add(-1); return nil }
+
+func (d *closingDatabase) Open(ctx context.Context, o db.OpenOptions) (db.Driver, error) {
+	driver, err := d.Opener.Open(ctx, o)
+	d.open.Add(1)
+	return &closingDriver{driver, &d.open}, err
+}
+
+func TestNewClosesAfterFailure(t *testing.T) {
+	t.Parallel()
+	database := &closingDatabase{Opener: memory.New()}
+	closed := false
+	broken := errors.New("broken")
+	err := setupError(t, func(c *betterauth.Config) { c.Database = database }, pipeWith(func(reg *betterauth.Registry) {
+		reg.OnClose(func(context.Context) error { closed = true; return nil })
+		reg.OnInit(func(context.Context) error {
+			if database.open.Load() != 1 {
+				t.Error("the database is not open")
+			}
+			return broken
+		})
+	}))
+	if !errors.Is(err, broken) || database.open.Load() != 0 || !closed {
+		t.Errorf("%v, %d drivers are open, closed the plugin: %t", err, database.open.Load(), closed)
+	}
 }

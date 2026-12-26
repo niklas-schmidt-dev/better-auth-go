@@ -81,56 +81,53 @@ type TeamMemberInput struct {
 	OrganizationID string `json:"organizationId" check:"optional" doc:"The organization ID which the team falls under. If not provided, it will default to the user's active organization."`
 }
 
-func (p *Plugin) teamEndpoints() []betterauth.AnyEndpoint {
+func (p *Plugin) teamEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
-	session := []betterauth.Middleware{betterauth.RequireSession}
+	session := []betterauth.Middleware{betterauth.NeedSession}
 	extra := p.config.Tables.Team.Extra
-	p.CreateTeam = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CreateTeam = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createTeam", Methods: post, Path: "/organization/create-team", Columns: input("", extra, false),
 		Doc: betterauth.Doc{Description: "Create a new team within an organization"},
 	}, p.createTeam)
-	p.UpdateTeam = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.UpdateTeam = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updateTeam", Methods: post, Path: "/organization/update-team", NeedsHeader: true, Use: session, Columns: input("data", extra, true),
 		Doc: betterauth.Doc{Description: "Update an existing team in an organization"},
 	}, p.updateTeam)
-	p.RemoveTeam = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RemoveTeam = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "removeTeam", Methods: post, Path: "/organization/remove-team",
 		Doc: betterauth.Doc{Description: "Remove a team from an organization"},
 	}, p.removeTeam)
-	p.ListOrganizationTeams = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListOrganizationTeams = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listOrganizationTeams", Methods: get, Path: "/organization/list-teams", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "List all teams in an organization"},
 	}, p.listOrganizationTeams)
-	p.SetActiveTeam = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SetActiveTeam = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "setActiveTeam", Methods: post, Path: "/organization/set-active-team", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Set the active team for the current active organization"},
 	}, p.setActiveTeam)
-	p.ListUserTeams = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListUserTeams = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listUserTeams", Methods: get, Path: "/organization/list-user-teams", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "List teams for a user. Without parameters, returns teams for the current user across every organization they belong to. Pass `organizationId` to scope the result to a specific organization. Pass `userId` to list teams for another member; this requires `member:update` permission in the target organization (the explicit `organizationId` if provided, otherwise the session's active organization)."},
 	}, p.listUserTeams)
-	p.ListTeamMembers = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListTeamMembers = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listTeamMembers", Methods: get, Path: "/organization/list-team-members", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "List the members of the given team."},
 	}, p.listTeamMembers)
-	p.AddTeamMember = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.AddTeamMember = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "addTeamMember", Methods: post, Path: "/organization/add-team-member", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "The newly created member"},
 	}, p.addTeamMember)
-	p.RemoveTeamMember = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.RemoveTeamMember = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "removeTeamMember", Methods: post, Path: "/organization/remove-team-member", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Remove a member from a team"},
 	}, p.removeTeamMember)
-	return []betterauth.AnyEndpoint{
-		p.CreateTeam, p.UpdateTeam, p.RemoveTeam, p.ListOrganizationTeams, p.SetActiveTeam, p.ListUserTeams, p.ListTeamMembers, p.AddTeamMember, p.RemoveTeamMember,
-	}
 }
 
 // team returns a team of the organization.
 func (p *Plugin) team(ctx context.Context, organizationID, id string) (*Team, error) {
-	t, err := p.auth.DB().First[Team](ctx, db.Eq("id", id), db.Eq("organizationId", organizationID))
+	t, err := p.Auth().DB().First[Team](ctx, db.Eq("id", id), db.Eq("organizationId", organizationID))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, ErrTeamNotFound.With(http.StatusBadRequest)
+		return nil, ErrTeamNotFound.WithStatus(http.StatusBadRequest)
 	}
 	return t, err
 }
@@ -153,7 +150,7 @@ func membershipKey(teamID, userID string) (string, error) {
 
 // teamMember returns the membership of a user in a team, or nil.
 func (p *Plugin) teamMember(ctx context.Context, teamID, userID string) (*TeamMember, error) {
-	return optional(p.auth.DB().First[TeamMember](ctx, db.Eq("teamId", teamID), db.Eq("userId", userID)))
+	return optional(p.Auth().DB().First[TeamMember](ctx, db.Eq("teamId", teamID), db.Eq("userId", userID)))
 }
 
 // joinTeam adds a user to a team, or returns the membership they have. The
@@ -168,7 +165,7 @@ func (p *Plugin) joinTeam(ctx context.Context, organizationID, teamID, userID st
 	if err != nil {
 		return nil, err
 	}
-	conn, id := p.auth.DB(), db.Eq("id", teamID)
+	conn, id := p.Auth().DB(), db.Eq("id", teamID)
 	var joined *TeamMember
 	err = conn.InTx(ctx, func(ctx context.Context) error {
 		var err error
@@ -196,7 +193,7 @@ func (p *Plugin) joinTeam(ctx context.Context, organizationID, teamID, userID st
 			if joined, err = p.teamMember(ctx, teamID, userID); joined != nil || err != nil {
 				return err
 			}
-			return ErrTeamMemberLimitReached.With(http.StatusForbidden)
+			return ErrTeamMemberLimitReached.WithStatus(http.StatusForbidden)
 		}
 		joined = &TeamMember{TeamID: teamID, UserID: userID, MembershipKey: &key, CreatedAt: new(now())}
 		err = conn.Insert(ctx, joined)
@@ -217,13 +214,13 @@ func (p *Plugin) joinTeam(ctx context.Context, organizationID, teamID, userID st
 
 // freeSeats lowers the member counts of teams by one.
 func (p *Plugin) freeSeats(ctx context.Context, teamIDs []string) error {
-	_, err := p.auth.DB().UpdateAll[Team](ctx, db.Patch{"memberCount": db.Add(-1)}, db.In("id", teamIDs), db.Gt("memberCount", 0))
+	_, err := p.Auth().DB().UpdateAll[Team](ctx, db.Patch{"memberCount": db.Add(-1)}, db.In("id", teamIDs), db.Gt("memberCount", 0))
 	return err
 }
 
 // leaveTeams removes a user from all teams of an organization.
 func (p *Plugin) leaveTeams(ctx context.Context, organizationID, userID string) error {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	joined, err := conn.Find[TeamMember](ctx, db.Eq("userId", userID), db.NoLimit())
 	if err != nil || len(joined) == 0 {
 		return err
@@ -247,7 +244,7 @@ func (p *Plugin) leaveTeams(ctx context.Context, organizationID, userID string) 
 // cascade, but leave the member counts of teams as they are, and MongoDB does
 // not cascade at all.
 func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
-	conn, of := p.auth.DB(), db.Eq("userId", u.ID)
+	conn, of := p.Auth().DB(), db.Eq("userId", u.ID)
 	if p.config.Teams.Enabled {
 		joined, err := conn.Find[TeamMember](ctx, of, db.NoLimit())
 		if err != nil {
@@ -288,7 +285,7 @@ func (p *Plugin) createDefaultTeam(ctx context.Context, o *Organization, u *bett
 	}
 	if custom != nil {
 		e.Team = custom
-	} else if err := p.auth.DB().InsertWithID(ctx, t); err != nil {
+	} else if err := p.Auth().DB().InsertWithID(ctx, t); err != nil {
 		return nil, err
 	}
 	// The creator joins whatever the limit is.
@@ -308,10 +305,10 @@ func (p *Plugin) joinDefaultTeam(ctx context.Context, teamID, userID string) (*T
 		return nil, err
 	}
 	m := &TeamMember{TeamID: teamID, UserID: userID, MembershipKey: &key, CreatedAt: new(now())}
-	if err := p.auth.DB().Insert(ctx, m); err != nil {
+	if err := p.Auth().DB().Insert(ctx, m); err != nil {
 		return nil, err
 	}
-	_, err = p.auth.DB().UpdateAll[Team](ctx, db.Patch{"memberCount": db.Add(1)}, db.Eq("id", teamID))
+	_, err = p.Auth().DB().UpdateAll[Team](ctx, db.Patch{"memberCount": db.Add(1)}, db.Eq("id", teamID))
 	return m, err
 }
 
@@ -328,18 +325,18 @@ func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *Crea
 		return nil, err
 	}
 	if session == nil && !trusted(r) {
-		return nil, betterauth.Status(http.StatusUnauthorized, "")
+		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if session != nil {
-		m, err := p.member(ctx, id, session.User.ID, ErrNotAllowedToInvite.With(http.StatusForbidden))
+		m, err := p.member(ctx, id, session.User.ID, ErrNotAllowedToInvite.WithStatus(http.StatusForbidden))
 		if err != nil {
 			return nil, err
 		}
-		if err := p.require(ctx, m, CanCreateTeams, ErrNotAllowedToCreateTeams.With(http.StatusForbidden)); err != nil {
+		if err := p.require(ctx, m, CanCreateTeams, ErrNotAllowedToCreateTeams.WithStatus(http.StatusForbidden)); err != nil {
 			return nil, err
 		}
 	}
@@ -350,12 +347,12 @@ func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *Crea
 		}
 	}
 	if limit > 0 {
-		n, err := p.auth.DB().Count[Team](ctx, db.Eq("organizationId", id))
+		n, err := p.Auth().DB().Count[Team](ctx, db.Eq("organizationId", id))
 		if err != nil {
 			return nil, err
 		}
 		if n >= limit {
-			return nil, ErrTooManyTeams.With(http.StatusBadRequest)
+			return nil, ErrTooManyTeams.WithStatus(http.StatusBadRequest)
 		}
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
@@ -372,7 +369,7 @@ func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *Crea
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.BeforeCreateTeam }); err != nil {
 		return nil, err
 	}
-	if err := p.auth.DB().InsertWithID(ctx, t); err != nil {
+	if err := p.Auth().DB().InsertWithID(ctx, t); err != nil {
 		return nil, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.AfterCreateTeam }); err != nil {
@@ -385,9 +382,9 @@ func (p *Plugin) updateTeam(ctx context.Context, r *betterauth.Request, in *Upda
 	session := r.Session()
 	id := orActive(r, in.Data.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
-	refused := ErrNotAllowedToUpdateTeam.With(http.StatusForbidden)
+	refused := ErrNotAllowedToUpdateTeam.WithStatus(http.StatusForbidden)
 	m, err := p.member(ctx, id, session.User.ID, refused)
 	if err != nil {
 		return nil, err
@@ -415,9 +412,9 @@ func (p *Plugin) updateTeam(ctx context.Context, r *betterauth.Request, in *Upda
 	if update.Name != nil {
 		set["name"] = *update.Name
 	}
-	updated, err := p.auth.DB().Update[Team](ctx, set, db.Eq("id", t.ID))
+	updated, err := p.Auth().DB().Update[Team](ctx, set, db.Eq("id", t.ID))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, ErrTeamNotFound.With(http.StatusBadRequest)
+		return nil, ErrTeamNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
 		return nil, err
@@ -436,13 +433,13 @@ func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *Remo
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if session == nil && !trusted(r) {
-		return nil, betterauth.Status(http.StatusUnauthorized, "")
+		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
 	}
 	if session != nil {
-		refused := ErrNotAllowedToDeleteTeam.With(http.StatusForbidden)
+		refused := ErrNotAllowedToDeleteTeam.WithStatus(http.StatusForbidden)
 		m, err := p.member(ctx, id, session.User.ID, refused)
 		if err != nil {
 			return nil, err
@@ -450,7 +447,7 @@ func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *Remo
 		if ActiveTeamID(&session.Session) == in.TeamID {
 			return nil, refused
 		}
-		if err := p.require(ctx, m, CanDeleteTeams, ErrNotAllowedToDeleteTeams.With(http.StatusForbidden)); err != nil {
+		if err := p.require(ctx, m, CanDeleteTeams, ErrNotAllowedToDeleteTeams.WithStatus(http.StatusForbidden)); err != nil {
 			return nil, err
 		}
 	}
@@ -459,12 +456,12 @@ func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *Remo
 		return nil, err
 	}
 	if !p.config.Teams.AllowRemovingAll {
-		n, err := p.auth.DB().Count[Team](ctx, db.Eq("organizationId", id))
+		n, err := p.Auth().DB().Count[Team](ctx, db.Eq("organizationId", id))
 		if err != nil {
 			return nil, err
 		}
 		if n <= 1 {
-			return nil, ErrLastTeam.With(http.StatusBadRequest)
+			return nil, ErrLastTeam.WithStatus(http.StatusBadRequest)
 		}
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
@@ -475,7 +472,7 @@ func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *Remo
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.BeforeDeleteTeam }); err != nil {
 		return nil, err
 	}
-	if err := p.auth.DB().InTx(ctx, func(ctx context.Context) error { return p.deleteTeam(ctx, t) }); err != nil {
+	if err := p.Auth().DB().InTx(ctx, func(ctx context.Context) error { return p.deleteTeam(ctx, t) }); err != nil {
 		return nil, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.AfterDeleteTeam }); err != nil {
@@ -487,7 +484,7 @@ func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *Remo
 // deleteTeam removes a team and takes it out of pending invitations, so that
 // these can still be accepted.
 func (p *Plugin) deleteTeam(ctx context.Context, t *Team) error {
-	conn := p.auth.DB()
+	conn := p.Auth().DB()
 	if _, err := conn.Delete[TeamMember](ctx, db.Eq("teamId", t.ID)); err != nil {
 		return err
 	}
@@ -518,12 +515,12 @@ func (p *Plugin) deleteTeam(ctx context.Context, t *Team) error {
 func (p *Plugin) listOrganizationTeams(ctx context.Context, r *betterauth.Request, in *ListOrganizationTeamsInput) ([]Team, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
-	if _, err := p.member(ctx, id, r.Session().User.ID, ErrNotAllowedToAccess.With(http.StatusForbidden)); err != nil {
+	if _, err := p.member(ctx, id, r.Session().User.ID, ErrNotAllowedToAccess.WithStatus(http.StatusForbidden)); err != nil {
 		return nil, err
 	}
-	teams, err := p.auth.DB().Find[Team](ctx, db.Eq("organizationId", id))
+	teams, err := p.Auth().DB().Find[Team](ctx, db.Eq("organizationId", id))
 	return p.publicAll(teams, teamExtra), err
 }
 
@@ -544,7 +541,7 @@ func (p *Plugin) setActiveTeam(ctx context.Context, r *betterauth.Request, in *S
 	}
 	id := ActiveOrganizationID(&session.Session)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	t, err := p.team(ctx, id, teamID)
 	if err != nil {
@@ -553,7 +550,7 @@ func (p *Plugin) setActiveTeam(ctx context.Context, r *betterauth.Request, in *S
 	if m, err := p.teamMember(ctx, teamID, session.User.ID); err != nil {
 		return nil, err
 	} else if m == nil {
-		return nil, ErrUserNotTeamMember.With(http.StatusForbidden)
+		return nil, ErrUserNotTeamMember.WithStatus(http.StatusForbidden)
 	}
 	if err := p.activateWithCookie(ctx, r, db.Patch{activeTeam: t.ID}); err != nil {
 		return nil, err
@@ -563,21 +560,21 @@ func (p *Plugin) setActiveTeam(ctx context.Context, r *betterauth.Request, in *S
 
 func (p *Plugin) listUserTeams(ctx context.Context, r *betterauth.Request, in *ListUserTeamsInput) ([]Team, error) {
 	self := r.Session().User.ID
-	refused := ErrNotMember.With(http.StatusForbidden)
+	refused := ErrNotMember.WithStatus(http.StatusForbidden)
 	if in.UserID != "" && in.UserID != self {
 		id := orActive(r, in.OrganizationID)
 		if id == "" {
-			return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+			return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 		}
 		m, err := p.member(ctx, id, self, refused)
 		if err != nil {
 			return nil, err
 		}
 		// The teams of others are for those who manage members.
-		if err := p.require(ctx, m, CanUpdateMembers, ErrNotAllowedToUpdateMember.With(http.StatusForbidden)); err != nil {
+		if err := p.require(ctx, m, CanUpdateMembers, ErrNotAllowedToUpdateMember.WithStatus(http.StatusForbidden)); err != nil {
 			return nil, err
 		}
-		if _, err := p.member(ctx, id, in.UserID, ErrUserNotMember.With(http.StatusBadRequest)); err != nil {
+		if _, err := p.member(ctx, id, in.UserID, ErrUserNotMember.WithStatus(http.StatusBadRequest)); err != nil {
 			return nil, err
 		}
 		return p.teamsOf(ctx, in.UserID, db.Eq("organizationId", id))
@@ -597,7 +594,7 @@ func (p *Plugin) listUserTeams(ctx context.Context, r *betterauth.Request, in *L
 	for i := range teams {
 		ids[i] = teams[i].OrganizationID
 	}
-	members, err := p.auth.DB().Find[Member](ctx, db.Eq("userId", self), db.In("organizationId", ids), db.NoLimit())
+	members, err := p.Auth().DB().Find[Member](ctx, db.Eq("userId", self), db.In("organizationId", ids), db.NoLimit())
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +605,7 @@ func (p *Plugin) listUserTeams(ctx context.Context, r *betterauth.Request, in *L
 
 // teamsOf returns the teams a user has joined, in that order.
 func (p *Plugin) teamsOf(ctx context.Context, userID string, where ...db.Query) ([]Team, error) {
-	joined, err := p.auth.DB().Find[TeamMember](ctx, db.Eq("userId", userID))
+	joined, err := p.Auth().DB().Find[TeamMember](ctx, db.Eq("userId", userID))
 	if err != nil || len(joined) == 0 {
 		return []Team{}, err
 	}
@@ -618,7 +615,7 @@ func (p *Plugin) teamsOf(ctx context.Context, userID string, where ...db.Query) 
 		ids[i] = joined[i].TeamID
 		position[ids[i]] = i
 	}
-	teams, err := p.auth.DB().Find[Team](ctx, append(where, db.In("id", ids), db.NoLimit())...)
+	teams, err := p.Auth().DB().Find[Team](ctx, append(where, db.In("id", ids), db.NoLimit())...)
 	if err != nil {
 		return nil, err
 	}
@@ -633,16 +630,16 @@ func (p *Plugin) listTeamMembers(ctx context.Context, r *betterauth.Request, in 
 		id = ActiveTeamID(&session.Session)
 	}
 	if id == "" {
-		return nil, ErrNoActiveTeam.With(http.StatusBadRequest)
+		return nil, ErrNoActiveTeam.WithStatus(http.StatusBadRequest)
 	}
-	t, err := optional(p.auth.DB().First[Team](ctx, db.Eq("id", id)))
+	t, err := optional(p.Auth().DB().First[Team](ctx, db.Eq("id", id)))
 	if err != nil {
 		return nil, err
 	}
 	if t == nil {
-		return nil, ErrTeamNotFound.With(http.StatusBadRequest)
+		return nil, ErrTeamNotFound.WithStatus(http.StatusBadRequest)
 	}
-	refused := ErrUserNotTeamMember.With(http.StatusBadRequest)
+	refused := ErrUserNotTeamMember.WithStatus(http.StatusBadRequest)
 	if _, err := p.member(ctx, t.OrganizationID, session.User.ID, refused); err != nil {
 		return nil, err
 	}
@@ -651,7 +648,7 @@ func (p *Plugin) listTeamMembers(ctx context.Context, r *betterauth.Request, in 
 	} else if m == nil {
 		return nil, refused
 	}
-	return p.auth.DB().Find[TeamMember](ctx, db.Eq("teamId", id))
+	return p.Auth().DB().Find[TeamMember](ctx, db.Eq("teamId", id))
 }
 
 // teamMemberEvent checks a request to change the members of a team and describes
@@ -659,14 +656,14 @@ func (p *Plugin) listTeamMembers(ctx context.Context, r *betterauth.Request, in 
 func (p *Plugin) teamMemberEvent(ctx context.Context, r *betterauth.Request, in *TeamMemberInput, rule permission) (*TeamMemberEvent, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.With(http.StatusBadRequest)
+		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
-	outsider := ErrUserNotMember.With(http.StatusBadRequest)
+	outsider := ErrUserNotMember.WithStatus(http.StatusBadRequest)
 	m, err := p.member(ctx, id, r.Session().User.ID, outsider)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.require(ctx, m, rule.needed, rule.refused.With(http.StatusForbidden)); err != nil {
+	if err := p.require(ctx, m, rule.needed, rule.refused.WithStatus(http.StatusForbidden)); err != nil {
 		return nil, err
 	}
 	if _, err := p.member(ctx, id, in.UserID, outsider); err != nil {
@@ -714,13 +711,13 @@ func (p *Plugin) removeTeamMember(ctx context.Context, r *betterauth.Request, in
 		return nil, err
 	}
 	if e.TeamMember == nil {
-		return nil, ErrUserNotTeamMember.With(http.StatusBadRequest)
+		return nil, ErrUserNotTeamMember.WithStatus(http.StatusBadRequest)
 	}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.BeforeRemoveTeamMember }); err != nil {
 		return nil, err
 	}
-	err = p.auth.DB().InTx(ctx, func(ctx context.Context) error {
-		n, err := p.auth.DB().Delete[TeamMember](ctx, db.Eq("teamId", in.TeamID), db.Eq("userId", in.UserID))
+	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+		n, err := p.Auth().DB().Delete[TeamMember](ctx, db.Eq("teamId", in.TeamID), db.Eq("userId", in.UserID))
 		if err != nil || n == 0 {
 			return err
 		}

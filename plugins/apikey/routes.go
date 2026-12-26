@@ -14,32 +14,31 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 )
 
-func (p *Plugin) endpoints(reg *betterauth.Registry) {
+func (p *Plugin) addEndpoints() {
 	get, post := []string{http.MethodGet}, []string{http.MethodPost}
-	signedIn := []betterauth.Middleware{betterauth.RequireSession}
-	p.CreateKey = betterauth.NewEndpoint(betterauth.Spec{
+	signedIn := []betterauth.Middleware{betterauth.NeedSession}
+	p.API.CreateKey = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createApiKey", Methods: post, Path: "/api-key/create",
 		Doc: betterauth.Doc{Description: "Create a new API key for a user"},
 	}, p.createKey)
-	p.VerifyKey = betterauth.NewEndpoint(betterauth.Spec{Name: "verifyApiKey", Methods: post}, p.verifyKey)
-	p.GetKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.VerifyKey = betterauth.NewEndpoint(betterauth.Spec{Name: "verifyApiKey", Methods: post}, p.verifyKey)
+	p.API.GetKey = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getApiKey", Methods: get, Path: "/api-key/get", Use: signedIn,
 		Doc: betterauth.Doc{Description: "Retrieve an existing API key by ID"},
 	}, p.getKey)
-	p.UpdateKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.UpdateKey = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updateApiKey", Methods: post, Path: "/api-key/update",
 		Doc: betterauth.Doc{Description: "Update an existing API key by ID"},
 	}, p.updateKey)
-	p.DeleteKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.DeleteKey = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deleteApiKey", Methods: post, Path: "/api-key/delete", Use: signedIn,
 		Doc: betterauth.Doc{Description: "Delete an existing API key"},
 	}, p.deleteKey)
-	p.ListKeys = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListKeys = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listApiKeys", Methods: get, Path: "/api-key/list", Use: signedIn,
 		Doc: betterauth.Doc{Description: "List all API keys for the authenticated user or for a specific organization"},
 	}, p.listKeys)
-	p.DeleteExpiredKeys = betterauth.NewEndpoint(betterauth.Spec{Name: "deleteAllExpiredApiKeys", Methods: post}, p.deleteExpired)
-	reg.Endpoints(p.CreateKey, p.VerifyKey, p.GetKey, p.UpdateKey, p.DeleteKey, p.ListKeys, p.DeleteExpiredKeys)
+	p.API.DeleteExpiredKeys = betterauth.NewEndpoint(betterauth.Spec{Name: "deleteAllExpiredApiKeys", Methods: post}, p.deleteExpired)
 }
 
 // CreateInput describes a new key. Clients may not set the fields marked with
@@ -75,7 +74,7 @@ type CreatedKey struct {
 }
 
 // fromOutside reports whether the call comes from a client or acts for one.
-func fromOutside(r *betterauth.Request) bool { return r.HTTP != nil || r.Header != nil }
+func fromOutside(r *betterauth.Request) bool { return !r.Trusted() }
 
 // given reports whether the body has a member, also if it is empty.
 func given(r *betterauth.Request, name string) bool { _, ok := r.Body()[name]; return ok }
@@ -85,7 +84,7 @@ func seconds(n float64) time.Duration {
 	return time.Duration(max(0, min(n/century.Seconds(), 1)) * float64(century))
 }
 
-func badRequest(e *betterauth.Error) error { return e.With(http.StatusBadRequest) }
+func badRequest(e *betterauth.Error) error { return e.WithStatus(http.StatusBadRequest) }
 
 func (p *Plugin) createKey(ctx context.Context, r *betterauth.Request, in *CreateInput) (*CreatedKey, error) {
 	c, err := p.resolve(ctx, in.ConfigID)
@@ -93,7 +92,7 @@ func (p *Plugin) createKey(ctx context.Context, r *betterauth.Request, in *Creat
 		return nil, err
 	}
 	// A key outlives the session, so one that was revoked must not create it.
-	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{SkipCache: true})
+	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{DisableCookieCache: true})
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +272,7 @@ func (p *Plugin) managed(ctx context.Context, configID, id, userID string, permi
 	if err != nil {
 		return nil, nil, err
 	}
-	notFound := ErrKeyNotFound.With(http.StatusNotFound)
+	notFound := ErrKeyNotFound.WithStatus(http.StatusNotFound)
 	k, err := p.byID(ctx, lookup, id)
 	if err != nil {
 		return nil, nil, orNotFound(err, notFound)
@@ -334,7 +333,7 @@ type UpdateInput struct {
 }
 
 func (p *Plugin) updateKey(ctx context.Context, r *betterauth.Request, in *UpdateInput) (*Key, error) {
-	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{SkipCache: true})
+	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{DisableCookieCache: true})
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +369,7 @@ func (p *Plugin) updateKey(ctx context.Context, r *betterauth.Request, in *Updat
 		}
 	})
 	if errors.Is(err, db.ErrNotFound) { // deleted in the meantime
-		return nil, ErrKeyNotFound.With(http.StatusNotFound)
+		return nil, ErrKeyNotFound.WithStatus(http.StatusNotFound)
 	}
 	if err != nil {
 		return nil, err

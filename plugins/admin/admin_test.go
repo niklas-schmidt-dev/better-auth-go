@@ -50,11 +50,11 @@ func newSite(t *testing.T, c admin.Config, configure ...func(*betterauth.Config)
 	s := &site{admins: admin.New(c)}
 	configure = append([]func(*betterauth.Config){func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{s.admins} }}, configure...)
 	s.Instance = betterauthtest.New(t, configure...)
-	s.rootID = s.id(t, betterauthtest.TestUser.Email)
+	s.rootID = s.id(t, betterauthtest.TestUser().Email)
 	if _, err := s.Users.Update(t.Context(), s.rootID, db.Patch{"role": "admin"}); err != nil {
 		t.Fatal(err)
 	}
-	s.root = s.SignedIn(t)
+	s.root = s.SignIn(t)
 	s.bob, s.bobID = s.join(t, "Bob")
 	return s
 }
@@ -136,17 +136,17 @@ func TestCreateUser(t *testing.T) {
 func TestCreateUserFromGo(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, admin.Config{})
-	res, err := s.admins.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "go@example.com", Name: "Go", Password: password})
+	res, err := s.admins.API.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "go@example.com", Name: "Go", Password: password})
 	if err != nil || res.User.Email != "go@example.com" || !slices.Equal(admin.Roles(&res.User.User), []string{"user"}) {
 		t.Fatalf("%+v, %v", res, err)
 	}
-	res, err = s.admins.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "root2@example.com", Name: "Go", Role: []string{"admin", "user"}})
+	res, err = s.admins.API.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "root2@example.com", Name: "Go", Role: []string{"admin", "user"}})
 	if err != nil || !slices.Equal(admin.Roles(&res.User.User), []string{"admin", "user"}) {
 		t.Fatalf("%+v, %v", res, err)
 	}
 	// With headers it is a call on behalf of somebody.
 	for header, status := range map[*http.Header]int{{}: 401, new(s.bob.Header()): 403} {
-		_, err = s.admins.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "x@example.com", Name: "X"}, betterauth.WithHeader(*header))
+		_, err = s.admins.API.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "x@example.com", Name: "X"}, betterauth.WithHeader(*header))
 		if e, ok := errors.AsType[*betterauth.Error](err); !ok || e.Status != status {
 			t.Errorf("got %v, want status %d", err, status)
 		}
@@ -184,7 +184,7 @@ func TestCreateUserFails(t *testing.T) {
 		}
 	})
 	create := func(email, password string) error {
-		_, err := s.admins.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: email, Name: "X", Password: password})
+		_, err := s.admins.API.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: email, Name: "X", Password: password})
 		return err
 	}
 	before := h.calls.Load()
@@ -211,7 +211,8 @@ func TestCreateUserFails(t *testing.T) {
 func TestCreateUserValidation(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
-		c.User.Validate = func(_ context.Context, u *betterauth.User, src betterauth.ProvisioningSource) error {
+		c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
+			u := src.User
 			if src.Method == "admin" && src.Action != betterauth.ActionCreateUser {
 				t.Errorf("action %q", src.Action)
 			}
@@ -295,7 +296,7 @@ func TestListUsers(t *testing.T) {
 	}
 	s.root.Get(t, "/admin/list-users?filterOperator=like").Want(t, 400)
 
-	res, err := s.admins.ListUsers.Call(t.Context(), admin.ListUsersInput{FilterField: "banned", FilterValue: false, Limit: 2}, betterauth.WithHeader(s.root.Header()))
+	res, err := s.admins.API.ListUsers.Call(t.Context(), admin.ListUsersInput{FilterField: "banned", FilterValue: false, Limit: 2}, betterauth.WithHeader(s.root.Header()))
 	if err != nil || len(res.Users) != 2 || res.Total != 3 {
 		t.Errorf("%+v, %v", res, err)
 	}
@@ -355,7 +356,7 @@ func TestUpdateUser(t *testing.T) {
 	}
 	// Setting the address a user already has is not a conflict.
 	update(s.bobID, body{"email": "bob2@example.com"}).Want(t, 200)
-	update(s.bobID, body{"email": betterauthtest.TestUser.Email}).WantError(t, 400, admin.ErrUserAlreadyExistsUseOtherEmail)
+	update(s.bobID, body{"email": betterauthtest.TestUser().Email}).WantError(t, 400, admin.ErrUserAlreadyExistsUseOtherEmail)
 	update(s.bobID, body{"email": "nonsense"}).WantError(t, 400, betterauth.ErrInvalidEmail)
 	update(s.bobID, body{}).WantError(t, 400, admin.ErrNoDataToUpdate)
 	update(s.bobID, body{"password": "x"}).WantError(t, 400, admin.ErrPasswordCannotBeUpdated)
@@ -379,7 +380,7 @@ func TestUpdateUserBans(t *testing.T) {
 		if u := update(s.bobID, body{"banned": yes, "banReason": "Violation"}).Want(t, 200).Decode[user](t); !u.Banned {
 			t.Errorf("%+v", u)
 		}
-		if sessions, err := s.Sessions.ByUser(t.Context(), s.bobID, false); err != nil || len(sessions) != 0 {
+		if sessions, err := s.Sessions.AllByUser(t.Context(), s.bobID); err != nil || len(sessions) != 0 {
 			t.Errorf("%d sessions after the ban, %v", len(sessions), err)
 		}
 		update(s.bobID, body{"banned": false}).Want(t, 200)
@@ -416,7 +417,7 @@ func TestBan(t *testing.T) {
 		}
 
 		// A ban without a duration does not keep the end of an earlier one.
-		s.root.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+		s.root.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 		ban(body{"banExpiresIn": 60 * 60})
 		time.Sleep(2 * time.Hour)
 		if u := ban(body{}); u.BanExpires != nil {
@@ -425,7 +426,7 @@ func TestBan(t *testing.T) {
 		s.signIn(t, "bob@example.com", password).WantError(t, 403, admin.ErrBannedUser)
 
 		// It also holds outside of a request.
-		if _, err := s.Sessions.Create(t.Context(), betterauth.CreateSession{UserID: s.bobID}); !errors.Is(err, admin.ErrBannedUser) {
+		if _, err := s.Sessions.Create(t.Context(), betterauth.SessionParams{UserID: s.bobID}); !errors.Is(err, admin.ErrBannedUser) {
 			t.Error(err)
 		}
 		u := userOf(t, s.root.Post(t, "/admin/unban-user", body{"userId": s.bobID}))
@@ -445,7 +446,9 @@ func TestBanDuringSignIn(t *testing.T) {
 	t.Parallel()
 	var again func()
 	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
-		c.DatabaseHooks.User.BeforeUpdate = func(_ context.Context, set db.Patch) error {
+		c.DatabaseHooks.User.BeforeUpdate = func(_ context.Context, u *betterauth.Update[betterauth.User]) error {
+			set := u.Set
+
 			if f := again; f != nil && set["banned"] == false {
 				again = nil
 				f()
@@ -548,7 +551,7 @@ func TestImpersonate(t *testing.T) {
 	if got := s.bob.Get(t, "/list-sessions").Want(t, 200).Decode[[]any](t); len(got) != 1 {
 		t.Errorf("%d sessions", len(got))
 	}
-	if sessions, err := s.Sessions.ByUser(t.Context(), s.bobID, false); err != nil || len(sessions) != 2 {
+	if sessions, err := s.Sessions.AllByUser(t.Context(), s.bobID); err != nil || len(sessions) != 2 {
 		t.Errorf("%d sessions, %v", len(sessions), err)
 	}
 
@@ -560,7 +563,7 @@ func TestImpersonate(t *testing.T) {
 		t.Errorf("cookies %v", s.root.CookieNames())
 	}
 	s.root.Get(t, "/admin/list-users").Want(t, 200)
-	if sessions, err := s.Sessions.ByUser(t.Context(), s.bobID, false); err != nil || len(sessions) != 1 {
+	if sessions, err := s.Sessions.AllByUser(t.Context(), s.bobID); err != nil || len(sessions) != 1 {
 		t.Errorf("%d sessions, %v", len(sessions), err)
 	}
 	s.root.Post(t, "/admin/stop-impersonating", nil).Want(t, 400)
@@ -594,16 +597,13 @@ func TestImpersonationDuration(t *testing.T) {
 			if got := stolen.Get(t, "/get-session").Want(t, 200); string(got.Body) != "null" {
 				t.Errorf("%v: still valid after all sessions were revoked", want)
 			}
-			s.root.SignIn(t, betterauthtest.TestUser.Email, betterauthtest.TestUser.Password)
+			s.root.SignIn(t, betterauthtest.TestUser().Email, betterauthtest.TestUser().Password)
 			s.root.Post(t, "/admin/impersonate-user", body{"userId": s.bobID}).Want(t, 200)
 			time.Sleep(want + time.Second)
 			if got := s.root.Get(t, "/get-session").Want(t, 200); string(got.Body) != "null" {
 				t.Errorf("%v: still valid", want)
 			}
 		})
-	}
-	if got := admin.New(admin.Config{ImpersonationDuration: time.Minute}).MaxSessionLifetime(); got != time.Minute {
-		t.Errorf("MaxSessionLifetime %v", got)
 	}
 }
 
@@ -690,7 +690,7 @@ func TestVetoedDeletions(t *testing.T) {
 		c.DatabaseHooks.Session.BeforeDelete = func(ctx context.Context, _ *betterauth.Session) error { return veto(ctx) }
 		c.DatabaseHooks.User.BeforeDelete = func(ctx context.Context, _ *betterauth.User) error { return veto(ctx) }
 	})
-	sessions, err := s.Sessions.ByUser(t.Context(), s.bobID, false)
+	sessions, err := s.Sessions.AllByUser(t.Context(), s.bobID)
 	if err != nil || len(sessions) != 1 {
 		t.Fatal(sessions, err)
 	}
@@ -714,7 +714,7 @@ func TestSetUserPassword(t *testing.T) {
 	s.signIn(t, "bob@example.com", "new password").Want(t, 200)
 	s.signIn(t, "bob@example.com", password).Want(t, 401)
 
-	res, err := s.admins.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "none@example.com", Name: "None"})
+	res, err := s.admins.API.CreateUser.Call(t.Context(), admin.CreateUserInput{Email: "none@example.com", Name: "None"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -885,7 +885,7 @@ func TestHasPermission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			res, err := s.admins.HasPermission.Call(t.Context(), tc.in)
+			res, err := s.admins.API.HasPermission.Call(t.Context(), tc.in)
 			if err != nil || res.Success != tc.want {
 				t.Errorf("%+v, %v, want %t", res, err, tc.want)
 			}
@@ -917,7 +917,7 @@ func TestHasPermissionWithSerialIDs(t *testing.T) {
 	in := admin.HasPermissionInput{Requested: admin.Requested{Permissions: &admin.Permissions{Permissions: access.Of(admin.UserList)}}}
 	for id, want := range map[string]string{"": "user id or role is required", "NaN": "user not found"} {
 		in.UserID = id
-		if _, err := s.admins.HasPermission.Call(t.Context(), in); err == nil || err.Error() != want {
+		if _, err := s.admins.API.HasPermission.Call(t.Context(), in); err == nil || err.Error() != want {
 			t.Errorf("%q: %v", id, err)
 		}
 	}
@@ -933,7 +933,7 @@ func TestRevocationWithCookieCache(t *testing.T) {
 		return nil
 	}
 	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
-		c.Session.CookieCache = betterauth.CookieCache{Enabled: true, MaxAge: 5 * time.Minute}
+		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: 5 * time.Minute}
 		c.Hooks.Before = loadsCache
 	})
 	demoted, demotedID := s.join(t, "Demoted", "admin")

@@ -5,7 +5,7 @@
 //		srv := betterauthtest.New(t, func(c *betterauth.Config) {
 //			c.Plugins = append(c.Plugins, organization.New(organization.Config{}))
 //		})
-//		browser := srv.SignedIn(t)
+//		browser := srv.SignIn(t)
 //		browser.Post(t, "/update-user", map[string]any{"name": "Ada"}).Want(t, 200)
 //	}
 //
@@ -50,27 +50,40 @@ type Credentials struct {
 	Password string
 }
 
-// TestUser is the user every server starts with.
-var TestUser = Credentials{Name: "test user", Email: "test@test.com", Password: "test123456"}
+// TestUser returns the user every server starts with.
+func TestUser() Credentials {
+	return Credentials{Name: "test user", Email: "test@test.com", Password: "test123456"}
+}
+
+// Database is a kind of database for the server in a test.
+type Database string
+
+const (
+	SQLite   Database = "sqlite" // in memory
+	Memory   Database = "memory" // adapters/memory
+	Postgres Database = "postgres"
+	MySQL    Database = "mysql"
+	MSSQL    Database = "mssql"
+	MongoDB  Database = "mongodb"
+)
 
 // Options changes what New sets up. The zero value is what [New] uses.
 type Options struct {
-	// Database is "sqlite" (in memory), "memory", "postgres", "mysql", "mssql" or
-	// "mongodb". It defaults to the environment variable BETTERAUTH_TEST_DB, then
-	// to sqlite. The last four need the address of a server, with the right to
-	// create databases, in BETTERAUTH_TEST_POSTGRES, BETTERAUTH_TEST_MYSQL,
+	// Database defaults to the environment variable BETTERAUTH_TEST_DB, then to
+	// SQLite. All but SQLite and Memory need the address of a server, with the
+	// right to create databases, in BETTERAUTH_TEST_POSTGRES, BETTERAUTH_TEST_MYSQL,
 	// BETTERAUTH_TEST_MSSQL or BETTERAUTH_TEST_MONGODB, and the test is skipped
 	// without one. Every server gets a database or schema of its own that is
 	// dropped after the test. Those of SQL Server are kept and used again.
 	//
 	// A second server shares the database of a first one with
 	// Config{Database: first.Config().Database}.
-	Database string
-	// NoTestUser starts with an empty database. That is also the case if the
+	Database Database
+	// DisableTestUser starts with an empty database. That is also the case if the
 	// configuration does not allow signing up with a password.
-	NoTestUser bool
-	// NoMigration does not create the tables.
-	NoMigration bool
+	DisableTestUser bool
+	// DisableMigration does not create the tables.
+	DisableMigration bool
 }
 
 // Instance is a running server with what a test needs around it.
@@ -106,12 +119,12 @@ func (o Options) New(tb testing.TB, configure ...func(*betterauth.Config)) *Inst
 		BaseURL:       BaseURL,
 		Secret:        Secret,
 		Database:      o.database(tb),
-		EmailPassword: betterauth.EmailPassword{Enabled: true, Hasher: Hasher{}},
+		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true, Hasher: Hasher{}},
 		Social: []oauth.Provider{
 			social.GitHub(social.Config{ClientID: "test", ClientSecret: "test"}),
-			social.Google(social.GoogleConfig{Config: social.Config{ClientID: "test", ClientSecret: "test"}}),
+			social.Google(social.GoogleConfig{ClientID: "test", ClientSecret: "test"}),
 		},
-		RateLimit:  betterauth.RateLimit{Mode: betterauth.RateLimitOff},
+		RateLimit:  betterauth.RateLimitConfig{Enabled: betterauth.Off},
 		HTTPClient: srv.Network.Client(),
 		Logger:     slog.New(slog.NewTextHandler(tb.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
@@ -131,9 +144,9 @@ func (o Options) New(tb testing.TB, configure ...func(*betterauth.Config)) *Inst
 		}
 	})
 	srv.BaseURL = baseURL(auth.Config())
-	if !o.NoMigration {
+	if !o.DisableMigration {
 		srv.Migrate(tb)
-		if !o.NoTestUser {
+		if !o.DisableTestUser {
 			srv.addTestUser(tb)
 		}
 	}
@@ -167,7 +180,7 @@ func (srv *Instance) addTestUser(tb testing.TB) {
 		return
 	}
 	call := betterauth.RawCall{Body: map[string]any{
-		"name": TestUser.Name, "email": TestUser.Email, "password": TestUser.Password,
+		"name": TestUser().Name, "email": TestUser().Email, "password": TestUser().Password,
 	}}
 	if cfg.DynamicBaseURL != nil {
 		call.Header = srv.Client().Header()
@@ -184,11 +197,11 @@ func (srv *Instance) addTestUser(tb testing.TB) {
 // Client returns a new browser without cookies.
 func (srv *Instance) Client() *Client { return NewClient(srv.Auth, srv.BaseURL, srv.Network) }
 
-// SignedIn returns a new browser in which the test user is signed in.
-func (srv *Instance) SignedIn(tb testing.TB) *Client {
+// SignIn returns a new browser in which the test user is signed in.
+func (srv *Instance) SignIn(tb testing.TB) *Client {
 	tb.Helper()
 	c := srv.Client()
-	c.SignIn(tb, TestUser.Email, TestUser.Password)
+	c.SignIn(tb, TestUser().Email, TestUser().Password)
 	return c
 }
 
@@ -206,10 +219,10 @@ func baseURL(cfg *betterauth.Config) string {
 		}
 		host = strings.NewReplacer("*", "test", "?", "x").Replace(host)
 		scheme := d.Protocol
-		if scheme != "https" {
-			scheme = "http"
+		if scheme != betterauth.HTTPS {
+			scheme = betterauth.HTTP
 		}
-		origin = scheme + "://" + host
+		origin = string(scheme) + "://" + host
 	}
 	if origin == "" {
 		origin = BaseURL
@@ -225,9 +238,9 @@ func (o Options) database(tb testing.TB) db.Opener {
 	if o.Database != "" {
 		return openTestDatabase(tb, o.Database)
 	}
-	name := os.Getenv("BETTERAUTH_TEST_DB")
+	name := Database(os.Getenv("BETTERAUTH_TEST_DB"))
 	database := openTestDatabase(tb, name)
-	if name == "mongodb" {
+	if name == MongoDB {
 		return withoutSerialIDs{database, tb}
 	}
 	return database

@@ -27,7 +27,7 @@ func (middlewarePlugin) Register(reg *betterauth.Registry) error {
 				return err
 			}
 			if r.Input().(*input).Fail == name {
-				return betterauth.Status(http.StatusForbidden, "refused by "+name)
+				return betterauth.StatusError(http.StatusForbidden, "refused by "+name)
 			}
 			return nil
 		}
@@ -35,11 +35,11 @@ func (middlewarePlugin) Register(reg *betterauth.Registry) error {
 	reg.Before(betterauth.Paths("/steps"), func(_ context.Context, r *betterauth.Request) error {
 		return r.SetCookie(cookie.Cookie{Name: "hook", Value: "x"})
 	})
-	reg.Endpoints(betterauth.NewEndpoint(betterauth.Spec{
+	reg.Endpoint(betterauth.NewEndpoint(betterauth.Spec{
 		Name: "steps", Methods: []string{http.MethodGet}, Path: "/steps", Use: []betterauth.Middleware{step("a"), step("b"), step("c")},
 	}, func(_ context.Context, r *betterauth.Request, in *input) (betterauth.SuccessResult, error) {
 		if in.Fail == "handler" {
-			return betterauth.SuccessResult{}, betterauth.Status(http.StatusForbidden, "refused")
+			return betterauth.SuccessResult{}, betterauth.StatusError(http.StatusForbidden, "refused")
 		}
 		return betterauth.SuccessResult{Success: true}, nil
 	}))

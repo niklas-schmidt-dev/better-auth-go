@@ -19,8 +19,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
-	"strings"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
@@ -71,36 +69,36 @@ const column = "isAnonymous"
 // Is reports whether u is an anonymous user.
 func Is(u *betterauth.User) bool { is, _ := u.Extra[column].(bool); return is }
 
-// SignInResult is the output of Plugin.SignIn.
-type SignInResult struct {
-	Token string                 `json:"token"`
-	User  *betterauth.PublicUser `json:"user"`
-}
-
-// Plugin is the anonymous plugin. Its fields are the endpoints.
-type Plugin struct {
+// API holds the endpoints of the plugin.
+type API struct {
 	// SignIn is the operation signInAnonymous.
-	SignIn *betterauth.Endpoint[betterauth.None, *SignInResult]
+	SignIn *betterauth.Endpoint[betterauth.None, betterauth.SignInResult]
 	// Delete is the operation deleteAnonymousUser. It deletes the current user,
 	// who must be anonymous.
 	Delete *betterauth.Endpoint[betterauth.None, betterauth.SuccessResult]
+}
 
-	config  Config
-	auth    *betterauth.Auth
-	factors []secondFactor
+// Plugin is the anonymous plugin.
+type Plugin struct {
+	betterauth.Base
+	// API holds the endpoints, for calls from Go.
+	API API
+
+	config Config
+	factor secondFactor // or nil
 }
 
 // New creates the plugin.
 func New(c Config) *Plugin {
 	p := &Plugin{config: c}
-	p.SignIn = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signInAnonymous", Methods: []string{http.MethodPost}, Path: "/sign-in/anonymous",
 		Use: []betterauth.Middleware{betterauth.CheckFormOrigin},
 		Doc: betterauth.Doc{Description: "Sign in anonymously"},
 	}, p.signIn)
-	p.Delete = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Delete = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deleteAnonymousUser", Methods: []string{http.MethodPost}, Path: "/delete-anonymous-user",
-		Use: []betterauth.Middleware{betterauth.RequireStoredSession},
+		Use: []betterauth.Middleware{betterauth.NeedStoredSession},
 		Doc: betterauth.Doc{Description: "Delete an anonymous user", Errors: map[int]string{
 			http.StatusBadRequest:          "Anonymous user deletion is disabled",
 			http.StatusInternalServerError: "Internal server error",
@@ -114,19 +112,14 @@ func (*Plugin) ID() string { return "anonymous" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	p.auth = reg.Auth()
-	for _, other := range reg.Config().Plugins {
-		if f, ok := other.(secondFactor); ok {
-			p.factors = append(p.factors, f)
-		}
-	}
+	p.factor, _ = reg.Plugin[secondFactor]()
 	reg.Tables(&db.Table{Key: "user", Columns: []*db.Column{{
 		Name: column, Kind: db.KindBool, Nullable: true, ReadOnly: true,
 		Default: func() any { return false }, DefaultConst: true,
 	}}})
-	reg.Endpoints(p.SignIn, p.Delete)
+	reg.Endpoints(&p.API)
 	reg.Before(betterauth.Paths("/sign-in/social"), p.rememberInState)
-	reg.After(signsIn, p.link)
+	reg.After(betterauth.Always, p.link)
 	reg.Errors(ErrInvalidEmailFormat, betterauth.ErrFailedToCreateUser, ErrCouldNotCreateSession, ErrAlreadyAnonymous, ErrFailedToDelete,
 		ErrFailedToDeleteSessions, ErrNotAnonymous, ErrDeleteDisabled)
 	return nil
@@ -140,7 +133,7 @@ func (p *Plugin) newEmail(ctx context.Context) (string, error) {
 		}
 		if email != "" {
 			if !netx.IsEmail(email) {
-				return "", ErrInvalidEmailFormat.With(http.StatusBadRequest)
+				return "", ErrInvalidEmailFormat.WithStatus(http.StatusBadRequest)
 			}
 			return email, nil
 		}
@@ -152,43 +145,43 @@ func (p *Plugin) newEmail(ctx context.Context) (string, error) {
 	return netx.PlaceholderEmail(id, "anonymous")
 }
 
-func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*SignInResult, error) {
-	current, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{SkipRefresh: true})
+func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (betterauth.SignInResult, error) {
+	current, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{DisableRefresh: true})
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
 	if current != nil && Is(&current.User) {
-		return nil, ErrAlreadyAnonymous.With(http.StatusBadRequest)
+		return betterauth.SignInResult{}, ErrAlreadyAnonymous.WithStatus(http.StatusBadRequest)
 	}
 	email, err := p.newEmail(ctx)
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
 	name := ""
 	if p.config.GenerateName != nil {
 		if name, err = p.config.GenerateName(ctx); err != nil {
-			return nil, err
+			return betterauth.SignInResult{}, err
 		}
 	}
 	if name == "" {
 		name = "Anonymous"
 	}
 	user := &betterauth.User{Name: name, Email: email, Extra: db.Values{column: true}}
-	err = p.auth.Users.Create(ctx, user, betterauth.ProvisioningSource{Method: "anonymous"})
+	err = p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodAnonymous})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return nil, betterauth.ErrFailedToCreateUser.With(http.StatusInternalServerError)
+		return betterauth.SignInResult{}, betterauth.ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	session, err := r.SignIn(ctx, user, false)
+	session, err := r.SignIn(ctx, user, betterauth.SignInOptions{Method: betterauth.MethodAnonymous})
 	if errors.Is(err, betterauth.ErrFailedToCreateSession) {
-		return nil, ErrCouldNotCreateSession.With(http.StatusBadRequest)
+		return betterauth.SignInResult{}, ErrCouldNotCreateSession.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.SignInResult{}, err
 	}
-	return &SignInResult{Token: session.Token, User: p.auth.PublicUser(user)}, nil
+	return betterauth.SignInResult{Token: session.Token, User: p.Auth().PublicUser(user)}, nil
 }
 
 func (p *Plugin) delete(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (betterauth.SuccessResult, error) {
@@ -196,30 +189,21 @@ func (p *Plugin) delete(ctx context.Context, r *betterauth.Request, _ *betteraut
 	var refused error
 	switch {
 	case p.config.Keep:
-		refused = ErrDeleteDisabled.With(http.StatusBadRequest)
+		refused = ErrDeleteDisabled.WithStatus(http.StatusBadRequest)
 	case !Is(user):
-		refused = ErrNotAnonymous.With(http.StatusForbidden)
+		refused = ErrNotAnonymous.WithStatus(http.StatusForbidden)
 	}
 	if refused != nil {
 		return betterauth.SuccessResult{}, refused
 	}
-	log := p.auth.Logger()
-	if err := p.auth.Sessions.DeleteByUser(ctx, user.ID); err != nil {
+	log := p.Auth().Logger()
+	if err := p.Auth().Sessions.DeleteByUser(ctx, user.ID); err != nil {
 		log.ErrorContext(ctx, "Failed to delete anonymous user sessions", "error", err)
-		return betterauth.SuccessResult{}, ErrFailedToDeleteSessions.With(http.StatusInternalServerError).Because(err)
+		return betterauth.SuccessResult{}, ErrFailedToDeleteSessions.WithStatus(http.StatusInternalServerError).Because(err)
 	}
-	if err := p.auth.Users.Delete(ctx, user.ID); err != nil {
+	if err := p.Auth().Users.Delete(ctx, user.ID); err != nil {
 		log.ErrorContext(ctx, "Failed to delete anonymous user", "error", err)
-		return betterauth.SuccessResult{}, ErrFailedToDelete.With(http.StatusInternalServerError).Because(err)
+		return betterauth.SuccessResult{}, ErrFailedToDelete.WithStatus(http.StatusInternalServerError).Because(err)
 	}
 	return betterauth.SuccessResult{Success: true}, r.EndSession()
-}
-
-// signsIn matches the operations that can end with a new session. Paths are
-// compared by prefix, so that endpoints of other plugins below them count too.
-func signsIn(r *betterauth.Request) bool {
-	return slices.ContainsFunc([]string{
-		"/sign-in", "/sign-up", "/callback", "/magic-link/verify", "/email-otp/verify-email", "/one-tap/callback",
-		"/passkey/verify-authentication", "/phone-number/verify", "/siwe/verify", "/verify-email",
-	}, func(prefix string) bool { return strings.HasPrefix(r.Path, prefix) })
 }

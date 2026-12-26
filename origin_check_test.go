@@ -18,7 +18,7 @@ var originEndpoints = pipeWith(func(reg *betterauth.Registry) {
 		To string `query:"to" check:"optional"`
 	}
 	done := func(context.Context, *betterauth.Request, *betterauth.None) (string, error) { return "done", nil }
-	reg.Endpoints(
+	reg.Endpoint(
 		betterauth.NewEndpoint(betterauth.Spec{Name: "act", Methods: []string{"POST"}, Path: "/act"}, done),
 		betterauth.NewEndpoint(betterauth.Spec{Name: "enter", Methods: []string{"POST"}, Path: "/enter", Use: []betterauth.Middleware{betterauth.CheckFormOrigin}}, done),
 		betterauth.NewEndpoint(betterauth.Spec{Name: "exemptEnter", Methods: []string{"POST"}, Path: "/public/enter", Use: []betterauth.Middleware{betterauth.CheckFormOrigin}}, done),
@@ -188,7 +188,7 @@ func TestOriginCheckOptions(t *testing.T) {
 	})
 	t.Run("OriginCheckExempt", func(t *testing.T) {
 		t.Parallel()
-		srv := originServer(t, func(c *betterauth.Config) { c.Advanced.OriginCheckExempt = []string{"/act", "/public/data"} },
+		srv := originServer(t, func(c *betterauth.Config) { c.Advanced.OriginCheckExempt = []string{"/act", "/public/data/**"} },
 			func(c *betterauth.Config) {
 				c.Plugins = append(c.Plugins, &pipePlugin{"exempt", func(reg *betterauth.Registry) {
 					a := &reg.Config().Advanced
@@ -208,8 +208,9 @@ func TestTrustedOriginSources(t *testing.T) {
 	t.Setenv("BETTER_AUTH_TRUSTED_ORIGINS", "https://env.example.com, https://env2.example.com")
 	calls := 0
 	srv := originServer(t, func(c *betterauth.Config) {
-		c.TrustedOriginsFunc = func(_ context.Context, r *http.Request) ([]string, error) {
-			if r == nil {
+		c.TrustedOriginsFunc = func(ctx context.Context) ([]string, error) {
+			r, _ := betterauth.RequestFrom(ctx)
+			if r.HTTP == nil {
 				calls++
 				return nil, nil
 			}
@@ -218,7 +219,7 @@ func TestTrustedOriginSources(t *testing.T) {
 		c.Plugins = append(c.Plugins, &pipePlugin{"static", func(reg *betterauth.Registry) {
 			reg.Config().TrustedOrigins = append(reg.Config().TrustedOrigins, "https://plugin.example.com")
 		}}, &pipePlugin{"dynamic", func(reg *betterauth.Registry) {
-			reg.TrustedOrigins(func(_ context.Context, r *http.Request) ([]string, error) {
+			reg.TrustedOrigins(func(ctx context.Context) ([]string, error) {
 				return []string{"https://plugin-dynamic.example.com"}, nil
 			})
 		}})
@@ -252,16 +253,17 @@ func TestTrustsProvider(t *testing.T) {
 	var hosts betterauthtest.Recorder[string]
 	srv := pipeNoUser.New(t, func(c *betterauth.Config) {
 		c.Account.Linking.TrustedProviders = []string{"google", ""}
-		c.Account.Linking.TrustedProvidersFunc = func(ctx context.Context, r *http.Request) ([]string, error) {
-			if r == nil {
+		c.Account.Linking.TrustedProvidersFunc = func(ctx context.Context) ([]string, error) {
+			r, _ := betterauth.RequestFrom(ctx)
+			if r.HTTP == nil {
 				return nil, nil
 			}
-			return []string{r.Header.Get("X-Provider")}, hosts.Record(ctx, r.Host)
+			return []string{r.Header.Get("X-Provider")}, hosts.Record(ctx, r.HTTP.Host)
 		}
 		c.Hooks.After = func(ctx context.Context, r *betterauth.Request) error {
 			got := map[string]bool{}
 			for _, id := range []string{"google", "github", "okta"} {
-				ok, err := r.TrustsProvider(ctx, id)
+				ok, err := r.OAuth().TrustsProvider(ctx, id)
 				if err != nil {
 					return err
 				}

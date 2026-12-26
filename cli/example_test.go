@@ -18,7 +18,7 @@ func newAuth(ctx context.Context, file string) (*betterauth.Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	return betterauth.New(ctx, betterauth.Config{Database: sqlite.New(pool), Secret: os.Getenv("AUTH_SECRET")})
+	return betterauth.New(ctx, betterauth.Config{Database: sqlite.New(pool, sqlite.Options{}), Secret: os.Getenv("AUTH_SECRET")})
 }
 
 // A program next to the server, for example cmd/auth/main.go.

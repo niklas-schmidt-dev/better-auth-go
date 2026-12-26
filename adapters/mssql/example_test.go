@@ -15,5 +15,5 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_ = betterauth.Config{Database: mssql.New(database)}
+	_ = betterauth.Config{Database: mssql.New(database, mssql.Options{})}
 }

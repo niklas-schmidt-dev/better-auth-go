@@ -86,6 +86,12 @@ func Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v, unmarshalOptions)
 }
 
+// UnmarshalStrict is [Unmarshal] for data that must not have members without a
+// field in v.
+func UnmarshalStrict(data []byte, v any) error {
+	return json.Unmarshal(data, v, unmarshalOptions, json.RejectUnknownMembers(true))
+}
+
 // UnmarshalRead is Unmarshal for all remaining input of r.
 func UnmarshalRead(r io.Reader, v any) error {
 	if _, ok := v.(*any); ok {

@@ -207,7 +207,7 @@ func start(tb testing.TB, configure func(c *cimd.Config), opts ...options) *env 
 		o.provider(&pc)
 	}
 	e.provider = oauthprovider.New(pc)
-	e.Instance = betterauthtest.Options{Database: o.database}.New(tb, func(bc *betterauth.Config) {
+	e.Instance = betterauthtest.Options{Database: betterauthtest.Database(o.database)}.New(tb, func(bc *betterauth.Config) {
 		bc.Plugins = append(bc.Plugins, jwt.New(jwt.Config{}), e.provider, cimd.New(c))
 		bc.Logger = slog.New(slog.NewTextHandler(e.logs, nil))
 		if o.database == "" {
@@ -217,7 +217,7 @@ func start(tb testing.TB, configure func(c *cimd.Config), opts ...options) *env 
 			o.server(bc)
 		}
 	})
-	e.user, e.app = e.SignedIn(tb), e.Client()
+	e.user, e.app = e.SignIn(tb), e.Client()
 	return e
 }
 

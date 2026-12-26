@@ -37,8 +37,8 @@ func base(env *Environment) betterauth.Config {
 		Secret:         env.Secret,
 		Database:       env.Database,
 		TrustedOrigins: []string{"https://app.example.com", "https://*.preview.example.com", "myapp://"},
-		EmailPassword:  betterauth.EmailPassword{Enabled: true},
-		RateLimit:      betterauth.RateLimit{Mode: betterauth.RateLimitOff},
+		EmailPassword:  betterauth.EmailPasswordConfig{Enabled: true},
+		RateLimit:      betterauth.RateLimitConfig{Enabled: betterauth.Off},
 		HTTPClient:     env.HTTPClient,
 		Logger:         slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	}
@@ -77,8 +77,8 @@ func sendVerificationEmail(env *Environment) func(context.Context, betterauth.Ve
 // emails turns on everything about email, like everythingAboutEmail in
 // ../reference/configs/core.ts.
 func emails(env *Environment, c *betterauth.Config) {
-	c.EmailPassword = betterauth.EmailPassword{Enabled: true, SendResetPassword: sendResetPassword(env)}
-	c.EmailVerification = betterauth.EmailVerification{Send: sendVerificationEmail(env)}
+	c.EmailPassword = betterauth.EmailPasswordConfig{Enabled: true, SendResetPassword: sendResetPassword(env)}
+	c.EmailVerification = betterauth.EmailVerificationConfig{Send: sendVerificationEmail(env)}
 	c.User.ChangeEmail.Enabled = true
 	c.User.DeleteUser.Enabled = true
 }

@@ -46,7 +46,7 @@ func TestLogIn(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
 	u := betterauthtest.AddUser(t, srv.Auth, func(u *betterauth.User) { u.Name = "Integration Test User" })
-	l := betterauthtest.LogIn(t, srv.Auth, u.ID)
+	l := betterauthtest.SignIn(t, srv.Auth, u.ID)
 	if l.User.ID != u.ID || l.Session.UserID != u.ID || l.Session.Token == "" {
 		t.Errorf("%+v", l)
 	}
@@ -73,7 +73,7 @@ func TestLogIn(t *testing.T) {
 	if got := jar.Cookies(base); len(got) != 1 || got[0].Value != c.Value {
 		t.Errorf("%v", got)
 	}
-	srv.SignedInAs(t, u.ID).Post(t, "/update-user", map[string]any{"name": "Ada"}).Want(t, 200)
+	srv.SignInAs(t, u.ID).Post(t, "/update-user", map[string]any{"name": "Ada"}).Want(t, 200)
 }
 
 func TestLogInDomain(t *testing.T) {
@@ -84,31 +84,31 @@ func TestLogInDomain(t *testing.T) {
 		c.Advanced.Cookies.Domain = "example.com"
 	})
 	u := betterauthtest.AddUser(t, srv.Auth)
-	if c := betterauthtest.LogIn(t, srv.Auth, u.ID).Cookie; c.Domain != "example.com" || !c.Secure || c.Name != "__Secure-better-auth.session_token" {
+	if c := betterauthtest.SignIn(t, srv.Auth, u.ID).Cookie; c.Domain != "example.com" || !c.Secure || c.Name != "__Secure-better-auth.session_token" {
 		t.Errorf("%+v", c)
 	}
 }
 
 func TestLogInWithColumns(t *testing.T) {
 	t.Parallel()
-	srv := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 		c.Session.Table.Extra = []*db.Column{
 			{Name: "providerToken", Kind: db.KindString, ReadOnly: true},
 			{Name: "label", Kind: db.KindString, Default: func() any { return "default" }},
 		}
 	})
 	u := betterauthtest.AddUser(t, srv.Auth)
-	l := betterauthtest.LogIn(t, srv.Auth, u.ID, func(s *betterauth.Session) { s.ID, s.Extra["providerToken"] = "supplied", "fixture" })
+	l := betterauthtest.SignIn(t, srv.Auth, u.ID, func(s *betterauth.Session) { s.ID, s.Extra["providerToken"] = "supplied", "fixture" })
 	if l.Session.Extra["providerToken"] != "fixture" || l.Session.Extra["label"] != "default" || l.Session.ID == "supplied" || *l.Session.IPAddress != "" || *l.Session.UserAgent != "" || !l.Session.ExpiresAt.After(time.Now()) {
 		t.Errorf("%+v", l.Session)
 	}
-	l = betterauthtest.LogIn(t, srv.Auth, u.ID, func(s *betterauth.Session) { s.Extra["providerToken"], s.Extra["label"] = "second", "" })
+	l = betterauthtest.SignIn(t, srv.Auth, u.ID, func(s *betterauth.Session) { s.Extra["providerToken"], s.Extra["label"] = "second", "" })
 	su, err := srv.Session(&http.Request{Method: "GET", URL: &url.URL{Path: "/"}, Header: l.Header()})
 	if err != nil || su == nil || su.User.ID != u.ID || su.Session.Extra["providerToken"] != "second" || su.Session.Extra["label"] != "" {
 		t.Errorf("%+v, %v", su, err)
 	}
 	// An expired session is a useful fixture, too.
-	l = betterauthtest.LogIn(t, srv.Auth, u.ID, func(s *betterauth.Session) {
+	l = betterauthtest.SignIn(t, srv.Auth, u.ID, func(s *betterauth.Session) {
 		s.ExpiresAt, s.Extra["providerToken"] = time.Now().Add(-time.Minute), "third"
 	})
 	if su, err := srv.Session(&http.Request{Method: "GET", URL: &url.URL{Path: "/"}, Header: l.Header()}); err != nil || su != nil {
