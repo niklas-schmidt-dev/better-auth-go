@@ -19,8 +19,8 @@ This is an independent project. The Better Auth team does not maintain it.
 Requires Go 1.27.
 
 ```sh
-go get github.com/niklas-schmidt-dev/better-auth-go@main   # follows the stable release
-go get github.com/niklas-schmidt-dev/better-auth-go@beta   # follows the beta
+go get github.com/niklas-schmidt-dev/better-auth-go@latest   # follows the stable release of Better Auth
+go get github.com/niklas-schmidt-dev/better-auth-go@beta     # follows its beta
 ```
 
 ```go
@@ -106,7 +106,7 @@ The server does not change your database on its own. Create the tables with
 `auth.PlanMigration` in your deployment, or from the command line:
 
 ```sh
-go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@main migrate \
+go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@latest migrate \
   --database "$DATABASE_URL" --plugins organization,two-factor
 ```
 
@@ -197,6 +197,12 @@ answers 500 to a wrong type and Go answers 400. The full list with reasons is
 its prereleases. A daily job looks for new versions and opens an issue that
 lists what changed. `betterauth.UpstreamVersion` tells you which release a
 build is compatible with.
+
+[Releases](https://github.com/niklas-schmidt-dev/better-auth-go/releases) of this
+module have their own numbers and are made from `main`. Until 1.0 the Go API can
+change between minor versions, and the release notes say what to adjust. The
+`beta` branch has no releases, so install it by its branch name each time you
+update it. `go get -u` can move you from it to a newer stable release.
 
 ## Documentation
 
