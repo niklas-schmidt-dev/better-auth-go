@@ -671,3 +671,33 @@ func TestIntrospectFromGo(t *testing.T) {
 		t.Errorf("got %v, %v", in, err)
 	}
 }
+
+// TestInactiveIsNotShared changes the answers about inactive tokens, as an application or
+// a hook may do. The next answer must not have the change.
+func TestInactiveIsNotShared(t *testing.T) {
+	t.Parallel()
+	e := start(t, nil, options{server: func(c *betterauth.Config) {
+		c.Hooks.After = func(_ context.Context, r *betterauth.Request) error {
+			if info, ok := r.Result().(oauthprovider.Introspection); ok {
+				_, again := info["changed again"]
+				info["changed again"] = again
+			}
+			return nil
+		}
+	}})
+	c := e.client(t)
+	revoked := e.grant(t, c, nil).AccessToken
+	patch[oauthprovider.AccessToken](t, e, db.Patch{"revoked": time.Now()})
+	for range 2 {
+		for _, token := range []string{revoked, "unknown"} {
+			if info := e.introspect(t, c, token); info["active"] != false || info["changed again"] != false {
+				t.Errorf("introspection is %v", info)
+			}
+		}
+		info, err := e.p.IntrospectAccessToken(t.Context(), &betterauth.Request{}, revoked, "")
+		if err != nil || info.Active() || len(info) != 1 {
+			t.Errorf("introspection is %v, %v", info, err)
+		}
+		info["active"] = true
+	}
+}

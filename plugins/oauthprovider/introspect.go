@@ -91,7 +91,7 @@ func (p *Plugin) introspectToken(ctx context.Context, r *betterauth.Request, cli
 		return nil, err
 	}
 	if t == nil {
-		return inactive, nil
+		return maps.Clone(inactive), nil
 	}
 	if t.refresh != nil {
 		info, err := p.introspectRefreshToken(ctx, r, t.refresh, client.ClientID)
@@ -110,14 +110,14 @@ func (p *Plugin) introspectToken(ctx context.Context, r *betterauth.Request, cli
 // introspectRefreshToken answers only the client that the token belongs to.
 func (p *Plugin) introspectRefreshToken(ctx context.Context, r *betterauth.Request, t *RefreshToken, askingClient string) (Introspection, error) {
 	if t.ClientID != askingClient || t.RevokedAt != nil || t.ExpiresAt.Before(time.Now()) {
-		return inactive, nil
+		return maps.Clone(inactive), nil
 	}
 	sessionID, ended, err := p.refreshSession(ctx, t)
 	if err != nil {
 		return nil, err
 	}
 	if ended {
-		return inactive, nil
+		return maps.Clone(inactive), nil
 	}
 	info := Introspection{
 		"active": true, "client_id": t.ClientID, "iss": p.issuer(r), "exp": t.ExpiresAt.Unix(), "iat": t.CreatedAt.Unix(),
@@ -163,7 +163,7 @@ func (p *Plugin) presentToken(ctx context.Context, info Introspection, asking *C
 			return nil, err
 		}
 		if client == nil {
-			return inactive, nil
+			return maps.Clone(inactive), nil
 		}
 	}
 	return p.present(info, client)

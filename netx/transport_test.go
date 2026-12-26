@@ -214,6 +214,40 @@ func TestPublicTransportOldDialers(t *testing.T) {
 	}
 }
 
+// at is a connection that claims to lead to an address.
+type at struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c at) RemoteAddr() net.Addr { return c.remote }
+
+// TestPublicTransportTLSDialer covers a base that makes TLS connections itself, by name.
+// Where it has arrived is checked before anything is sent.
+func TestPublicTransportTLSDialer(t *testing.T) {
+	t.Parallel()
+	for remote, allowed := range map[string]bool{"": false, "10.0.0.7:443": false, "[::1]:443": false, public4 + ":443": true} {
+		for _, host := range []string{"a.example.com", "unknown.example.com"} {
+			hits := 0
+			w := newWire(t, func(w http.ResponseWriter, r *http.Request) { hits++; echoHost(w, r) })
+			tr := &netx.PublicTransport{Lookup: zone, AllowUnresolved: true, Base: &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := w.dial(ctx, network, address)
+				if err != nil || remote == "" {
+					return conn, err
+				}
+				return at{conn, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(remote))}, nil
+			}}}
+			body, err := fetch(t, tr, "https://"+host+"/")
+			if allowed && (err != nil || body != host || hits != 1) {
+				t.Errorf("%s at %q: body %q, %d requests, error %v", host, remote, body, hits, err)
+			}
+			if refused, ok := errors.AsType[*netx.NotPublicError](err); !allowed && (!ok || refused.Host != host || hits != 0) {
+				t.Errorf("%s at %q: %d requests, error %v", host, remote, hits, err)
+			}
+		}
+	}
+}
+
 func TestPublicTransportLimits(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

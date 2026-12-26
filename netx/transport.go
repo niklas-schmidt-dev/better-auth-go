@@ -31,11 +31,13 @@ type PublicTransport struct {
 	// Base is the transport to build on, by default http.DefaultTransport. Its
 	// DialContext gets an address with a port, never a name.
 	//
-	// If somebody else makes the connection, which is so for a proxy, a
-	// DialTLSContext and everything that is no *http.Transport, the host is
-	// checked before the request, and the other side resolves it again. It can get
-	// another answer then. To observe requests, wrap the PublicTransport and not
-	// its base.
+	// A DialTLSContext gets the name. The address it has connected to is checked
+	// before the request is sent.
+	//
+	// If somebody else makes the connection, which is so for a proxy and
+	// everything that is no *http.Transport, the host is checked before the
+	// request, and the other side resolves it again. It can get another answer
+	// then. To observe requests, wrap the PublicTransport and not its base.
 	Base http.RoundTripper
 	// Lookup resolves names. The default is that of net.DefaultResolver.
 	Lookup LookupFunc
@@ -55,7 +57,7 @@ type PublicTransport struct {
 	once    sync.Once
 	base    http.RoundTripper
 	pinned  *http.Transport // connects to checked addresses. nil if it cannot.
-	dialTLS bool            // the base makes TLS connections itself
+	checked *http.Transport // checks where the base's own TLS dialer arrives. nil if it has none.
 	proxy   func(*http.Request) (*url.URL, error)
 	connect func(ctx context.Context, network, address string) (net.Conn, error)
 	lookup  LookupFunc
@@ -88,7 +90,14 @@ func (t *PublicTransport) init() {
 	t.pinned, t.proxy, t.connect = base.Clone(), base.Proxy, base.DialContext
 	//lint:ignore SA1019 http.Transport still uses the old fields
 	dial, dialTLS := base.Dial, base.DialTLS
-	t.dialTLS = base.DialTLSContext != nil || dialTLS != nil
+	connectTLS := base.DialTLSContext
+	if connectTLS == nil && dialTLS != nil {
+		connectTLS = func(_ context.Context, network, address string) (net.Conn, error) { return dialTLS(network, address) }
+	}
+	if connectTLS != nil {
+		t.checked = base.Clone()
+		t.checked.Proxy, t.checked.DialTLSContext = nil, checkRemote(connectTLS)
+	}
 	switch {
 	case t.connect != nil:
 	case dial != nil:
@@ -120,7 +129,11 @@ func (t *PublicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeBody(req)
 		return nil, err
 	}
-	if !pins {
+	switch {
+	case pins:
+	case t.checked != nil && req.URL.Scheme == "https" && t.direct(req):
+		return t.checked.RoundTrip(req)
+	default:
 		return t.base.RoundTrip(req)
 	}
 	return t.pinned.RoundTrip(req.WithContext(context.WithValue(ctx, targetKey{}, &target{ctx, addrs})))
@@ -128,14 +141,33 @@ func (t *PublicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // pins reports whether this transport makes the connection for a request.
 func (t *PublicTransport) pins(req *http.Request) bool {
-	if t.pinned == nil || t.dialTLS && req.URL.Scheme == "https" {
-		return false
-	}
+	return t.pinned != nil && (t.checked == nil || req.URL.Scheme != "https") && t.direct(req)
+}
+
+// direct reports whether a request goes to its host and not to a proxy.
+func (t *PublicTransport) direct(req *http.Request) bool {
 	if t.proxy == nil {
 		return true
 	}
 	proxy, err := t.proxy(req)
 	return proxy == nil && err == nil
+}
+
+// checkRemote refuses a connection that has not arrived at a public address.
+func checkRemote(dial func(ctx context.Context, network, address string) (net.Conn, error)) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		remote, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+		if err == nil && IsPublicAddr(remote.Addr()) {
+			return conn, nil
+		}
+		_ = conn.Close()
+		host, _, _ := net.SplitHostPort(address)
+		return nil, &NotPublicError{Host: host, Addr: remote.Addr()}
+	}
 }
 
 func closeBody(req *http.Request) {
@@ -150,6 +182,9 @@ func (t *PublicTransport) CloseIdleConnections() {
 	t.once.Do(t.init)
 	if t.pinned != nil {
 		t.pinned.CloseIdleConnections()
+	}
+	if t.checked != nil {
+		t.checked.CloseIdleConnections()
 	}
 }
 

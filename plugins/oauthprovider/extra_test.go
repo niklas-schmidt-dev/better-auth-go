@@ -56,6 +56,11 @@ func (w *watching) Register(reg *betterauth.Registry) error {
 		id := "none"
 		if q, ok := oauthprovider.AuthorizationQuery(r); ok {
 			id, _ = q.Get("client_id")
+			for _, p := range q {
+				if p.Name == "sig" || p.Name == "exp" || strings.HasPrefix(p.Name, "ba_") {
+					id += " with " + p.Name
+				}
+			}
 		}
 		w.seen = append(w.seen, id)
 		return nil
