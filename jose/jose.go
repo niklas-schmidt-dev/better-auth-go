@@ -109,9 +109,11 @@ func encodeSegment(b []byte) string { return base64.RawURLEncoding.EncodeToStrin
 
 // decodeSegment accepts canonical unpadded base64url only, so every token has
 // a single spelling.
-func decodeSegment(s string) ([]byte, error) {
+func decodeSegment(s string) ([]byte, error) { return appendSegment(nil, s) }
+
+func appendSegment(dst []byte, s string) ([]byte, error) {
 	if strings.ContainsAny(s, "\r\n") {
-		return nil, ErrMalformed
+		return dst, ErrMalformed
 	}
-	return segmentEncoding.DecodeString(s)
+	return segmentEncoding.AppendDecode(dst, []byte(s))
 }
