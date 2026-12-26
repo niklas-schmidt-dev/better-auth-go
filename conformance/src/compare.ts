@@ -300,12 +300,26 @@ export class Comparer {
 		const backward = this.backward.get(y);
 		if (!forward && !backward) {
 			// Ids of different tables may have different sources.
-			if (!this.sameAlphabet(where.startsWith("table ") ? where : key || where, x, y)) return this.add(where, x, y, "another alphabet");
+			if (!this.inAnotherCase(x, y) && !this.sameAlphabet(where.startsWith("table ") ? where : key || where, x, y)) return this.add(where, x, y, "another alphabet");
 			this.forward.set(x, { value: y, where });
 			this.backward.set(y, { value: x, where });
-		} else if (forward?.value !== y) {
+		} else if (forward?.value !== y && !this.withoutCase(x, y)) {
 			this.add(where, x, y, forward ? `the reference repeats the value from ${forward.where}, the candidate does not` : `the candidate repeats the value from ${backward!.where}, the reference does not`);
 		}
+	}
+
+	/** Whether these are two values that already stand for each other, both in upper
+	 * or both in lower case. That says nothing more about their alphabet. */
+	private inAnotherCase(x: string, y: string): boolean {
+		if (/[a-z]/.test(x) !== /[a-z]/.test(y) && /[A-Z]/.test(x) !== /[A-Z]/.test(y)) return false;
+		return this.forward.get(x.toUpperCase())?.value === y.toUpperCase() || this.forward.get(x.toLowerCase())?.value === y.toLowerCase();
+	}
+
+	/** Whether one of them has no letters, so that it stays the same where the other
+	 * one appears in another case. */
+	private withoutCase(x: string, y: string): boolean {
+		const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+		return (!/[a-z]/i.test(x) && same(this.forward.get(x)?.value, y)) || (!/[a-z]/i.test(y) && same(this.backward.get(y)?.value, x));
 	}
 
 	private sameAlphabet(name: string, x: string, y: string): boolean {

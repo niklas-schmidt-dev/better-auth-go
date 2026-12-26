@@ -117,6 +117,18 @@ test("a short random value may leave out a part of its alphabet", () => {
 	for (const length of [8, 16, 20, 24, 32]) for (let i = 0; i < 5_000; i++) equal("code", draw(letters, length, 2), draw(letters, length, 2));
 });
 
+test("a value in another case is no further random value", () => {
+	const both = (code: string) => [code, code.toLowerCase()];
+	assert.deepEqual(compareTraces(codes("user_code", both("AE8869A6")), codes("user_code", both("BZDTAM5L"))), []);
+	assert.deepEqual(compareTraces(codes("user_code", both("98879846")), codes("user_code", both("VPFZ3L2P"))), []);
+	assert.deepEqual(compareTraces(codes("user_code", both("VPFZ3L2P")), codes("user_code", both("98879846"))), []);
+	for (let i = 0; i < 5_000; i++) {
+		const [x, y] = [both(draw(deviceCodes, 8, 1)[0]!), both(draw(deviceCodes, 8, 1)[0]!)];
+		assert.deepEqual(compareTraces(codes("user_code", x), codes("user_code", y)), [], `${x} and ${y}`);
+	}
+	assert.equal(compareTraces(codes("user_code", both("AE8869A6")), codes("user_code", ["BZDTAM5L", "BZDTAM5L"])).length, 1, "not in lower case");
+});
+
 test("another alphabet is a difference", () => {
 	const lower = "abcdefghijklmnopqrstuvwxyz";
 	for (const [key, x, y] of [
