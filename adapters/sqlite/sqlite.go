@@ -79,6 +79,11 @@ func (o *opener) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, erro
 	}, opts, shared), nil
 }
 
+// CreateStatements implements [db.SchemaWriter]. The pool may be nil.
+func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+}
+
 // pool starts transactions with BEGIN IMMEDIATE. A deferred transaction would
 // fail when it writes after a read while another connection writes, and no busy
 // timeout helps against that.

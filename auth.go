@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -54,12 +55,13 @@ type Auth struct {
 	Sessions      *Sessions
 	Verifications *Verifications
 
-	config Config
-	log    *slog.Logger
-	keys   *secret.Keyring
-	hasher PasswordHasher
-	conn   *db.Conn
-	schema db.Schema
+	config    Config
+	log       *slog.Logger
+	keys      *secret.Keyring
+	hasher    PasswordHasher
+	conn      *db.Conn
+	schema    db.Schema
+	allTables db.Schema // also those that secondary storage replaces
 	// Columns without a struct field, also of tables that are not in schema.
 	sessionColumns, verificationColumns []*db.Column
 	check                               *db.SchemaCheck
@@ -91,6 +93,8 @@ type Auth struct {
 	plugins   []Plugin
 	providers []oauth.Provider
 	tables    []*db.Table
+	// tableOptions are those of plugin tables, by key.
+	tableOptions map[string]db.TableOptions
 
 	before, after []hook
 	middleware    []pathMiddleware
@@ -368,20 +372,22 @@ func (a *Auth) setupCookies() error {
 
 func (a *Auth) setupDatabase(ctx context.Context) error {
 	c := &a.config
+	tableOptions := map[string]db.TableOptions{
+		"user": c.User.Table, "session": c.Session.Table, "account": c.Account.Table,
+		"verification": c.Verification.Table, "rateLimit": c.RateLimit.Table,
+	}
+	maps.Copy(tableOptions, a.tableOptions)
 	schema, err := db.ResolveSchema(db.SchemaOptions{
-		IDs: c.Advanced.IDs, SnakeCase: c.Advanced.SnakeCase, Plural: c.Advanced.PluralTables,
-		Tables: map[string]db.TableOptions{
-			"user": c.User.Table, "session": c.Session.Table, "account": c.Account.Table,
-			"verification": c.Verification.Table, "rateLimit": c.RateLimit.Table,
-		},
+		IDs: c.Advanced.IDs, SnakeCase: c.Advanced.SnakeCase, Plural: c.Advanced.PluralTables, Tables: tableOptions,
 	}, append(coreTables(c), a.tables...)...)
 	if err != nil {
 		return err
 	}
 	a.sessionColumns = extraColumns[Session](schema.Table("session"))
 	a.verificationColumns = extraColumns[Verification](schema.Table("verification"))
+	a.allTables = schema
 	if c.SecondaryStorage != nil {
-		schema = slices.DeleteFunc(schema, func(t *db.Table) bool {
+		schema = slices.DeleteFunc(slices.Clone(schema), func(t *db.Table) bool {
 			return t.Key == "session" && !c.Session.StoreInDatabase || t.Key == "verification" && !c.Verification.StoreInDatabase
 		})
 	}
@@ -449,7 +455,7 @@ func (a *Auth) fail(err error) { a.setupErrs = append(a.setupErrs, err) }
 
 func (a *Auth) addEndpoint(e AnyEndpoint) {
 	name := e.spec().Name
-	if prev, ok := a.endpoints[name]; ok && !sameRoute(prev.spec(), e.spec()) {
+	if prev, ok := a.endpoints[name]; ok && !fits(prev.spec(), e.spec()) {
 		a.log.Warn("plugin replaces an endpoint with a different route", "endpoint", name, "plugin", e.Plugin(), "previous", prev.Plugin())
 	}
 	if a.endpoints[name] == nil {
@@ -519,6 +525,14 @@ func (a *Auth) DB() *db.Conn { return a.conn }
 // Schema returns the resolved schema.
 func (a *Auth) Schema() db.Schema { return a.schema }
 
+// Stateless reports whether sessions only live in cookies, because there is
+// neither a database nor secondary storage.
+func (a *Auth) Stateless() bool { return !a.stateful }
+
+// Tables returns the schema with the tables of sessions and verifications, also if
+// they are only in secondary storage and Schema lacks them.
+func (a *Auth) Tables() db.Schema { return a.allTables }
+
 // KV returns the secondary storage, or nil.
 func (a *Auth) KV() db.KV { return a.kv }
 
@@ -542,11 +556,32 @@ func (a *Auth) NewCookie(key string, maxAge time.Duration) cookie.Cookie {
 
 // Provider returns the social provider with the id.
 func (a *Auth) Provider(id string) (oauth.Provider, bool) {
-	i := slices.IndexFunc(a.providers, func(p oauth.Provider) bool { return p.ID() == id })
+	i := slices.IndexFunc(a.providers, func(p oauth.Provider) bool {
+		if p.ID() != id {
+			return false
+		}
+		waiting, ok := p.(oauth.Availability)
+		return !ok || waiting.Available()
+	})
 	if i < 0 {
 		return nil, false
 	}
 	return a.providers[i], true
+}
+
+// Providers returns the providers that users can sign in with now, in order. Of
+// several with one id only the first one counts, see Provider.
+func (a *Auth) Providers() []oauth.Provider {
+	list := make([]oauth.Provider, 0, len(a.providers))
+	for _, p := range a.providers {
+		if waiting, ok := p.(oauth.Availability); ok && !waiting.Available() {
+			continue
+		}
+		if !slices.ContainsFunc(list, func(o oauth.Provider) bool { return o.ID() == p.ID() }) {
+			list = append(list, p)
+		}
+	}
+	return list
 }
 
 // Endpoints returns all endpoints, sorted by name.

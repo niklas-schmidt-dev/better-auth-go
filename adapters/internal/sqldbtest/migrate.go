@@ -186,6 +186,13 @@ func (m migrations) statements(t *testing.T, name string, ids db.IDs) {
 			want.Create[i] = strings.Replace(s, `"id" integer not null primary key`, `"id" integer not null primary key autoincrement`, 1)
 		}
 	}
+	if m.dialect == "mysql" {
+		// Intended difference: a reference to another column than an id is as long
+		// as that column. A client id, for example, may be a URL.
+		for i, s := range want.Create {
+			want.Create[i] = strings.Replace(s, "`userEmail` varchar(36)", "`userEmail` varchar(255)", 1)
+		}
+	}
 	d := m.open(t)
 	for _, stage := range []struct {
 		later bool

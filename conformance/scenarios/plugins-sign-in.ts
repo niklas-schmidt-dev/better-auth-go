@@ -57,12 +57,14 @@ scenario("username-rules", "limits, custom validator and verification", async (t
 });
 
 async function enableTOTP(t: Context, browser: Browser) {
+	await t.freshCodes();
 	const { totpURI, backupCodes } = t.data(await browser.client.twoFactor.enable({ password }));
 	t.data(await browser.client.twoFactor.verifyTotp({ code: totp(totpURI, t.now()) }));
 	return { uri: totpURI as string, codes: backupCodes as string[] };
 }
 
 scenario("two-factor", "totp", async (t) => {
+	await t.freshCodes();
 	const browser = t.browser();
 	await t.signUp(browser);
 	t.error(await browser.client.twoFactor.enable({ password: "wrong password" }), "INVALID_PASSWORD");
@@ -192,6 +194,7 @@ scenario("two-factor", "with username, remember me and expired challenge", async
 });
 
 scenario("two-factor-variants", "other digits, storage and limits", async (t) => {
+	await t.freshCodes();
 	t.observe("structure", await t.db.structure());
 	const browser = t.browser();
 	await t.signUp(browser);

@@ -1,10 +1,37 @@
 {
 	"core": {
 		"endpoint getSession: no-store is true, want false": "Upstream sets the header in the handler instead of the endpoint's metadata. The response is the same.",
-		"endpoint updateSession: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
 		"endpoint updateUser: body.name: not in the manifest": "Upstream takes a record and documents name and image separately for OpenAPI. Go has fields for them.",
 		"endpoint updateUser: body.image: not in the manifest": "As for name.",
-		"endpoint updateUser: body: accepts other members is false, want true": "As for updateSession.",
+		"endpoint updateUser: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
 		"column rateLimit.lastRequest: no default, want *": "The limiter always sets it. A default is not part of the database schema."
+	},
+	"jwt": {
+		"endpoint signJWT: body.overrideOptions.jwt: not in the manifest": "Upstream takes any option of the plugin. Go documents the ones a caller by name can use; Go code passes complete claims to Plugin.Sign.",
+		"endpoint signJWT: body.overrideOptions: accepts other members is false, want true": "As above. Other members are accepted and ignored."
+	},
+	"jwt (custom-jwks-path)": {
+		"endpoint signJWT: body.overrideOptions.jwt: not in the manifest": "Upstream takes any option of the plugin. Go documents the ones a caller by name can use; Go code passes complete claims to Plugin.Sign.",
+		"endpoint signJWT: body.overrideOptions: accepts other members is false, want true": "As above. Other members are accepted and ignored."
+	},
+	"oauth-proxy": {
+		"cookie oauth_state: missing": "Upstream reads the state of the flow back from the cookie of the core. Go gets it from Request.OAuthState."
+	},
+	"oauth-provider": {
+		"endpoint oauth2Authorize: body: not in the manifest": "Upstream takes the form without declaring it.",
+		"endpoint oauth2Token: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
+		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth2Token."
+	},
+	"sso": {
+		"endpoint registerSSOProvider: body.samlConfig.idpMetadata.metadata: string, want anything": "Upstream has two alternatives here, and the second one refuses the member. Its description of that is empty."
+	},
+	"sso (domain-verification)": {
+		"endpoint registerSSOProvider: body.samlConfig.idpMetadata.metadata: string, want anything": "As for sso."
+	},
+	"sso (shared-redirect)": {
+		"endpoint registerSSOProvider: body.samlConfig.idpMetadata.metadata: string, want anything": "As for sso."
+	},
+	"sso (single-logout)": {
+		"endpoint registerSSOProvider: body.samlConfig.idpMetadata.metadata: string, want anything": "As for sso."
 	}
 }

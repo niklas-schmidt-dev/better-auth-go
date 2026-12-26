@@ -1,104 +1,11 @@
 {
-	"admin": [
-		"not registered in registry_test.go"
-	],
-	"anonymous": [
-		"not registered in registry_test.go"
-	],
-	"api-key": [
-		"not registered in registry_test.go"
-	],
-	"bearer": [
-		"not registered in registry_test.go"
-	],
-	"captcha": [
-		"not registered in registry_test.go"
-	],
 	"cimd": [
-		"not registered in registry_test.go"
-	],
-	"custom-session": [
-		"not registered in registry_test.go"
-	],
-	"device-authorization": [
-		"not registered in registry_test.go"
-	],
-	"electron": [
-		"not registered in registry_test.go"
-	],
-	"email-otp": [
-		"not registered in registry_test.go"
-	],
-	"expo": [
-		"not registered in registry_test.go"
-	],
-	"generic-oauth": [
-		"not registered in registry_test.go"
-	],
-	"have-i-been-pwned": [
-		"not registered in registry_test.go"
-	],
-	"i18n": [
-		"not registered in registry_test.go"
-	],
-	"jwt": [
-		"not registered in registry_test.go"
-	],
-	"last-login-method": [
-		"not registered in registry_test.go"
-	],
-	"magic-link": [
 		"not registered in registry_test.go"
 	],
 	"mcp": [
 		"not registered in registry_test.go"
 	],
-	"multi-session": [
-		"not registered in registry_test.go"
-	],
-	"oauth-popup": [
-		"not registered in registry_test.go"
-	],
-	"oauth-provider": [
-		"not registered in registry_test.go"
-	],
-	"oauth-proxy": [
-		"not registered in registry_test.go"
-	],
-	"one-tap": [
-		"not registered in registry_test.go"
-	],
-	"one-time-token": [
-		"not registered in registry_test.go"
-	],
-	"open-api": [
-		"not registered in registry_test.go"
-	],
-	"organization": [
-		"not registered in registry_test.go"
-	],
-	"passkey": [
-		"not registered in registry_test.go"
-	],
-	"phone-number": [
-		"not registered in registry_test.go"
-	],
-	"scim": [
-		"not registered in registry_test.go"
-	],
-	"siwe": [
-		"not registered in registry_test.go"
-	],
-	"sso": [
-		"not registered in registry_test.go"
-	],
 	"stripe": [
-		"not registered in registry_test.go"
-	],
-	"two-factor": [
-		"not registered in registry_test.go"
-	],
-	"username": [
 		"not registered in registry_test.go"
 	]
 }

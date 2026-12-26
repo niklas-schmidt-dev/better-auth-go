@@ -825,7 +825,7 @@ func TestErrorCause(t *testing.T) {
 		t.Errorf("body %s", r.Body)
 	}
 	err := error(betterauth.ErrFailedToGetSession.Because(cause))
-	if !errors.Is(err, cause) || !errors.Is(err, betterauth.ErrFailedToGetSession) || errors.Is(error(betterauth.ErrFailedToGetSession), cause) {
+	if !errors.Is(err, cause) || !errors.Is(err, betterauth.ErrFailedToGetSession) || betterauth.ErrFailedToGetSession.Unwrap() != nil {
 		t.Error(err)
 	}
 }

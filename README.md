@@ -1,0 +1,173 @@
+# better-auth-go
+
+A Go server for [Better Auth](https://better-auth.com). Your frontend keeps the
+official JavaScript client. Your backend is Go, with no Node.js process next to
+it.
+
+It follows Better Auth **1.7.32** and uses the same routes, JSON, cookies,
+database tables and crypto formats. You can point a Go server at the database
+of an existing Better Auth installation, and sessions, passwords and passkeys
+keep working.
+
+This is an independent project. The Better Auth team does not maintain it.
+
+> The code is new and nobody outside the project has audited it. Read
+> [What is checked](#what-is-checked) before you put it in front of real users.
+
+## Quick start
+
+Requires Go 1.27.
+
+```sh
+go get github.com/niklas-schmidt-dev/better-auth-go
+```
+
+```go
+func main() {
+	ctx := context.Background()
+
+	database, err := postgres.Open(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer database.Close()
+
+	auth, err := betterauth.New(ctx, betterauth.Config{
+		BaseURL:       "http://localhost:3000",
+		Secret:        os.Getenv("BETTER_AUTH_SECRET"),
+		Database:      database,
+		EmailPassword: betterauth.EmailPassword{Enabled: true},
+		Social: []oauth.Provider{
+			social.GitHub(social.Config{
+				ClientID:     os.Getenv("GITHUB_CLIENT_ID"),
+				ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
+			}),
+		},
+		Plugins: []betterauth.Plugin{
+			organization.New(organization.Config{}),
+			twofactor.New(twofactor.Config{}),
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auth.Close(ctx)
+
+	mux := http.NewServeMux()
+	mux.Handle("/api/auth/", auth)
+	mux.Handle("/api/hello", auth.RequireSession(http.HandlerFunc(hello)))
+	log.Fatal(http.ListenAndServe(":3000", mux))
+}
+
+func hello(w http.ResponseWriter, r *http.Request) {
+	s, _ := betterauth.SessionFrom(r.Context())
+	fmt.Fprintf(w, "Hello %s", s.User.Name)
+}
+```
+
+The server does not change your database on its own. Create the tables with
+`auth.PlanMigration` in your deployment, or from the command line:
+
+```sh
+go run github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth migrate \
+  --database "$DATABASE_URL" --plugins organization,two-factor
+```
+
+The frontend is unchanged:
+
+```ts
+import { createAuthClient } from "better-auth/react";
+import { organizationClient, twoFactorClient } from "better-auth/client/plugins";
+
+export const authClient = createAuthClient({
+	plugins: [organizationClient(), twoFactorClient()],
+});
+```
+
+[examples/tanstack-start](examples/tanstack-start) is a complete application
+with TanStack Start, Go and PostgreSQL. It covers one origin and two.
+
+## Calling it from Go
+
+Every endpoint is also a typed function. It runs the same hooks as a request.
+
+```go
+res, err := auth.API.SignUpEmail.Call(ctx, betterauth.SignUpEmailInput{
+	Name: "Ada", Email: "ada@example.com", Password: password,
+})
+if errors.Is(err, betterauth.ErrPasswordTooShort) {
+	// ...
+}
+```
+
+Your own tables can use the same database layer. Transactions travel in the
+context, and mail that you queue in one waits for the commit.
+
+```go
+err := auth.DB().InTx(ctx, func(ctx context.Context) error {
+	user, err := auth.Users.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	return auth.DB().Insert(ctx, &Invoice{UserID: user.ID})
+})
+```
+
+## What is included
+
+**Core.** Email and password, email verification, password reset, 36 social
+providers, account linking, sessions with three cookie cache formats, rate
+limits, CSRF and origin checks, additional fields, database hooks.
+
+**Plugins.** access, admin, anonymous, api-key, bearer, captcha,
+custom-session, device-authorization, electron, email-otp, expo, generic-oauth,
+haveibeenpwned, i18n, jwt, last-login-method, magic-link, multi-session,
+oauth-popup, oauth-provider, oauth-proxy, one-tap, one-time-token, open-api,
+organization, passkey, phone-number, scim, siwe, sso (OIDC and SAML),
+two-factor, username.
+
+**Databases.** PostgreSQL through pgx, MySQL, SQLite, SQL Server, MongoDB and
+Redis as secondary storage.
+
+**Not there yet.** The stripe, mcp and cimd plugins. Telemetry will not be
+added: this server sends nothing home.
+
+## What is checked
+
+CI compares this server with the TypeScript one. The tests are in the
+repository, so you can run them yourself.
+
+| Check | What it does |
+|---|---|
+| [conformance](conformance) | The official JavaScript client runs over 500 scenario runs against both servers. Status, headers, cookies, bodies, redirects, mails and database rows have to be equal. In some of them both servers share one database. |
+| [parity/REPORT.md](parity/REPORT.md) | Maps each of the 8179 test cases in the Better Auth repository to the Go test that covers it, or to the reason why it does not apply. |
+| [upstream/1.7.32/manifest.json](upstream/1.7.32/manifest.json) | Endpoints, input schemas, tables, error codes, cookies and rate limits, read from the npm package. A Go test compares them with this server. |
+
+The servers differ on purpose in a few places, for example where upstream
+answers 500 to a wrong type and Go answers 400. The full list with reasons is
+[conformance/known-differences.json](conformance/known-differences.json).
+
+## Versions
+
+`main` follows the stable releases of Better Auth and the `beta` branch follows
+its prereleases. A daily job looks for new versions and opens an issue that
+lists what changed. `betterauth.UpstreamVersion` tells you which release a
+build is compatible with.
+
+## Documentation
+
+- [Configuration](docs/configuration.md): every TypeScript option and its Go name
+- [Databases and migrations](docs/databases.md)
+- [Writing plugins](docs/writing-plugins.md)
+- [Design](docs/design.md): why the code looks the way it does
+- [pkg.go.dev](https://pkg.go.dev/github.com/niklas-schmidt-dev/better-auth-go)
+
+## Security
+
+Please report vulnerabilities privately through
+[GitHub security advisories](https://github.com/niklas-schmidt-dev/better-auth-go/security/advisories/new).
+
+## License
+
+[MIT](LICENSE), like Better Auth. The behavior, database schema and many texts
+come from Better Auth, copyright Bereket Engida.

@@ -225,6 +225,25 @@ func (d *Driver) PlanMigration(ctx context.Context) (*db.Migration, error) {
 	return m, nil
 }
 
+// CreateStatements plans the migration of an empty database.
+func CreateStatements(d Dialect, o db.OpenOptions, opts Options) ([]string, error) {
+	m, err := New(emptyDatabase{d}, nil, o, opts).plan(context.Background(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return m.Statements, nil
+}
+
+// emptyDatabase answers all questions about the live database without asking it.
+type emptyDatabase struct{ Dialect }
+
+func (emptyDatabase) DefaultSchema(context.Context, Conn) (string, error) { return "", nil }
+func (emptyDatabase) SearchPath(context.Context, Conn) ([]string, error)  { return nil, nil }
+
+func (emptyDatabase) Tables(context.Context, Conn, []string) ([]TableInfo, error) { return nil, nil }
+
+func (emptyDatabase) Indexes(context.Context, Conn, []string) ([]IndexInfo, error) { return nil, nil }
+
 // apply runs the statements in a transaction. It plans again under a lock,
 // because several instances of an application may migrate at the same time.
 func (d *Driver) apply(ctx context.Context, statements []string) error {
@@ -266,6 +285,8 @@ type planner struct {
 	// deferred indexes run last, when all tables and columns exist.
 	deferred  []string
 	populated map[string]bool
+	// extraCascades is empty unless Syntax.SingleCascade is set.
+	extraCascades map[*db.Column]bool
 }
 
 func (c *config) plan(ctx context.Context, conn Conn) (*db.Migration, error) {
@@ -287,6 +308,9 @@ func (c *config) plan(ctx context.Context, conn Conn) (*db.Migration, error) {
 		return nil, err
 	}
 	p := &planner{config: c, ctx: ctx, conn: conn, tables: tables, live: map[string]*TableInfo{}, out: &db.Migration{}, populated: map[string]bool{}}
+	if c.syntax.SingleCascade {
+		p.extraCascades = extraCascades(c.schema)
+	}
 	schemaOf := func(name string) (string, string) {
 		schema, table := c.split(name)
 		if schema == "" {
@@ -585,7 +609,15 @@ func (p *planner) references(col *db.Column) string {
 			column = c.Physical()
 		}
 	}
-	return " references " + p.qualified(table) + " (" + p.quoted(column) + ") on delete " + p.onDelete(ref.OnDelete)
+	action := p.onDelete(ref.OnDelete)
+	if p.extraCascades[col] {
+		if ref.OnDelete == db.SetNull {
+			// No other way clears it, and "no action" would forbid the deletion.
+			return ""
+		}
+		action = "no action"
+	}
+	return " references " + p.qualified(table) + " (" + p.quoted(column) + ") on delete " + action
 }
 
 func (p *planner) onDelete(a db.OnDelete) string {

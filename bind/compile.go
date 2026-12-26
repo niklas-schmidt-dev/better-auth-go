@@ -173,6 +173,10 @@ func (c *compiler) plain(t reflect.Type, tg tags) (node, error) {
 	if tg.each != nil && t.Kind() != reflect.Slice && t.Kind() != reflect.Map && t.Kind() != reflect.Pointer && !isOptional(t) {
 		return nil, errors.New("the each tag needs a slice or map")
 	}
+	if t.Kind() != reflect.Pointer && !isOptional(t) && tg.take("unwrap") {
+		n, err := c.plain(t, tg)
+		return &unwrapNode{n}, err
+	}
 	noChecks := func() error {
 		if len(tg.words) > 0 {
 			return fmt.Errorf("constraint %q does not apply to this type", tg.words[0].name)

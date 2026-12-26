@@ -1,0 +1,16 @@
+[
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should work", "go": "plugins/onetimetoken:TestToken"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should expire", "go": "plugins/onetimetoken:TestExpiry/token"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should only redeem a token once under concurrent verification", "go": ["plugins/onetimetoken:TestConcurrentVerify/database", "plugins/onetimetoken:TestConcurrentVerify/secondary", "plugins/onetimetoken:TestConcurrentVerify/both"]},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should work with client", "go": "plugins/onetimetoken:TestToken"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should reject token when underlying session has expired", "go": "plugins/onetimetoken:TestExpiry/session"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should work with different storeToken options > hashed > should work with hashed", "go": "plugins/onetimetoken:TestStorage/hashed"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > should work with different storeToken options > custom hasher > should work with custom hasher", "go": "plugins/onetimetoken:TestStorage/custom"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > disableClientRequest option > should allow server-side requests", "go": "plugins/onetimetoken:TestServerOnly"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > disableClientRequest option > should reject client requests when disableClientRequest is true", "go": "plugins/onetimetoken:TestServerOnly"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > disableSetSessionCookie option > should not set session cookie when disableSetSessionCookie is true", "go": "plugins/onetimetoken:TestNoSessionCookie"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > disableSetSessionCookie option > should set session cookie by default", "go": "plugins/onetimetoken:TestToken"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > setOttHeaderOnNewSession option > should set OTT header on new session when enabled", "go": "plugins/onetimetoken:TestHeader/on"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > setOttHeaderOnNewSession option > should not set OTT header on new session by default", "go": "plugins/onetimetoken:TestHeader/off"},
+  {"file": "packages/better-auth/src/plugins/one-time-token/one-time-token.test.ts", "title": "One-time token > setOttHeaderOnNewSession option > should set OTT header on sign in when enabled", "go": "plugins/onetimetoken:TestHeader/on"}
+]

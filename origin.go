@@ -16,6 +16,11 @@ type originFunc = func(ctx context.Context, r *http.Request) ([]string, error)
 // TrustsURL reports whether url belongs to a trusted origin.
 func (r *Request) TrustsURL(url string) bool { return r.origins.Trusts(url) }
 
+// ListsOrigin reports whether an origin is trusted by name and not only through a
+// wildcard. That is needed where any page of a trusted domain could act for the
+// others.
+func (r *Request) ListsOrigin(origin string) bool { return r.origins.Lists(origin) }
+
 // TrustsRedirect reports whether the browser may be sent to target: a trusted
 // origin or a path on this one.
 func (r *Request) TrustsRedirect(target string) bool { return r.origins.TrustsRedirect(target) }

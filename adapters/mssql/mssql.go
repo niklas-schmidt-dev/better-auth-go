@@ -59,6 +59,11 @@ func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error)
 	return sqldb.New(dialect{}, &sqldb.SQLPool{DB: o.db, Isolation: o.isolation, NoInsertID: true}, opts, o.Options), nil
 }
 
+// CreateStatements implements [db.SchemaWriter]. The pool may be nil.
+func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+}
+
 type dialect struct{}
 
 func (dialect) Name() string { return "mssql" }
@@ -81,6 +86,7 @@ func (dialect) Syntax() sqldb.Syntax {
 		IndexCharBytes:  1,
 		IndexTextLength: 255,
 		NoRestrict:      true,
+		SingleCascade:   true,
 	}
 }
 

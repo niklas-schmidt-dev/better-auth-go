@@ -305,10 +305,14 @@ func (r *runner) Update(ctx context.Context, q *db.Update) (db.Rows, int64, erro
 		var n int64
 		err := r.run(ctx, q.Table, true, func(ctx context.Context, c *mongo.Collection) error {
 			res, err := c.UpdateMany(ctx, where, change)
-			if err == nil {
-				n = res.MatchedCount
+			if err != nil {
+				return err
 			}
-			return err
+			n = res.MatchedCount
+			if r.tx == nil || res.ModifiedCount == n {
+				return nil
+			}
+			return lock(ctx, c, where)
 		})
 		return nil, n, err
 	}
@@ -316,6 +320,21 @@ func (r *runner) Update(ctx context.Context, q *db.Update) (db.Rows, int64, erro
 	return r.one(ctx, q.Table, q.Returning, true, func(ctx context.Context, c *mongo.Collection) (bson.Raw, error) {
 		return c.FindOneAndUpdate(ctx, where, change, opts).Raw()
 	})
+}
+
+// lock writes to documents without leaving a trace. MongoDB ignores an update
+// that changes nothing, so it would not conflict with other transactions.
+func lock(ctx context.Context, c *mongo.Collection, where any) error {
+	const field = "_lock"
+	for _, change := range []bson.D{
+		{{Key: "$set", Value: bson.D{{Key: field, Value: true}}}},
+		{{Key: "$unset", Value: bson.D{{Key: field, Value: ""}}}},
+	} {
+		if _, err := c.UpdateMany(ctx, where, change); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // change returns the update of a statement: operators, or a pipeline when a

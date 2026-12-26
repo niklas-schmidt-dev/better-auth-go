@@ -178,12 +178,13 @@ func routePath(path, base string) string {
 	return cmp.Or(path, "/")
 }
 
-func sameRoute(a, b *Spec) bool {
-	if !routable(a) || !routable(b) {
-		return routable(a) == routable(b)
+// fits reports whether an endpoint can take the place of prev: it has the same
+// path and no methods that prev lacks. Serving fewer is fine.
+func fits(prev, next *Spec) bool {
+	if !routable(prev) || !routable(next) {
+		return routable(prev) == routable(next)
 	}
-	methods := func(s *Spec) []string { return slices.Compact(slices.Sorted(slices.Values(s.Methods))) }
-	return a.Path == b.Path && slices.Equal(methods(a), methods(b))
+	return prev.Path == next.Path && !slices.ContainsFunc(next.Methods, func(m string) bool { return !slices.Contains(prev.Methods, m) })
 }
 
 // warnConflicts logs endpoints that are out of reach, because an earlier one has

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
@@ -60,10 +61,14 @@ func (s *Accounts) Credential(ctx context.Context, userID string) (*Account, err
 // ByKey returns the account of an external identity. Several accounts with the
 // same key are an error, since any choice could sign in the wrong user.
 func (s *Accounts) ByKey(ctx context.Context, key AccountKey) (*Account, error) {
-	accounts, err := s.a.conn.Find[Account](ctx, db.Eq("providerId", key.ProviderID), db.Eq("accountId", key.AccountID), db.Limit(2))
-	switch {
-	case err != nil:
+	accounts, err := s.a.conn.Find[Account](ctx, db.Eq("providerId", key.ProviderID), db.Eq("accountId", key.AccountID), db.NoLimit())
+	if err != nil {
 		return nil, err
+	}
+	// The equality of the database may be looser: many collations ignore case,
+	// which providers use to tell users apart.
+	accounts = slices.DeleteFunc(accounts, func(a Account) bool { return a.ProviderID != key.ProviderID || a.AccountID != key.AccountID })
+	switch {
 	case len(accounts) == 0:
 		return nil, db.ErrNotFound
 	case len(accounts) > 1:

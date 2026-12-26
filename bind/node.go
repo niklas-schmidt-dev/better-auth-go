@@ -407,6 +407,16 @@ func (n *listNode) decode(d *decoder, v any, dst reflect.Value) {
 	}
 }
 
+// unwrapNode takes the element of a list that has only one.
+type unwrapNode struct{ node }
+
+func (n *unwrapNode) decode(d *decoder, v any, dst reflect.Value) {
+	if list, ok := v.([]any); ok && len(list) == 1 {
+		v = canonical(list[0])
+	}
+	n.node.decode(d, v, dst)
+}
+
 // noMatch reports a value none of several alternatives accepts.
 func (d *decoder) noMatch(custom, message string) {
 	if custom != "" {

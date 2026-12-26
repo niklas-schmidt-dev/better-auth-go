@@ -1,0 +1,289 @@
+package multisession_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/multisession"
+)
+
+type object = map[string]any
+
+var (
+	ada   = betterauthtest.Credentials{Name: "Ada", Email: "ada@example.com", Password: "password-1234"}
+	bob   = betterauthtest.Credentials{Name: "Bob", Email: "bob@example.com", Password: "password-1234"}
+	carol = betterauthtest.Credentials{Name: "Carol", Email: "carol@example.com", Password: "password-1234"}
+)
+
+func newServer(t *testing.T, c multisession.Config, configure ...func(*betterauth.Config)) *betterauthtest.Instance {
+	t.Helper()
+	return betterauthtest.New(t, append([]func(*betterauth.Config){func(cfg *betterauth.Config) {
+		cfg.Plugins = append(cfg.Plugins, multisession.New(c))
+	}}, configure...)...)
+}
+
+// signUp adds a user to the browser and returns the token of the session.
+func signUp(t *testing.T, c *betterauthtest.Client, u betterauthtest.Credentials) string {
+	t.Helper()
+	return token(t, c.SignUp(t, u))
+}
+
+func token(t *testing.T, r *betterauthtest.Reply) string {
+	t.Helper()
+	k, _ := r.Cookie("better-auth.session_token")
+	bare, _, _ := strings.Cut(k.Value, ".")
+	if bare == "" {
+		t.Fatalf("no session: %s", r.Body)
+	}
+	return bare
+}
+
+func cookieOf(token string) string {
+	return "better-auth.session_token_multi-" + strings.ToLower(token)
+}
+
+func list(t *testing.T, c *betterauthtest.Client) []string {
+	t.Helper()
+	tokens := []string{}
+	for _, s := range c.Get(t, "/multi-session/list-device-sessions").Want(t, 200).Decode[[]betterauth.GetSessionResult](t) {
+		tokens = append(tokens, s.Session.Token)
+	}
+	return tokens
+}
+
+func active(t *testing.T, c *betterauthtest.Client) string {
+	t.Helper()
+	s := c.Get(t, "/get-session").Want(t, 200).Decode[*betterauth.GetSessionResult](t)
+	if s == nil {
+		return ""
+	}
+	return s.Session.Token
+}
+
+func same(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+func TestSwitch(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{MaxSessions: 2})
+	c := srv.Client()
+	if got := list(t, c); len(got) != 0 {
+		t.Errorf("sessions of a new browser: %v", got)
+	}
+	r := c.SignUp(t, ada)
+	first := token(t, r)
+	if k, ok := r.Cookie(cookieOf(first)); !ok || !strings.HasPrefix(k.Value, first+".") || k.MaxAge != 7*24*time.Hour || !k.HTTPOnly {
+		t.Errorf("cookie %+v", k)
+	}
+	second := signUp(t, c, bob)
+	if active(t, c) != second || !same(list(t, c), []string{first, second}) {
+		t.Errorf("active %q, sessions %v", active(t, c), list(t, c))
+	}
+
+	set := func(token string) *betterauthtest.Reply {
+		return c.Post(t, "/multi-session/set-active", object{"sessionToken": token})
+	}
+	if s := set(first).Want(t, 200).Decode[betterauth.GetSessionResult](t); s.User.Email != ada.Email || active(t, c) != first {
+		t.Errorf("switched to %+v", s)
+	}
+	set("unknown").WantError(t, 401, multisession.ErrInvalidSessionToken)
+	c.SetCookie("better-auth.session_token", "")
+	if set(second).Want(t, 200); active(t, c) != second {
+		t.Error("the session cookie is needed to switch")
+	}
+
+	// One more than allowed is active, but cannot be switched back to.
+	third := signUp(t, c, carol)
+	if active(t, c) != third || !same(list(t, c), []string{first, second}) || c.Cookie(cookieOf(third)) != "" {
+		t.Errorf("active %q, sessions %v", active(t, c), list(t, c))
+	}
+	set(third).WantError(t, 401, multisession.ErrInvalidSessionToken)
+}
+
+func TestSignInAgain(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{})
+	c := srv.Client()
+	first := signUp(t, c, ada)
+	other := signUp(t, c, bob)
+	r := c.SignIn(t, ada.Email, ada.Password)
+	second := token(t, r)
+	if k, _ := r.Cookie(cookieOf(first)); k.MaxAge >= 0 || k.Value != "" {
+		t.Errorf("the old cookie is not deleted: %+v", k)
+	}
+	if !same(list(t, c), []string{other, second}) {
+		t.Errorf("sessions %v", list(t, c))
+	}
+	if _, err := srv.Sessions.Get(t.Context(), first); err == nil {
+		t.Error("the old session goes on")
+	}
+	// A new cookie of the active session is no sign-in.
+	before := c.CookieNames()
+	c.Post(t, "/update-user", object{"name": "Countess"}).Want(t, 200)
+	if after := c.CookieNames(); !slices.Equal(before, after) {
+		t.Errorf("cookies %v, before %v", after, before)
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{})
+	c := srv.Client()
+	first, second := signUp(t, c, ada), signUp(t, c, bob)
+	revoke := func(token string) *betterauthtest.Reply {
+		return c.Post(t, "/multi-session/revoke", object{"sessionToken": token})
+	}
+	stranger := srv.Client()
+	foreign := signUp(t, stranger, carol)
+	revoke(foreign).WantError(t, 401, multisession.ErrInvalidSessionToken)
+
+	if r := revoke(second).Want(t, 200); string(r.Body) != `{"status":true}` || active(t, c) != first {
+		t.Errorf("reply %s, active %q", r.Body, active(t, c))
+	}
+	third := token(t, c.SignIn(t, bob.Email, bob.Password))
+	revoke(first).Want(t, 200)
+	if active(t, c) != third || !same(list(t, c), []string{third}) {
+		t.Errorf("active %q, sessions %v", active(t, c), list(t, c))
+	}
+	revoke(third).Want(t, 200)
+	if active(t, c) != "" || len(c.CookieNames()) != 0 {
+		t.Errorf("cookies %v", c.CookieNames())
+	}
+	revoke(third).Want(t, 401)
+	if active(t, stranger) != foreign {
+		t.Error("another browser was signed out")
+	}
+}
+
+func TestSignOut(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{})
+	c, victim := srv.Client(), srv.Client()
+	mine := []string{signUp(t, c, ada), signUp(t, c, bob)}
+	other := signUp(t, victim, carol)
+	c.SetCookie(cookieOf(other), other+".fake-signature")
+	before := c.Clone()
+	c.Post(t, "/sign-out", object{}).Want(t, 200)
+	if got := c.CookieNames(); !slices.Equal(got, []string{cookieOf(other)}) {
+		t.Errorf("cookies left %v", got)
+	}
+	if got := list(t, before); len(got) != 0 {
+		t.Errorf("sessions left %v", got)
+	}
+	for _, token := range mine {
+		if _, err := srv.Sessions.Get(t.Context(), token); err == nil {
+			t.Error("a session goes on")
+		}
+	}
+	if active(t, victim) != other {
+		t.Error("a forged cookie signed another user out")
+	}
+}
+
+// The signature covers the value of a cookie and not its name. A valid cookie
+// under the name of another session must only reach its own session.
+func TestSwappedCookie(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, multisession.Config{})
+	caller, other := srv.Client(), srv.Client()
+	callerToken, otherToken := signUp(t, caller, ada), signUp(t, other, bob)
+	caller.SetCookie(cookieOf(otherToken), caller.Cookie(cookieOf(callerToken)))
+	if s := caller.Post(t, "/multi-session/set-active", object{"sessionToken": otherToken}).Want(t, 200).Decode[betterauth.GetSessionResult](t); s.User.Email != ada.Email {
+		t.Errorf("switched to %s", s.User.Email)
+	}
+	caller.Post(t, "/multi-session/revoke", object{"sessionToken": otherToken}).Want(t, 200)
+	if active(t, other) != otherToken {
+		t.Error("the session of another user was revoked")
+	}
+}
+
+func TestExpiredSession(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		srv := newServer(t, multisession.Config{}, func(c *betterauth.Config) {
+			c.Session.ExpiresIn = time.Hour
+			c.Session.DisableRefresh = true
+		})
+		c := srv.Client()
+		first := signUp(t, c, ada)
+		value := c.Cookie(cookieOf(first))
+		time.Sleep(30 * time.Minute)
+		second := signUp(t, c, bob)
+		time.Sleep(40 * time.Minute)
+		c.SetCookie(cookieOf(first), value)
+		if got := list(t, c); !same(got, []string{second}) {
+			t.Errorf("sessions %v", got)
+		}
+		c.Post(t, "/multi-session/set-active", object{"sessionToken": first}).WantError(t, 401, multisession.ErrInvalidSessionToken)
+		if c.Cookie(cookieOf(first)) != "" {
+			t.Error("the cookie of the expired session is left")
+		}
+	})
+}
+
+// If secondary storage has lost sessions the database still knows them.
+func TestLostCache(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) (*betterauthtest.Instance, *betterauthtest.Client, []string, func(tokens ...string)) {
+		kv := db.NewMemoryKV()
+		srv := newServer(t, multisession.Config{}, func(c *betterauth.Config) {
+			c.SecondaryStorage, c.Session.StoreInDatabase = kv, true
+		})
+		c := srv.Client()
+		tokens := []string{signUp(t, c, ada), signUp(t, c, bob)}
+		return srv, c, tokens, func(lost ...string) {
+			for _, token := range lost {
+				if err := kv.Delete(context.Background(), token); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	t.Run("list", func(t *testing.T) {
+		t.Parallel()
+		_, c, tokens, lose := start(t)
+		lose(tokens...)
+		if got := list(t, c); !same(got, tokens) {
+			t.Errorf("sessions %v, want %v", got, tokens)
+		}
+	})
+	t.Run("revoke", func(t *testing.T) {
+		t.Parallel()
+		srv, c, tokens, lose := start(t)
+		lose(tokens...)
+		c.Post(t, "/multi-session/revoke", object{"sessionToken": tokens[1]}).Want(t, 200)
+		if _, err := srv.Sessions.Get(t.Context(), tokens[1]); err == nil {
+			t.Error("the revoked session goes on")
+		}
+		if got := active(t, c); got != tokens[0] {
+			t.Errorf("active %q", got)
+		}
+	})
+	t.Run("next session", func(t *testing.T) {
+		t.Parallel()
+		_, c, tokens, lose := start(t)
+		third := signUp(t, c, carol)
+		lose(tokens[0])
+		// The jar sends cookies sorted by age, so the first one is tokens[0].
+		c.Post(t, "/multi-session/revoke", object{"sessionToken": third}).Want(t, 200)
+		if got := active(t, c); got != tokens[0] {
+			t.Errorf("active %q, want %q", got, tokens[0])
+		}
+	})
+}
+
+func TestInvalidConfig(t *testing.T) {
+	t.Parallel()
+	_, err := betterauth.New(t.Context(), betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{multisession.New(multisession.Config{MaxSessions: -1})}})
+	if err == nil {
+		t.Error("a negative limit was accepted")
+	}
+}

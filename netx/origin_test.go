@@ -325,3 +325,15 @@ func BenchmarkTrusts(b *testing.B) {
 		}
 	}
 }
+
+func TestOriginsLists(t *testing.T) {
+	t.Parallel()
+	origins := ParseOrigins("https://app.example.com", "https://*.example.com", "myapp://")
+	for origin, want := range map[string]bool{
+		"https://app.example.com": true, "https://other.example.com": false, "https://*.example.com": false, "http://app.example.com": false, "myapp://": true, "": false,
+	} {
+		if got := origins.Lists(origin); got != want {
+			t.Errorf("Lists(%q) = %t", origin, got)
+		}
+	}
+}

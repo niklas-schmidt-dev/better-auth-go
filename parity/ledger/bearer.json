@@ -1,0 +1,9 @@
+[
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should get session", "go": "plugins/bearer:TestHeader/signed"},
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should list session", "go": "plugins/bearer:TestHeader/signed"},
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should work on server actions", "go": "plugins/bearer:TestFromGo"},
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should work with an unsigned token", "go": "plugins/bearer:TestHeader/unsigned"},
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should work if valid cookie is provided even if authorization header isn't valid", "go": "plugins/bearer:TestCookieBesideHeader"},
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should work with %s prefix (RFC 7235)", "go": ["plugins/bearer:TestHeader/lower_case", "plugins/bearer:TestHeader/upper_case", "plugins/bearer:TestHeader/mixed_case", "plugins/bearer:TestHeader/more_spaces"]},
+  {"file": "packages/better-auth/src/plugins/bearer/bearer.test.ts", "title": "bearer > should work with %s token", "go": ["plugins/bearer:TestHeader/signed", "plugins/bearer:TestHeader/escaped"]}
+]

@@ -1,0 +1,225 @@
+package sso
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func never(string) bool  { return false }
+func always(string) bool { return true }
+
+// TestDialGuard covers names that point to an internal address. The server
+// listens on loopback, so reaching it is the attack.
+func TestDialGuard(t *testing.T) {
+	t.Parallel()
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; _, _ = w.Write([]byte("{}")) }))
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, address)
+	}
+	get := func(c *http.Client) error {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://idp.internal.example/token", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.Do(req)
+		if err == nil {
+			_ = res.Body.Close()
+		}
+		return err
+	}
+	refused := func(err error) bool {
+		e, ok := errors.AsType[*DiscoveryError](err)
+		return ok && e.Code == DiscoveryPrivateHost && strings.Contains(e.Message, "tokenEndpoint") && strings.Contains(e.Message, "idp.internal.example") && strings.Contains(e.Message, "(127.0.0.1)")
+	}
+
+	f := newFetcher(&http.Client{Transport: &http.Transport{DialContext: dial}}, nil)
+	defer f.close()
+	if err := get(f.clientFor(tokenEndpoint, never)); !refused(err) || hits != 0 {
+		t.Errorf("%d requests, error %v", hits, err)
+	}
+	if err := get(f.clientFor(tokenEndpoint, always)); err != nil || hits != 1 {
+		t.Errorf("trusted: %d requests, error %v", hits, err)
+	}
+	// A connection of a trusted request must not be reused for one that is not.
+	if err := get(f.clientFor(tokenEndpoint, never)); !refused(err) || hits != 1 {
+		t.Errorf("after a trusted one: %d requests, error %v", hits, err)
+	}
+
+	// The dialer of the standard library checks before it connects.
+	for _, c := range []*http.Client{{}, {Transport: &http.Transport{}}} {
+		f := newFetcher(c, nil)
+		ctx := context.WithValue(t.Context(), targetKey{}, target{tokenEndpoint, "http://idp.internal.example/token", "idp.internal.example"})
+		if conn, err := f.guarded.DialContext(ctx, "tcp", address); !refused(err) {
+			t.Errorf("connected to %v, error %v", conn, err)
+		}
+		f.close()
+	}
+
+	// A proxy may have an internal address, so the target is looked up instead.
+	proxy, _ := url.Parse(server.URL)
+	proxied := func(lookup string) *fetcher {
+		return newFetcher(&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}, func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(lookup)}, nil
+		})
+	}
+	f = proxied("127.0.0.1")
+	if err := get(f.clientFor(tokenEndpoint, never)); !refused(err) || hits != 1 {
+		t.Errorf("proxy: %d requests, error %v", hits, err)
+	}
+	f.close()
+	f = proxied("93.184.216.34")
+	if err := get(f.clientFor(tokenEndpoint, never)); err != nil || hits != 2 {
+		t.Errorf("proxy: %d requests, error %v", hits, err)
+	}
+	f.close()
+}
+
+// TestLookupGuard covers transports whose connections are out of reach.
+func TestLookupGuard(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		url       string
+		addresses []string
+		err       error
+		trusts    func(string) bool
+		lookups   int
+		sent      bool
+	}{
+		"public":                   {"https://idp.example.net/x", []string{"93.184.216.34"}, nil, never, 1, true},
+		"loopback":                 {"https://idp.example.net/x", []string{"127.0.0.1"}, nil, never, 1, false},
+		"link-local":               {"https://idp.example.net/x", []string{"169.254.169.254"}, nil, never, 1, false},
+		"private":                  {"https://idp.example.net/x", []string{"10.0.0.5"}, nil, never, 1, false},
+		"IPv6 loopback":            {"https://idp.example.net/x", []string{"::1"}, nil, never, 1, false},
+		"IPv4 in IPv6":             {"https://idp.example.net/x", []string{"::ffff:10.0.0.5"}, nil, never, 1, false},
+		"one of several":           {"https://idp.example.net/x", []string{"93.184.216.34", "127.0.0.1"}, nil, never, 1, false},
+		"trusted":                  {"https://idp.internal/x", nil, nil, always, 0, true},
+		"public address":           {"https://93.184.216.34/x", nil, nil, never, 0, true},
+		"internal address":         {"https://169.254.169.254/x", nil, nil, never, 0, false},
+		"internal address, 1 part": {"https://2130706433/x", nil, nil, never, 0, false},
+		"does not resolve":         {"https://idp.example.net/x", nil, errors.New("no such host"), never, 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lookups, sent := 0, false
+			f := newFetcher(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				sent = true
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+			})}, func(context.Context, string) ([]netip.Addr, error) {
+				lookups++
+				var out []netip.Addr
+				for _, a := range c.addresses {
+					out = append(out, netip.MustParseAddr(a))
+				}
+				return out, c.err
+			})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := f.clientFor(jwksEndpoint, c.trusts).Do(req)
+			if err == nil {
+				_ = res.Body.Close()
+			}
+			if e, ok := errors.AsType[*DiscoveryError](err); sent != c.sent || lookups != c.lookups || !sent && (!ok || e.Code != DiscoveryPrivateHost) {
+				t.Errorf("sent %v, %d lookups, error %v", sent, lookups, err)
+			}
+		})
+	}
+}
+
+// TestRedirect covers an endpoint that sends the request elsewhere, possibly into
+// the network of the server.
+func TestRedirect(t *testing.T) {
+	t.Parallel()
+	requests := 0
+	f := newFetcher(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"http://169.254.169.254/"}}, Body: http.NoBody, Request: r}, nil
+	})}, nil)
+	res, err := f.clientFor(jwksEndpoint, always).Get("https://idp.example.com/jwks")
+	if err == nil {
+		_ = res.Body.Close()
+	}
+	if e, ok := errors.AsType[*DiscoveryError](err); !ok || e.Code != DiscoveryRedirect || requests != 1 {
+		t.Errorf("%d requests, error %v", requests, err)
+	}
+}
+
+func TestDiscoveryTimeout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := &Plugin{fetch: newFetcher(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}, nil)}
+		began := time.Now()
+		_, err := p.discover(t.Context(), "https://idp.example.com", &OIDCConfig{}, always)
+		if e, ok := errors.AsType[*DiscoveryError](err); !ok || e.Code != DiscoveryTimeout || time.Since(began) != discoveryLimit {
+			t.Errorf("after %v: %v", time.Since(began), err)
+		}
+	})
+}
+
+func TestKeySets(t *testing.T) {
+	t.Parallel()
+	f := newFetcher(&http.Client{Transport: roundTrip(nil)}, nil)
+	var k keySets
+	a := k.get(f, "https://a.example.com/jwks", false)
+	if k.get(f, "https://a.example.com/jwks", false) != a {
+		t.Error("the key set is not kept")
+	}
+	if k.get(f, "https://a.example.com/jwks", true) == a {
+		t.Error("a trusted URL shares its key set with one that is not")
+	}
+	for i := range maxKeySets * 2 {
+		k.get(f, "https://a.example.com/"+strings.Repeat("x", i%100)+string(rune('a'+i%26))+time.Duration(i).String(), false)
+	}
+	if len(k.sets) > maxKeySets {
+		t.Errorf("%d key sets", len(k.sets))
+	}
+}
+
+func TestResolveEndpoint(t *testing.T) {
+	t.Parallel()
+	const want = "https://idp.example.com/base/oauth2/token"
+	for name, c := range map[string]struct{ endpoint, issuer, want, message string }{
+		"absolute":              {want, "https://other.example.com", want, ""},
+		"leading slash":         {"/oauth2/token", "https://idp.example.com/base", want, ""},
+		"no leading slash":      {"oauth2/token", "https://idp.example.com/base", want, ""},
+		"issuer with a slash":   {"/oauth2/token", "https://idp.example.com/base/", want, ""},
+		"many slashes":          {"//oauth2/token", "https://idp.example.com/base//", want, ""},
+		"issuer without a path": {"/token", "https://idp.example.com", "https://idp.example.com/token", ""},
+		"issuer is no URL":      {"oauth2/token", "not-a-url", "", `The url "token_endpoint" must be valid: not-a-url`},
+		"unsupported protocol":  {"not-a-url", "ftp://idp.example.com", "", `The url "token_endpoint" must use the http or https supported protocols: ftp://idp.example.com`},
+	} {
+		got, err := resolveEndpoint("token_endpoint", c.endpoint, c.issuer)
+		if e, ok := errors.AsType[*DiscoveryError](err); got != c.want || ok != (c.message != "") || ok && (e.Code != DiscoveryInvalidURL || e.Message != c.message) {
+			t.Errorf("%s: %q, error %v", name, got, err)
+		}
+	}
+	for issuer, want := range map[string]string{
+		"https://a.example.com": "https://a.example.com/.well-known/openid-configuration", "https://a.example.com/": "https://a.example.com/.well-known/openid-configuration",
+		"https://a.example.com/x": "https://a.example.com/x/.well-known/openid-configuration", "https://a.example.com/x/": "https://a.example.com/x/.well-known/openid-configuration",
+	} {
+		if got := discoveryURL(issuer); got != want {
+			t.Errorf("%s: %s", issuer, got)
+		}
+	}
+}

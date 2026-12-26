@@ -292,9 +292,21 @@ func (n *objectNode) schema(outer []*objectNode) *Schema {
 			s.Required = append(s.Required, f.name)
 		}
 	}
+	if n.extra != nil {
+		for i := range n.extra.members {
+			m := &n.extra.members[i]
+			s.Properties = append(s.Properties, Property{m.Name, m.node.schema(outer)})
+			if !m.mayMiss() {
+				s.Required = append(s.Required, m.Name)
+			}
+		}
+	}
 	if n.extra != nil && n.extra.record {
 		record := n.extra.node.schema(outer)
 		s.PropertyNames, s.AdditionalProperties = record.PropertyNames, record.AdditionalProperties
+	}
+	if n.options.record && n.extra != nil && len(s.Properties) == 0 {
+		s = n.extra.node.schema(outer) // only takes members without a name
 	}
 	if len(n.choices) == 0 {
 		return s

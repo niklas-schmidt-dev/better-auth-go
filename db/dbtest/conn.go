@@ -128,6 +128,7 @@ func TestConn(t *testing.T, open func(t *testing.T, schema db.Schema, ids db.IDs
 				{"TxShared", connTxShared},
 				{"TxTakeConcurrent", connTxTakeConcurrent},
 				{"TxCounterConcurrent", connTxCounterConcurrent},
+				{"TxLockConcurrent", connTxLockConcurrent},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					t.Parallel()
@@ -727,4 +728,38 @@ func connTxCounterConcurrent(t *testing.T, s *connSuite) {
 		})
 	})
 	equal(t, "logins", must(s.First[Person](t.Context(), db.Eq("id", p.ID)))(t).Logins, n)
+}
+
+// connTxLockConcurrent guards a rule about several rows: the last login stays.
+// Each transaction deletes another row, so only the update that changes nothing
+// brings them in conflict.
+func connTxLockConcurrent(t *testing.T, s *connSuite) {
+	p := s.person(t, "a")
+	if err := s.inTx(t, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	const n = 4
+	var logins [n]*Login
+	for i := range logins {
+		logins[i] = s.login(t, p)
+	}
+	last := errors.New("last login")
+	race(t, n, func(i int) (struct{}, error) {
+		err := s.InTx(t.Context(), func(ctx context.Context) error {
+			of := db.Eq("personId", p.ID)
+			if _, err := s.UpdateAll[Login](ctx, db.Patch{"personId": p.ID}, of); err != nil {
+				return err
+			}
+			if left, err := s.Count[Login](ctx, of); err != nil || left == 1 {
+				return errors.Join(err, last)
+			}
+			_, err := s.Delete[Login](ctx, db.Eq("id", logins[i].ID))
+			return err
+		})
+		if errors.Is(err, last) {
+			err = nil
+		}
+		return struct{}{}, err
+	})
+	equal(t, "logins", must(s.Count[Login](t.Context(), db.Eq("personId", p.ID)))(t), 1)
 }

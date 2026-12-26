@@ -90,6 +90,20 @@ func GoogleIDTokenRules(client *http.Client, audiences ...string) *oauth.IDToken
 	return rules
 }
 
+// IDTokenRules returns a copy of the rules by which a provider of this package
+// verifies ID tokens, for features that receive them outside of its flow. It is
+// nil for providers without fixed rules and for those of other packages.
+func IDTokenRules(p oauth.Provider) *oauth.IDTokenRules {
+	own, ok := p.(interface{ idTokenRules() *oauth.IDTokenRules })
+	if !ok || own.idTokenRules() == nil {
+		return nil
+	}
+	rules := *own.idTokenRules()
+	return &rules
+}
+
+func (p *provider) idTokenRules() *oauth.IDTokenRules { return p.idToken }
+
 func googleRules(audiences []string) *oauth.IDTokenRules {
 	return &oauth.IDTokenRules{
 		Issuers:    []string{"https://accounts.google.com", "accounts.google.com"},

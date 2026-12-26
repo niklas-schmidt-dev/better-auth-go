@@ -97,6 +97,8 @@ type Syntax struct {
 	IndexKeyBytes, IndexCharBytes, IndexTextLength int
 	// NoRestrict is set where RESTRICT has to be written as NO ACTION.
 	NoRestrict bool
+	// SingleCascade is set where a deletion may reach a table in one way only.
+	SingleCascade bool
 }
 
 // Returning is a way to read rows back from the statement that wrote them.

@@ -16,7 +16,14 @@ type objectNode struct {
 	extra    *extra
 	choices  []choice // embedded unions
 	options  options
+	rules    []rule // of embedded structs, before validate
 	validate *validateNode
+}
+
+// rule is the Validate method of an embedded struct.
+type rule struct {
+	index []int
+	node  *validateNode
 }
 
 type field struct {
@@ -36,6 +43,9 @@ type extra struct {
 	index  []int
 	node   *mapNode
 	record bool // the object is also checked as a record
+
+	members []member // see Members
+	closed  bool     // collects only members
 }
 
 type choice struct {
@@ -60,6 +70,11 @@ func (n *objectNode) decode(d *decoder, v any, dst reflect.Value) {
 	for i := range n.choices {
 		c := &n.choices[i]
 		c.node.decode(d, v, dst.FieldByIndex(c.index))
+	}
+	for i := range n.rules {
+		if r := &n.rules[i]; !d.aborted(start) {
+			r.node.run(d, dst.FieldByIndex(r.index))
+		}
 	}
 	if n.validate != nil && !d.aborted(start) {
 		n.validate.run(d, dst)
@@ -96,6 +111,10 @@ func (n *objectNode) decodeFields(d *decoder, m map[string]any, dst reflect.Valu
 		d.leave()
 	}
 	if n.extra == nil && !n.options.strict {
+		return
+	}
+	if n.extra != nil && n.extra.closed {
+		n.extra.decodeMembers(d, m, dst.FieldByIndex(n.extra.index))
 		return
 	}
 	var unknown []string

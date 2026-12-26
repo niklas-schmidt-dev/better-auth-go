@@ -274,7 +274,7 @@ func (a *Auth) deleteUserCallback(ctx context.Context, r *Request, in *DeleteUse
 		return DeleteUserResult{}, &Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "Not found"}
 	}
 	// A session that was revoked but is still cached must not delete the user.
-	current, err := r.authenticateStored(ctx)
+	current, err := r.AuthenticateStored(ctx)
 	if err != nil {
 		return DeleteUserResult{}, err
 	}

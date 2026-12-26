@@ -429,6 +429,73 @@ func TestIssueLimit(t *testing.T) {
 	}
 }
 
+type BodyWithRule struct {
+	Name string `json:"name" check:"nonempty"`
+	Nick string `json:"nick" check:"optional"`
+}
+
+func (b *BodyWithRule) Validate() error {
+	if b.Nick == "" {
+		return bind.Invalid("nick is missing", "nick")
+	}
+	return nil
+}
+
+// The rule of an embedded body runs with its other checks, also if the input reads
+// more than the body.
+func TestEmbeddedBodyRule(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		BodyWithRule
+		Page int `query:"page" check:"coerce,int"`
+	}
+	p := bind.MustFor[input]()
+	for _, c := range []struct{ name, page, want string }{
+		{"", "1", "[body.name] Too small: expected string to have >=1 characters; [body.nick] nick is missing"},
+		{"n", "x", "[body.nick] nick is missing"},
+	} {
+		_, err := p.Decode(bind.Source{Body: map[string]any{"name": c.name}, Query: map[string]any{"page": c.page}})
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%q: %v, want %s", c.name, err, c.want)
+		}
+	}
+	if _, err := p.Decode(bind.Source{Body: map[string]any{"name": 1.0}}); err == nil || strings.Contains(err.Error(), "nick") {
+		t.Errorf("wrong type: %v", err)
+	}
+	if _, err := p.Decode(bind.Source{Body: map[string]any{"name": "n", "nick": "x"}, Query: map[string]any{"page": "2"}}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestUnwrap(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		Name *string `json:"name" check:"unwrap,trim,nonempty,max=3"`
+		Age  int     `json:"age" check:"optional,unwrap,min=1"`
+	}
+	p := bind.MustFor[input]()
+	in, err := p.DecodeValue(map[string]any{"name": []any{" ab "}, "age": []any{3.0}})
+	if err != nil || *in.Name != "ab" || in.Age != 3 {
+		t.Fatalf("%+v, %v", in, err)
+	}
+	for _, c := range []struct {
+		name any
+		want string
+	}{
+		{"abcd", "[name] Too big: expected string to have <=3 characters"},
+		{[]any{"a", "b"}, "[name] Invalid input: expected string, received array"},
+		{[]any{}, "[name] Invalid input: expected string, received array"},
+		{[]any{1.0}, "[name] Invalid input: expected string, received number"},
+	} {
+		if _, err := p.DecodeValue(map[string]any{"name": c.name}); err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%v: %v, want %s", c.name, err, c.want)
+		}
+	}
+	if s := p.JSONSchema().Properties.Get("name"); len(s.Type) != 1 || s.Type[0] != "string" {
+		t.Errorf("schema %+v", s)
+	}
+}
+
 func TestExtraMembers(t *testing.T) {
 	t.Parallel()
 	type named map[string]any
@@ -816,5 +883,34 @@ func TestTypeMessage(t *testing.T) {
 		if _, err := plan.Decode(bind.Source{Body: body}); err == nil || err.Error() != "[body.provider] Invalid input" {
 			t.Errorf("%v: %v", body, err)
 		}
+	}
+}
+
+func TestOptional(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		Password string `json:"password"`
+		Name     string `json:"name"`
+	}
+	plan := bind.MustFor[input](bind.Optional("password"))
+	in, err := plan.Decode(bind.Source{Body: map[string]any{"name": "Ada"}})
+	if err != nil || *in != (input{Name: "Ada"}) {
+		t.Errorf("Decode = %+v, %v", in, err)
+	}
+	if _, err := plan.Decode(bind.Source{Body: map[string]any{"password": nil, "name": "Ada"}}); err == nil {
+		t.Error("null was accepted")
+	}
+	src, err := plan.Encode(&input{Name: "Ada"})
+	if err != nil || !reflect.DeepEqual(src.Body, map[string]any{"name": "Ada"}) {
+		t.Errorf("Encode = %+v, %v", src.Body, err)
+	}
+	if got := plan.JSONSchema().Required; !reflect.DeepEqual(got, []string{"name"}) {
+		t.Errorf("required members are %v", got)
+	}
+	if _, err := bind.MustFor[input]().Decode(bind.Source{Body: map[string]any{"name": "Ada"}}); err == nil {
+		t.Error("the option leaked into another plan")
+	}
+	if _, err := bind.For[input](bind.Optional("nickname")); err == nil {
+		t.Error("an unknown member was accepted")
 	}
 }

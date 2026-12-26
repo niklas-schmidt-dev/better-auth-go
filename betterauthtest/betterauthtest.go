@@ -3,7 +3,7 @@
 //
 //	func TestProfile(t *testing.T) {
 //		srv := betterauthtest.New(t, func(c *betterauth.Config) {
-//			c.Plugins = append(c.Plugins, &organization.Plugin{})
+//			c.Plugins = append(c.Plugins, organization.New(organization.Config{}))
 //		})
 //		browser := srv.SignedIn(t)
 //		browser.Post(t, "/update-user", map[string]any{"name": "Ada"}).Want(t, 200)

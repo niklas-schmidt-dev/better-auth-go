@@ -30,8 +30,98 @@
     "reason": "As above: a number for a text column is a 400 in Go."
   },
   {
+    "scenario": "username/change and availability",
+    "where": "step 19 update username 5 *",
+    "reason": "As above: a number for a text column is a 400 in Go. Upstream fails with 500, since it calls toLowerCase on the number."
+  },
+  {
     "scenario": "additional-fields/input, output and defaults",
     "where": "table users.settings",
     "reason": "Only on SQLite: null for a json column is stored as NULL in Go and as the text null by upstream. Both read null."
+  },
+  {
+    "scenario": "anonymous/sign in with the cookie of a session that has ended",
+    "where": "*",
+    "reason": "Upstream's anonymous plugin looks for the session of the old cookie after the sign-in and deletes the session cookies when it has ended, those of the new session included. The user is signed out at once. Go keeps the new session."
+  },
+  {
+    "scenario": "organization/create, read, update, delete",
+    "where": "step 23 POST /api/auth/organization/update *",
+    "reason": "An update without values. Upstream builds an UPDATE without columns and fails with 500; Go answers with the organization as it is."
+  },
+  {
+    "scenario": "organization*",
+    "where": "* body.teams[*].memberCount",
+    "reason": "The column is declared as not returned, and upstream removes it from all other responses. get-full-organization forgets to."
+  },
+  {
+    "scenario": "organization/filters, order and pages of members",
+    "where": "* impossible *",
+    "reason": "Filters and orders that the database cannot apply. Upstream fails with 500, Go answers 400."
+  },
+  {
+    "scenario": "*",
+    "where": "table oauthResource.customClaims",
+    "reason": "Only on SQLite: null for a json column is stored as NULL in Go and as the text null by upstream. Both read null."
+  },
+  {
+    "scenario": "*",
+    "where": "table oauthResource.metadata",
+    "reason": "As above, only on SQLite."
+  },
+  {
+    "scenario": "*/wrong values for every input",
+    "where": "step * oauth_query [\"x\"] *",
+    "reason": "A list instead of the signed query is a 400 invalid_signature in Go. Upstream fails with 500, since URLSearchParams throws on it."
+  },
+  {
+    "scenario": "open-api*/*",
+    "where": "* body.*paths.*description",
+    "reason": "Descriptions of single inputs come from the doc tags of the Go types. Upstream loses many when it unwraps optional values and puts others on the alternatives of a union."
+  },
+  {
+    "scenario": "open-api*/*",
+    "where": "* body.*paths.*-social.post.*.provider.*",
+    "reason": "The provider is any string. Upstream lists the ids of all built-in providers next to that, whether they are configured or not."
+  },
+  {
+    "scenario": "open-api*/*",
+    "where": "* body.*paths./sign-in/social.post.*.provider.*",
+    "reason": "As above."
+  },
+  {
+    "scenario": "open-api-plugins/*",
+    "where": "* body.*paths./admin/update-user.*.data.propertyNames.type",
+    "reason": "Names of JSON members are strings. Upstream declares any."
+  },
+  {
+    "scenario": "open-api-more/*",
+    "where": "* body.*components.schemas.WalletAddress.required*",
+    "reason": "isPrimary is never null, so it is required. Upstream does not say whether it is."
+  },
+  {
+    "scenario": "open-api-more/*",
+    "where": "* body.*paths./organization/get-role.get.parameters*",
+    "reason": "Go also lists organizationId. Upstream leaves out all parameters because two others exclude each other."
+  },
+  {
+    "scenario": "sso-saml/started by the identity provider",
+    "where": "step 9 single logout header.location<url>.RelayState",
+    "reason": "POST /sso/saml2/logout sends callbackURL as RelayState, as the documentation of Better Auth says, so that the user returns there. Upstream passes it to samlify in the wrong argument and it is lost."
+  },
+  {
+    "scenario": "sso-saml/started by the identity provider",
+    "where": "table verification*",
+    "reason": "Signing out of one session keeps the records of the other sessions of the user, which the identity provider needs to end them. Upstream deletes the records of all, and a later logout request ends nothing."
+  },
+  {
+    "scenario": "two-factor/setup without a code, legacy rows and passwords",
+    "where": "table twoFactor.failedVerificationCount",
+    "reason": "The row has no count, like one from before the column existed. Go counts from 0, as upstream's comment and test ask for. Upstream's SQL adds 1 to NULL, so such an account is never locked."
+  },
+  {
+    "scenario": "sso/a provider without keys",
+    "where": "outgoing[0].headers.user-agent",
+    "reason": "The JavaScript library that loads the keys of a provider names itself."
   }
 ]

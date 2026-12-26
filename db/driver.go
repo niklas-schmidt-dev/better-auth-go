@@ -59,6 +59,9 @@ type Driver interface {
 	// new values. With One set, Returning is never empty, the count is ignored
 	// and Rows holds the row as it is after the update; otherwise Rows is nil.
 	// Where is never empty with One set.
+	//
+	// In a transaction an update locks all matching rows, or conflicts with
+	// others that do the same, also where the values do not change.
 	Update(ctx context.Context, q *Update) (Rows, int64, error)
 
 	// Delete removes matching rows. With One set it removes at most one and
@@ -208,6 +211,15 @@ type Migrator interface {
 	Driver
 	// PlanMigration compares the live schema with the configured one.
 	PlanMigration(ctx context.Context) (*Migration, error)
+}
+
+// SchemaWriter is implemented by openers of databases in which tables have to be
+// created. It works without a connection.
+type SchemaWriter interface {
+	Opener
+	// CreateStatements returns the statements that create the schema in an empty
+	// database.
+	CreateStatements(opts OpenOptions) ([]string, error)
 }
 
 // Migration is the set of statements that brings a database up to date.

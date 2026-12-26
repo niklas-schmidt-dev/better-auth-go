@@ -185,6 +185,8 @@ func TestEndpointConflicts(t *testing.T) {
 		{"same plugin with other methods", []betterauth.Plugin{plugin("a", routeTo("x", "GET", "/x"), routeTo("y", "POST", "/x"))}, "", false},
 		{"with the core", []betterauth.Plugin{plugin("a", routeTo("x", "GET", "/ok"))}, `"[core a]"`, false},
 		{"replacing", []betterauth.Plugin{plugin("a", routeTo("x", "GET,POST", "/x")), plugin("b", routeTo("x", "POST,GET,GET", "/x"))}, "", false},
+		{"replacing with fewer methods", []betterauth.Plugin{plugin("a", routeTo("x", "GET,POST", "/x")), plugin("b", routeTo("x", "GET", "/x"))}, "", false},
+		{"replacing with another method", []betterauth.Plugin{plugin("a", routeTo("x", "GET", "/x")), plugin("b", routeTo("x", "POST", "/x"))}, "", true},
 		{"replacing with another path", []betterauth.Plugin{plugin("a", routeTo("x", "GET", "/x")), plugin("b", routeTo("x", "GET", "/y"))}, "", true},
 		{"replacing with a server-only endpoint", []betterauth.Plugin{plugin("a", routeTo("x", "GET", "/x")), plugin("b", hidden("x", "/x"))}, "", true},
 		{"replacing one server-only endpoint by another", []betterauth.Plugin{plugin("a", hidden("x", "/x")), plugin("b", hidden("x", "/y"))}, "", false},

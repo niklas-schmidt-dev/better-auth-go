@@ -136,6 +136,7 @@ interop("rate-limit-database", "shared counters", async (t) => {
 });
 
 interop("two-factor", "secrets, backup codes and trusted devices", async (t) => {
+	await t.freshCodes();
 	const a = t.first.browser();
 	await t.signUp(a);
 	const { totpURI, backupCodes } = t.data(await a.client.twoFactor.enable({ password }));
@@ -254,6 +255,21 @@ interop("device-authorization", "codes", async (t) => {
 	t.status(await phone.request("/device", { query: { user_code: code.user_code } }), 200);
 	t.data(await phone.client.device.approve({ userCode: code.user_code }));
 	t.status(await device.request("/device/token", { json: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: code.device_code, client_id: "tv" } }), 200);
+});
+
+interop("oauth-device", "codes and tokens", async (t) => {
+	const machine = { origin: null, "sec-fetch-site": null, "sec-fetch-mode": null, "sec-fetch-dest": null };
+	const grant_type = "urn:ietf:params:oauth:grant-type:device_code";
+	const admin = t.first.browser();
+	await t.signUp(admin, "root@example.com");
+	const { client_id } = t.status(await t.first.call("adminCreateOAuthClient", { headers: admin.session, body: { token_endpoint_auth_method: "none", grant_types: [grant_type, "refresh_token"], application_type: "native" } }), 201).body;
+	const code = t.status(await t.first.browser().request("/device/code", { form: { client_id, scope: "openid offline_access" }, headers: machine }), 200).body;
+	const phone = t.second.browser();
+	await t.signUp(phone);
+	t.check(t.status(await phone.request("/device", { query: { user_code: code.user_code } }), 200).body.client_id === client_id, "the page shows the client");
+	t.status(await phone.request("/device/approve", { json: { userCode: code.user_code } }), 200);
+	const tokens = t.status(await t.second.browser().request("/oauth2/token", { form: { grant_type, client_id, device_code: code.device_code }, headers: machine }), 200).body;
+	t.status(await t.first.browser().request("/oauth2/token", { form: { grant_type: "refresh_token", client_id, refresh_token: tokens.refresh_token }, headers: machine }), 200);
 });
 
 interop("oauth-proxy", "a preview and production on different servers", async (t) => {

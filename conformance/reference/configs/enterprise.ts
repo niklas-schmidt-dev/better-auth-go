@@ -81,6 +81,39 @@ export const enterprise: Record<string, Configure> = {
 			],
 		} as any),
 	]),
+	// Groups become roles, and the external id says whom a User is linked to.
+	"scim-access": withPlugins((env) => [
+		scim({
+			compatibility: { microsoftEntra: { acceptLegacyGroupSchema: true } },
+			connections: [
+				{ id: "okta", provisioningDomainId: "acme", credentials: [{ type: "bearer", id: "primary", token: scimToken }] },
+				{ id: "entra", provisioningDomainId: "acme", credentials: [{ type: "bearer", id: "primary", token: `entra-${scimToken}` }] },
+			],
+			authentication: {
+				verifyBearerToken: async ({ token }: any) => {
+					if (token === "tenant-token") return { connection: { id: "tenant", provisioningDomainId: "tenant-domain" }, credentialId: "client", scopes: ["scim.users.read", "scim.users.write"] };
+					if (token === "okta-token") return { connectionId: "okta", credentialId: "client", scopes: ["scim.users.read"] };
+					if (token === "foreign-token") return { connection: { id: "okta", provisioningDomainId: "elsewhere" }, credentialId: "client", scopes: ["scim.users.read"] };
+					if (token === "expired-token") return { connectionId: "okta", credentialId: "client", scopes: ["scim.users.read"], expiresAt: new Date(0) };
+					return null;
+				},
+			},
+			identity: {
+				resolveUser: async ({ resource }: any) => {
+					const [, profile, userId] = /^(manage|preserve):(.+)$/.exec(resource.externalId ?? "") ?? [];
+					return userId ? { action: "link", userId, profile } : { action: "create" };
+				},
+				reconcileUser: async (state: any) => env.send("scim-lifecycle", { user: state.userId, active: state.active, managed: state.profileSourceId !== undefined, sources: state.sources.map((s: any) => s.active).sort() }),
+			},
+			projection: {
+				roles: {
+					map: ({ source }: any) => (source.displayName.startsWith("Admin") ? ["admin", " admin ", "ghost"] : [source.externalId ?? "member"]),
+					exists: ({ role }: any) => role !== "ghost",
+				},
+				reconcileUser: async (state: any) => env.send("scim-projection", { user: state.userId, domain: state.provisioningDomainId, active: state.active, grants: state.grants.map((g: any) => `${g.role} of ${g.source.displayName}`).sort() }),
+			},
+		} as any),
+	]),
 	"scim-managed": withPlugins(() => [scim({ connections: [], managedConnections: { credentialHashSecret: "managed-secret-0123456789-0123456789", maxActiveCredentials: 2 } } as any)]),
 
 	stripe: withPlugins((env) => [

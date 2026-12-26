@@ -32,16 +32,71 @@ with the configuration, including the tables of plugins, and returns a
 - `Apply(ctx)` runs the statements. On PostgreSQL, SQLite and SQL Server that
   happens in one transaction. Several processes may do it at the same time.
 
-`Example_migration` in `adapters/postgres/example_test.go` is a complete
-command.
+### The command line
 
-**In the deployment.** Run that command once before the new version starts, with
-a database user that may change the schema. The user of the server itself then
-needs no such right. If you manage the schema with another tool, print
-`Statements` and put them into a migration of that tool.
+Package `cli` turns the configuration into a command that plans and applies
+migrations. Give it the same server as your application, for example in
+`cmd/auth/main.go`:
+
+```go
+func main() {
+	auth, err := app.NewAuth(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	cli.Main(auth)
+}
+```
+
+```
+go run ./cmd/auth migrate              # show the statements, ask, run them
+go run ./cmd/auth migrate --yes        # without a question, for deployments
+go run ./cmd/auth generate > auth.sql  # write them instead of running them
+go run ./cmd/auth generate --empty     # what an empty database needs, without a connection
+go run ./cmd/auth check                # does the database fit the configuration?
+go run ./cmd/auth create-admin         # the first administrator, needs the admin plugin
+go run ./cmd/auth info                 # versions and configuration for a bug report
+go run ./cmd/auth secret               # a new BETTER_AUTH_SECRET
+```
+
+`cli.Run(ctx, auth, args)` does the same for a subcommand of an existing program
+and returns the exit status. `cli.App` opens the server only for commands that
+need it and can add flags.
+
+Results go to standard output, questions and messages to standard error. The
+exit status is 0 on success, 1 for a failure, 2 for wrong usage and 130 if the
+user declines. Without a terminal, or with the variable `CI` set, nothing is
+asked: a missing `--yes` is wrong usage. For `check`, 1 means that the database
+does not fit and 2 that it could not be checked.
+
+`migrate` refuses unsafe changes and runs nothing. `generate` still writes them,
+under a warning, so that you can edit the script.
+
+If the server renames no tables and uses plugins with their default options, the
+ready-made program is enough:
+
+```
+go install github.com/niklas-schmidt-dev/better-auth-go/cmd/better-auth@latest
+export DATABASE_URL=postgres://user:password@localhost:5432/app
+better-auth migrate --plugins admin,organization
+better-auth generate --dialect mysql --plugins passkey --ids uuid
+```
+
+It understands URLs for PostgreSQL, MySQL, SQL Server and MongoDB, files such as
+`sqlite:auth.db`, and the connection strings of the Go drivers. It knows nothing
+of additional columns or options such as teams of the organization plugin; for
+those use package `cli`.
+
+### Where to run it
+
+**In the deployment.** Run `migrate --yes` once before the new version starts,
+with a database user that may change the schema. The user of the server itself
+then needs no such right. If you manage the schema with another tool, put the
+output of `generate` into a migration of that tool.
 
 **At startup.** For a single small service it is enough to plan and apply right
-after `New`. An unsafe change then keeps the service from starting.
+after `New`, see `Example_migration` in `adapters/postgres/example_test.go`. An
+unsafe change then keeps the service from starting.
 
 Before the first request the server compares the tables with the configuration.
 If a table or column is missing, all requests fail with an error in the log that
@@ -77,6 +132,11 @@ auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database)
   with another time zone shares the database, set `loc` to that zone.
 - MySQL commits after every statement that changes the schema. If a migration
   fails halfway, solve the cause and run it again.
+- The TypeScript version limits columns that refer to the id of an OAuth client to
+  36 characters. In a database it created, widen `clientId` in the tables
+  `oauthAccessToken`, `oauthRefreshToken`, `oauthConsent` and
+  `oauthClientResource` to `varchar(255)` before you accept clients that are
+  identified by a URL.
 
 ## SQLite
 

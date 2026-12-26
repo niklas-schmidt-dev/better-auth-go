@@ -408,7 +408,10 @@ func (a *Auth) handle(ctx context.Context, r *Request) (out any, err error) {
 	s := r.endpoint.spec()
 	in, err := r.endpoint.decode(bind.Source{Body: r.body, HasBody: r.hasBody, Query: r.Query, Path: r.Params})
 	if err != nil {
-		if _, ok := errors.AsType[*bind.Error](err); ok {
+		if invalid, ok := errors.AsType[*bind.Error](err); ok {
+			if s.OnInvalid != nil {
+				return nil, s.OnInvalid(ctx, r, invalid)
+			}
 			return nil, ErrValidationError.With(http.StatusBadRequest).WithMessage(err.Error())
 		}
 		return nil, err
@@ -420,16 +423,46 @@ func (a *Auth) handle(ctx context.Context, r *Request) (out any, err error) {
 		return nil, ErrValidationError.With(http.StatusBadRequest).WithMessage("Request is required")
 	}
 	r.input = in
-	for _, m := range s.Use {
-		if err := m(ctx, r); err != nil {
-			return nil, err
-		}
+	if err := r.runMiddleware(ctx, s.Use); err != nil {
+		return nil, err
 	}
 	if s.NoStore {
 		r.ResponseHeader().Set("Cache-Control", "no-store")
 		r.ResponseHeader().Set("Pragma", "no-cache")
 	}
 	return r.endpoint.run(ctx, r, in)
+}
+
+// runMiddleware stops at the first error. The response then has the headers of the
+// hooks and of the middleware that failed, but not those of the ones before it:
+// a session that was extended on the way gets no cookie from a refusal.
+func (r *Request) runMiddleware(ctx context.Context, list []Middleware) error {
+	var hooks http.Header
+	if len(list) > 1 {
+		hooks = r.response.Clone()
+	}
+	for i, m := range list {
+		if i == 0 {
+			if err := m(ctx, r); err != nil {
+				return err
+			}
+			continue
+		}
+		earlier := r.response
+		r.response = nil
+		err := m(ctx, r)
+		if err != nil {
+			earlier = hooks
+		}
+		if earlier != nil {
+			mergeHeader(earlier, r.response)
+			r.response = earlier
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // call runs an endpoint for Endpoint.Call.
@@ -444,6 +477,9 @@ func (a *Auth) call(ctx context.Context, e AnyEndpoint, src bind.Source, o *call
 	}
 	if o.out != nil {
 		*o.out = r.ResponseHeader()
+	}
+	if o.result != nil {
+		*o.result = out
 	}
 	return out, err
 }

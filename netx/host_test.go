@@ -59,6 +59,7 @@ func TestParseHost(t *testing.T) {
 		"IPv4-mapped": {
 			"::ffff:127.0.0.1": HostLoopback, "::ffff:c000:0201": HostDocumentation, "0:0:0:0:0:ffff:192.0.2.1": HostDocumentation,
 			"::ffff:169.254.169.254": HostLinkLocal, "::FFFF:169.254.169.254": HostLinkLocal, "0:0:0:0:0:ffff:169.254.169.254": HostLinkLocal, "::ffff:a9fe:a9fe": HostLinkLocal,
+			"::ffff:8.8.8.8": HostPublic, "::ffff:808:808": HostPublic,
 		},
 		"IPv4-translated": {"::ffff:0:7f00:1": HostReserved, "::ffff:0:a9fe:a9fe": HostReserved, "::ffff:0:a00:5": HostReserved},
 		"reserved low block": {

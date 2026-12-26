@@ -259,6 +259,7 @@ func (s *Verifications) Take(ctx context.Context, identifier string) (*Verificat
 		return nil, err
 	}
 	var v *Verification
+	taken := ""
 	for _, stored := range candidates {
 		if s.stored {
 			v, err = s.takeRow(ctx, stored)
@@ -269,6 +270,7 @@ func (s *Verifications) Take(ctx context.Context, identifier string) (*Verificat
 			return nil, err
 		}
 		if v != nil {
+			taken = stored
 			break
 		}
 	}
@@ -277,6 +279,9 @@ func (s *Verifications) Take(ctx context.Context, identifier string) (*Verificat
 	}
 	if s.a.kv != nil {
 		for _, stored := range candidates {
+			if stored == taken && !s.stored {
+				continue // what is there now was issued after the value was taken
+			}
 			if err := s.a.kv.Delete(ctx, verificationKey(stored)); err != nil {
 				return nil, err
 			}

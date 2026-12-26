@@ -86,7 +86,15 @@ type HTTPClientUser interface {
 	UseHTTPClient(client *http.Client)
 }
 
-// EndSessionURLer is implemented by providers with RP-initiated logout.
+// Availability is implemented by providers that have to load their configuration
+// first, such as a discovery document. One that is not available is treated as
+// unknown.
+type Availability interface {
+	Available() bool
+}
+
+// EndSessionURLer is implemented by providers with RP-initiated logout. The URL
+// may be nil if this one has none.
 type EndSessionURLer interface {
 	EndSessionURL(ctx context.Context, req EndSessionRequest) (*url.URL, error)
 }

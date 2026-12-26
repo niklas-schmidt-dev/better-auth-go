@@ -1,0 +1,15 @@
+[
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session database fallback > lists database-backed device sessions after cache eviction", "go": "plugins/multisession:TestLostCache/list"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session database fallback > activates a remaining database session after revoking the active session", "go": "plugins/multisession:TestLostCache/revoke"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session database fallback > selects the first held session after revocation across mixed cache hits", "go": "plugins/multisession:TestLostCache/next_session"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should set multi session when there is set-cookie header", "go": "plugins/multisession:TestSwitch"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should get active session", "go": "plugins/multisession:TestSwitch"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should list all device sessions", "go": "plugins/multisession:TestSwitch"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should set active session when only multi-session cookies are present", "go": "plugins/multisession:TestSwitch"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should set active session", "go": "plugins/multisession:TestSwitch"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should revoke a session and set the next active", "go": "plugins/multisession:TestRevoke"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should sign-out all sessions", "go": "plugins/multisession:TestSignOut"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should replace old multi-session cookie when same user signs in again", "go": "plugins/multisession:TestSignInAgain"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > should reject forged multi-session cookies on sign-out", "go": "plugins/multisession:TestSignOut"},
+  {"file": "packages/better-auth/src/plugins/multi-session/multi-session.test.ts", "title": "multi-session > binds set-active and revoke to the signed cookie value, not the body token", "go": "plugins/multisession:TestSwappedCookie"}
+]

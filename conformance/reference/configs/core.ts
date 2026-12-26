@@ -18,7 +18,7 @@ const everythingAboutEmail = (env: Environment) => ({
 });
 
 let redis: Redis | undefined;
-const secondaryStorage = (env: Environment) => {
+export const secondaryStorage = (env: Environment) => {
 	const [url, keyPrefix] = env.redis.split("#");
 	redis ??= new Redis(url!);
 	return redisStorage({ client: redis, keyPrefix: keyPrefix! });

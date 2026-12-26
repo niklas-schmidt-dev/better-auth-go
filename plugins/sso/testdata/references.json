@@ -1,0 +1,167 @@
+{
+	"stored, OpenID Connect": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"oidcConfig": "{\"issuer\":\"https://idp.example.com\",\"clientId\":\"client\",\"clientSecret\":\"secret\",\"pkce\":true,\"scopes\":[\"openid\",\"email\"],\"mapping\":{\"email\":\"mail\",\"extraFields\":{\"b\":\"x\",\"a\":\"y\"}},\"overrideUserInfo\":false,\"unknown\":{\"n\":[1,1.5,1e+21,0,null,true]}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "Dzx0S9N_v28M9pQxlyiBYo9GxcfumKK86nEEccu3yt0"
+		}
+	},
+	"stored, SAML": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"samlConfig": "{\"issuer\":\"https://sp.example.com\",\"entryPoint\":\"https://idp.example.com/sso\",\"cert\":[\"one\",\"two\"],\"privateKey\":\"secret\",\"wantAssertionsSigned\":true,\"spMetadata\":{\"entityID\":\"sp\",\"privateKey\":\"secret\",\"privateKeyPass\":\"secret\",\"encPrivateKey\":\"secret\",\"encPrivateKeyPass\":\"secret\"},\"idpMetadata\":{\"entityID\":\"idp\",\"cert\":\"x\",\"privateKey\":\"secret\",\"privateKeyPass\":\"secret\",\"encPrivateKey\":\"secret\",\"encPrivateKeyPass\":\"secret\"}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "jIQjRCn1ngfHsNxfq3OJCAMVTk7Sq7O-aW6o3y9M7tk"
+		}
+	},
+	"stored, both": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"oidcConfig": "{\"issuer\":\"https://idp.example.com\",\"clientId\":\"client\",\"clientSecret\":\"secret\",\"pkce\":true,\"scopes\":[\"openid\",\"email\"],\"mapping\":{\"email\":\"mail\",\"extraFields\":{\"b\":\"x\",\"a\":\"y\"}},\"overrideUserInfo\":false,\"unknown\":{\"n\":[1,1.5,1e+21,0,null,true]}}",
+			"samlConfig": "{\"issuer\":\"https://sp.example.com\",\"entryPoint\":\"https://idp.example.com/sso\",\"cert\":[\"one\",\"two\"],\"privateKey\":\"secret\",\"wantAssertionsSigned\":true,\"spMetadata\":{\"entityID\":\"sp\",\"privateKey\":\"secret\",\"privateKeyPass\":\"secret\",\"encPrivateKey\":\"secret\",\"encPrivateKeyPass\":\"secret\"},\"idpMetadata\":{\"entityID\":\"idp\",\"cert\":\"x\",\"privateKey\":\"secret\",\"privateKeyPass\":\"secret\",\"encPrivateKey\":\"secret\",\"encPrivateKeyPass\":\"secret\"}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "s82SGBhz-S3610hlFg2K52VMUfCc_Xliqet3-fDyMSI"
+		}
+	},
+	"organization": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": "org-1",
+			"oidcConfig": "{\"issuer\":\"https://idp.example.com\",\"clientId\":\"client\",\"clientSecret\":\"secret\",\"pkce\":true,\"scopes\":[\"openid\",\"email\"],\"mapping\":{\"email\":\"mail\",\"extraFields\":{\"b\":\"x\",\"a\":\"y\"}},\"overrideUserInfo\":false,\"unknown\":{\"n\":[1,1.5,1e+21,0,null,true]}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "mYf2IyY0C4h1Rcj3uyC73hQqf5VogO2IfC3GUBf6T2E"
+		}
+	},
+	"verified domain": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"domainVerified": true,
+			"oidcConfig": "{\"issuer\":\"https://idp.example.com\",\"clientId\":\"client\",\"clientSecret\":\"secret\",\"pkce\":true,\"scopes\":[\"openid\",\"email\"],\"mapping\":{\"email\":\"mail\",\"extraFields\":{\"b\":\"x\",\"a\":\"y\"}},\"overrideUserInfo\":false,\"unknown\":{\"n\":[1,1.5,1e+21,0,null,true]}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "EDTVJOBi7nMNHWB_RAZWj82YWn0jbCmxoocBrnfdCIU"
+		}
+	},
+	"unverified domain": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"domainVerified": false,
+			"oidcConfig": "{\"issuer\":\"https://idp.example.com\",\"clientId\":\"client\",\"clientSecret\":\"secret\",\"pkce\":true,\"scopes\":[\"openid\",\"email\"],\"mapping\":{\"email\":\"mail\",\"extraFields\":{\"b\":\"x\",\"a\":\"y\"}},\"overrideUserInfo\":false,\"unknown\":{\"n\":[1,1.5,1e+21,0,null,true]}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "UpkwDn8y3oOZeaLxkcJS_XUUzji6p8rT8ZNZVN7VWlQ"
+		}
+	},
+	"SAML without metadata": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"samlConfig": "{\"issuer\":\"x\",\"entryPoint\":\"y\"}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "T1K6VmBqU_GjMrmYaw9rT1--1Pa4-0h6F14I8SHie6U"
+		}
+	},
+	"text": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "example.com",
+			"id": "row-1",
+			"organizationId": null,
+			"oidcConfig": "{\"clientId\":\"<a href=\\\"x\\\">&'é \\u0001\\n\\\\/😀\",\"zé\":\"1\",\"Z\":\"2\",\"\":\"3\"}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "nINT8AFn99oO79dY68ceDoyHUVAZgnIBfdaGeb0UexM"
+		}
+	},
+	"another domain": {
+		"row": {
+			"providerId": "corp",
+			"issuer": "https://idp.example.com",
+			"domain": "other.com",
+			"id": "row-1",
+			"organizationId": null,
+			"oidcConfig": "{\"issuer\":\"https://idp.example.com\",\"clientId\":\"client\",\"clientSecret\":\"secret\",\"pkce\":true,\"scopes\":[\"openid\",\"email\"],\"mapping\":{\"email\":\"mail\",\"extraFields\":{\"b\":\"x\",\"a\":\"y\"}},\"overrideUserInfo\":false,\"unknown\":{\"n\":[1,1.5,1e+21,0,null,true]}}"
+		},
+		"reference": {
+			"providerId": "corp",
+			"source": {
+				"type": "persisted",
+				"recordId": "row-1"
+			},
+			"authenticationConfigurationFingerprint": "OaHX00rPX2EojJpsaoGHKf-i8vRyAuSNT-SjT5O1mGc"
+		}
+	}
+}

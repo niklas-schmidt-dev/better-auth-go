@@ -174,6 +174,36 @@ export const plugins: Record<string, Configure> = {
 		}),
 	]),
 
+	"organization-columns": withPlugins(
+		(env) => {
+			// Creating an organization cannot supply columns of the first member.
+			const extra = (name: string) => ({
+				[`${name}Code`]: { type: "string", required: name !== "member" },
+				[`${name}Seats`]: { type: "number", required: false },
+				[`${name}Origin`]: { type: "string", required: true, input: false, defaultValue: "server" },
+			});
+			return [
+				p.organization({
+					ac,
+					roles,
+					teams: { enabled: true, defaultTeam: { enabled: false }, allowRemovingAllTeams: true },
+					dynamicAccessControl: { enabled: true },
+					sendInvitationEmail: sendInvitation(env),
+					schema: {
+						session: { fields: { activeOrganizationId: "active_org", activeTeamId: "active_team" } },
+						organization: { modelName: "company", fields: { name: "title" }, additionalFields: extra("org") },
+						member: { modelName: "employee", fields: { userId: "user_id" }, additionalFields: extra("member") },
+						invitation: { modelName: "invite", fields: { inviterId: "inviter_id" }, additionalFields: extra("invite") },
+						team: { modelName: "squad", additionalFields: extra("team") },
+						teamMember: { modelName: "squad_member", fields: { membershipKey: "membership_key" } },
+						organizationRole: { modelName: "company_role", fields: { permission: "grants" }, additionalFields: extra("role") },
+					},
+				} as any),
+			];
+		},
+		() => ({ advanced: { database: { generateId: "uuid" } } }),
+	),
+
 	"api-key": withPlugins(() => [apiKey({ enableMetadata: true, enableSessionForAPIKeys: true, rateLimit: { enabled: false } })]),
 	"api-key-rules": withPlugins(() => [
 		apiKey([

@@ -43,5 +43,5 @@
   {"file": "e2e/adapter/test/mongo-adapter/adapter.mongo-db.test.ts", "title": "unique fields - concurrent creates with the same email keep one user", "go": "adapters/mongodb:TestConformance/lazy_indexes/Driver/RandomIDs/UniqueConcurrent"},
   {"file": "e2e/adapter/test/mongo-adapter/adapter.mongo-db.test.ts", "title": "unique fields - optional values may be missing on many documents", "go": "adapters/mongodb:TestIndexDefinitions"},
   {"file": "e2e/adapter/test/mongo-adapter/adapter.mongo-db.test.ts", "title": "unique fields - existing duplicates do not block writes or change data", "go": "adapters/mongodb:TestIndexFailures/duplicates"},
-  {"file": "e2e/adapter/test/mongo-adapter/organization-invitation.mongo-db.test.ts", "title": "stores a random id instead of an ObjectId and finds the invitation by it", "skip": "not-implemented: that the organization plugin picks such an id. Storing and finding it is covered by adapters/mongodb:TestStoredIDs/other"}
+  {"file": "e2e/adapter/test/mongo-adapter/organization-invitation.mongo-db.test.ts", "title": "stores a random id instead of an ObjectId and finds the invitation by it", "go": ["plugins/organization:TestInvitationID/MongoDB", "adapters/mongodb:TestStoredIDs/other"]}
 ]

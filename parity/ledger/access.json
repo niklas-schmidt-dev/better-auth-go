@@ -1,0 +1,20 @@
+[
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should allow passing defined statements directly into newRole", "go": "plugins/access:TestControlRole"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should preserve exact role statement types", "go": ["plugins/access:TestControlRole", "plugins/access:TestAuthorize/missing_permission"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should reject invalid role statements at type level", "go": "plugins/access:TestControlRole"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should accept dynamic role records", "go": "plugins/access:TestDynamicRole"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should validate permissions", "go": ["plugins/access:TestAuthorize/one_permission", "plugins/access:TestAuthorize/missing_permission"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should validate multiple resource permissions", "go": ["plugins/access:TestAuthorize/several_resources", "plugins/access:TestAuthorize/several_resources,_one_missing"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should validate multiple resource multiple permissions", "go": ["plugins/access:TestAuthorize/several_actions", "plugins/access:TestAuthorize/several_actions,_one_missing"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should validate using or connector", "go": "plugins/access:TestAuthorize/any_resource"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should validate using or connector for a specific resource", "go": ["plugins/access:TestAuthorize/any_action_of_one_resource", "plugins/access:TestAuthorize/any_action,_other_resource_missing"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should fail when a resource is requested with an empty action list (array form)", "go": ["plugins/access:TestAuthorize/no_actions", "plugins/access:TestAuthorize/any,_no_actions"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should fail when a resource is requested with an empty action list (object form)", "go": ["plugins/access:TestAuthorize/empty_all", "plugins/access:TestAuthorize/empty_any"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should fail when every requested resource is empty under OR across multiple resources", "go": "plugins/access:TestAuthorize/any,_no_actions_on_several_resources"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should continue evaluating remaining resources under OR when an earlier resource is unknown to the role", "go": "plugins/access:TestAuthorize/any_skips_unknown_resources"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should still fail under OR when no resource matches, including unknown ones", "go": "plugins/access:TestAuthorize/any_without_a_match"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should fail under AND when a resource is unknown to the role", "go": "plugins/access:TestAuthorize/unknown_resource"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should preserve unauthorized error formats for unknown and denied resources", "go": ["plugins/access:TestAuthorize/unknown_resource", "plugins/access:TestAuthorize/missing_permission"]},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should preserve AND behavior for unknown action connectors", "skip": "type-level: there is no connector value, All and Any are functions"},
+  {"file": "packages/better-auth/src/plugins/access/access.test.ts", "title": "access > should return an unauthorized response for non-string action values", "go": "plugins/access:TestDynamicRole"}
+]

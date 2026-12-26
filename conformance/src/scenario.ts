@@ -124,6 +124,14 @@ export class Context {
 		return (await Promise.all(this.servers.map(async (s) => JSON.parse((await s.control("outbox")).text) as Message[]))).flat();
 	}
 
+	/** Waits for the next 30 seconds of one-time codes if the current ones are
+	 * about to end. Otherwise two codes of a scenario may be equal on one server
+	 * and differ on the other. */
+	async freshCodes() {
+		const left = 30_000 - (this.now() % 30_000);
+		if (left < 6_000) await new Promise((done) => setTimeout(done, left + 20));
+	}
+
 	/** The next message of a type, waiting for servers that send in the
 	 * background. */
 	async mail(type: string, matches: (message: Message) => boolean = () => true): Promise<Message> {

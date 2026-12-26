@@ -15,6 +15,8 @@ const special: Record<string, Partial<Settings>> = {
 	paths: { basePath: "/custom/auth" },
 	stateless: { database: false },
 	"secondary-storage": { redis: true },
+	"api-key-secondary": { redis: true },
+	"api-key-fallback": { redis: true },
 };
 
 export const settingsOf = (config: string): Settings => ({ ...defaults, ...special[config] });

@@ -135,6 +135,7 @@ of the comparison:
 | `email-otp*` | `otp`: `to`, `otp`, `purpose` |
 | `phone-number*` | `phone-otp`, `phone-reset-otp`: `to`, `otp`; `phone-verified`: `phoneNumber` |
 | `two-factor*` | `two-factor-otp`: `to`, `otp` |
+| `passkey-options`, `passkey-invited` | `passkey-registered`, `passkey-used`: what the hooks were passed |
 | `anonymous` | `link-account`: `from`, `to` |
 | `organization*` | `invitation`: `id`, `to`, `role`, `organization`, `inviter`; `organization-full` also reports its hooks |
 | `device-authorization`, `oauth-device` | `device-request`: `clientId`, `scope` |

@@ -1,0 +1,20 @@
+[
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > locale detection from Accept-Language header > should translate error to French when Accept-Language is fr", "go": "plugins/i18n:TestLocale/header"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > locale detection from Accept-Language header > should translate error to German when Accept-Language is de", "go": "plugins/i18n:TestLocale/another_language"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > locale detection from Accept-Language header > should use default locale when Accept-Language is not available", "go": "plugins/i18n:TestLocale/unknown_language"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > locale detection from Accept-Language header > should handle quality values in Accept-Language", "go": ["plugins/i18n:TestLocale/next_best_language", "plugins/i18n:TestLocale/by_quality"]},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > locale detection from Accept-Language header > should extract base locale from full locale code", "go": "plugins/i18n:TestLocale/region"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > locale detection from cookie > should use locale from cookie", "go": "plugins/i18n:TestLocale/cookie_first"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > fallback behavior > should keep original message when translation is missing", "go": "plugins/i18n:TestMissingTranslation"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > fallback behavior > should use default locale when no header or cookie", "go": "plugins/i18n:TestLocale/nothing"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > custom locale detection callback > should use getLocale callback when callback strategy is enabled", "go": "plugins/i18n:TestLocale/own_detector"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > custom locale detection callback > should call getLocale callback even when request is undefined (auth.api)", "go": "plugins/i18n:TestFromGo"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > non-error responses > should not modify successful responses", "go": "plugins/i18n:TestSuccess"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > defaultLocale validation > should use default 'en' locale when defaultLocale not provided and 'en' not available on translations", "go": "plugins/i18n:TestWithoutEnglish"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > defaultLocale validation > should use specified defaultLocale when it exists in translations", "go": "plugins/i18n:TestLocale/other_default"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > defaultLocale validation > should use 'en' as default when available but not specified", "go": "plugins/i18n:TestLocale/nothing"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > defaultLocale validation > should throw error when translations object is empty", "go": "plugins/i18n:TestConfigErrors"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > built-in locales > should export all expected built-in locales", "go": "plugins/i18n:TestBuiltin"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > built-in locales > should translate errors using built-in locales", "go": "plugins/i18n:TestBuiltin"},
+  {"file": "packages/i18n/src/i18n.test.ts", "title": "i18n plugin > built-in locales > should contain common error codes in every built-in locale", "go": "plugins/i18n:TestBuiltin"}
+]

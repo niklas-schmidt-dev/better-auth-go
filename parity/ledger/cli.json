@@ -1,0 +1,315 @@
+[
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "rejects a cwd that does not exist",
+  "skip": "runtime-specific: the configuration is Go code that the program links, not a file it looks for"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "rejects a cwd that is not a directory",
+  "skip": "runtime-specific: the configuration is Go code that the program links, not a file it looks for"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "passes when the configured adapter schema matches",
+  "go": "cli:TestCheck"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "checks the schema through the schema subcommand",
+  "go": "cli:TestCheck"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "checks explicitly even when runtime validation is disabled",
+  "go": "cli:TestCheck"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "fails on a schema mismatch",
+  "go": "cli:TestCheck"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "fails rather than passing an unchecked adapter",
+  "go": "cli:TestCheckCannotRun/unsupported"
+ },
+ {
+  "file": "packages/cli/src/commands/check.test.ts",
+  "title": "does not print database credentials when validation cannot run",
+  "go": [
+   "cli:TestCheckCannotRun/fails",
+   "cmd/better-auth:TestPasswordsStayHidden"
+  ]
+ },
+ {
+  "file": "packages/cli/test/check.test.ts",
+  "title": "exposes an explicit check from the loaded auth config",
+  "go": "cli:TestCheck"
+ },
+ {
+  "file": "packages/cli/test/check.test.ts",
+  "title": "$command exits with status 1 when the schema does not match",
+  "go": "cli:TestCheck"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "creates an initial admin user that can sign in with password",
+  "go": "cli:TestCreateAdmin/with_a_name"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "uses Admin as the default name without prompting",
+  "go": "cli:TestCreateAdmin/default_name"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "passes additional user data to the admin create-user API",
+  "go": "cli:TestCreateAdmin/data"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "rejects duplicate admin email addresses",
+  "go": "cli:TestCreateAdminErrors/duplicate"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "requires the admin plugin",
+  "go": "cli:TestCreateAdminErrors/no_plugin"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "returns a friendly error when existing-user inspection fails",
+  "go": "cli:TestCreateAdminErrors/not_migrated"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "exits 130 when the email prompt is canceled",
+  "go": "cli:TestInterrupted"
+ },
+ {
+  "file": "packages/cli/test/create-admin.test.ts",
+  "title": "asks for confirmation when users already exist",
+  "go": "cli:TestCreateAdminQuestions"
+ },
+ {
+  "file": "packages/cli/test/exit-codes.test.ts",
+  "title": "%s exits 1 when no configuration file is found",
+  "skip": "runtime-specific: the configuration is Go code that the program links, not a file it looks for"
+ },
+ {
+  "file": "packages/cli/test/exit-codes.test.ts",
+  "title": "migrate prints the cause of a refused connection without a stack",
+  "go": "cmd/better-auth:TestRefusedConnection"
+ },
+ {
+  "file": "packages/cli/test/exit-codes.test.ts",
+  "title": "exits %s with %i",
+  "go": [
+   "cli:TestSignals/interrupt",
+   "cli:TestSignals/terminate"
+  ]
+ },
+ {
+  "file": "packages/cli/test/exit-codes.test.ts",
+  "title": "migrate exits 2 without migrating when --yes is missing",
+  "go": "cli:TestTerminals/stdin_piped"
+ },
+ {
+  "file": "packages/cli/test/exit-codes.test.ts",
+  "title": "init exits 2 before asking any setup question",
+  "skip": "runtime-specific: init creates TypeScript projects"
+ },
+ {
+  "file": "packages/cli/test/generate-all-db.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: Prisma and Drizzle schemas are TypeScript source; a Go server uses the SQL that generate and migrate write"
+ },
+ {
+  "file": "packages/cli/test/generate.test.ts",
+  "title": "should use adapter-specific filenames when output points to an existing directory",
+  "go": "cli:TestGenerateFiles/directory"
+ },
+ {
+  "file": "packages/cli/test/generate.test.ts",
+  "title": "should generate kysely schema",
+  "go": "cli:TestGenerate"
+ },
+ {
+  "file": "packages/cli/test/generate.test.ts",
+  "title": "generate > should throw for unsupported additionalFields type in migrations",
+  "go": "cli:TestUnsupportedColumn"
+ },
+ {
+  "file": "packages/cli/test/generate.test.ts",
+  "title": "Enum field support in Drizzle schemas > should throw for unsupported additionalFields type in migrations",
+  "go": "cli:TestUnsupportedColumn"
+ },
+ {
+  "file": "packages/cli/test/generate.test.ts",
+  "title": "exits 130 without writing the schema",
+  "go": "cli:TestGenerateFiles/overwrite"
+ },
+ {
+  "file": "packages/cli/test/generate.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: Prisma and Drizzle schemas are TypeScript source; a Go server uses the SQL that generate and migrate write"
+ },
+ {
+  "file": "packages/cli/test/get-config.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: the configuration is Go code that the program links, not a file it looks for"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should display system information without auth config",
+  "go": "cli:TestWithoutServer"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "reports installed versions for protocol-based dependencies",
+  "skip": "runtime-specific: versions come from the build information of the program, not from package.json"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "keeps --json output parseable when --copy fails",
+  "skip": "runtime-specific: there is no --copy; the output can be piped"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "prints no tips in a non-interactive run",
+  "go": "cli:TestInfo"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "reports the installed version when config loading fails",
+  "go": "cli:TestInfoWithoutServer"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should load and sanitize auth configuration",
+  "go": "cli:TestInfo"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should redact versioned secrets",
+  "go": "cli:TestInfo"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should detect installed frameworks",
+  "skip": "runtime-specific: JavaScript frameworks"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should detect database clients",
+  "go": "cli:TestInfo"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should support custom config path",
+  "skip": "runtime-specific: the configuration is Go code that the program links, not a file it looks for"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should sanitize plugin configurations",
+  "go": "cli:TestInfo"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "redacts separator, casing, plural and nested variants in --json output",
+  "skip": "runtime-specific: info lists the settings it shows, so no unknown one has to be recognized as a secret by its name"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "redacts separator, casing, plural and nested variants in text output",
+  "skip": "runtime-specific: info lists the settings it shows, so no unknown one has to be recognized as a secret by its name"
+ },
+ {
+  "file": "packages/cli/test/info.test.ts",
+  "title": "should handle missing package.json gracefully",
+  "skip": "runtime-specific: there is no package.json"
+ },
+ {
+  "file": "packages/cli/test/interactive.test.ts",
+  "title": "prompts in %s",
+  "go": [
+   "cli:TestTerminals/terminal",
+   "cli:TestTerminals/stdout_redirected"
+  ]
+ },
+ {
+  "file": "packages/cli/test/interactive.test.ts",
+  "title": "exits 2 with %s",
+  "go": [
+   "cli:TestTerminals/stdin_piped",
+   "cli:TestTerminals/stderr_redirected",
+   "cli:TestTerminals/CI"
+  ]
+ },
+ {
+  "file": "packages/cli/test/interactive.test.ts",
+  "title": "asks on stderr so a redirected stdout keeps only the result",
+  "go": "cli:TestTerminals/stdout_redirected"
+ },
+ {
+  "file": "packages/cli/test/ai.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: sets up coding assistants for TypeScript projects"
+ },
+ {
+  "file": "packages/cli/test/mcp.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: sets up coding assistants for TypeScript projects"
+ },
+ {
+  "file": "packages/cli/test/login.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: signs in to the hosted service that the TypeScript tools use"
+ },
+ {
+  "file": "packages/cli/test/migrate-cli.test.ts",
+  "title": "exits 1 with a clean refusal and no stack trace",
+  "go": "cli:TestMigrateUnsafe"
+ },
+ {
+  "file": "packages/cli/test/migrate-cli.test.ts",
+  "title": "exits 0 and writes the warning banner alongside the computed statements",
+  "go": "cli:TestGenerateUnsafe"
+ },
+ {
+  "file": "packages/cli/test/migrate.test.ts",
+  "title": "migrate base auth instance > should migrate the database and sign-up a user",
+  "go": "cli:TestMigrate/core"
+ },
+ {
+  "file": "packages/cli/test/migrate.test.ts",
+  "title": "migrate auth instance with plugins > should migrate the database and sign-up a user",
+  "go": "cli:TestMigrate/plugins"
+ },
+ {
+  "file": "packages/cli/test/migrate.test.ts",
+  "title": "runs when only a compound index is missing",
+  "go": "cli:TestMigrateIndex"
+ },
+ {
+  "file": "packages/cli/test/migrate.test.ts",
+  "title": "exits 130 without running the migrations",
+  "go": "cli:TestMigrateDeclined"
+ },
+ {
+  "file": "packages/cli/test/package-info.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: finds packages in node_modules"
+ },
+ {
+  "file": "packages/cli/test/secret.test.ts",
+  "title": "prints only the env line on stdout",
+  "go": "cli:TestSecret"
+ },
+ {
+  "file": "packages/cli/test/upgrade.test.ts",
+  "title": "*",
+  "skip": "runtime-specific: go get upgrades a module"
+ }
+]

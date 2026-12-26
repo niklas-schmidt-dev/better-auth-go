@@ -1,0 +1,17 @@
+[
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.client.test.ts", "title": "signIn.popup completion gate > accepts only a token from the auth origin with the right nonce", "skip": "client-only: the JavaScript client"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.client.test.ts", "title": "signIn.popup completion gate > ignores a wrong message type", "skip": "client-only: the JavaScript client"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.client.test.ts", "title": "signIn.popup completion gate > relays a completion error from the auth origin", "skip": "client-only: the JavaScript client"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.client.test.ts", "title": "popup bearer fetch plugin > attaches the stored token only when embedded", "skip": "client-only: the JavaScript client"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.client.test.ts", "title": "popup bearer fetch plugin > clears the token when the session ends", "skip": "client-only: the JavaScript client"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup completion script > pins the script's sha256 in the response CSP hash", "go": "plugins/oauthpopup:TestPopup"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > redirects to the provider and sets the opener marker cookie", "go": "plugins/oauthpopup:TestPopup"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > returns the completion page instead of redirecting", "go": "plugins/oauthpopup:TestPopup"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > hands off a token that authenticates via the bearer plugin", "go": "plugins/oauthpopup:TestPopup"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > keeps the redirect when it is not a popup flow", "go": "plugins/oauthpopup:TestPopup"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > relays an OAuth error to the opener instead of redirecting", "go": "plugins/oauthpopup:TestErrorsReachTheOpener/provider_refuses"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > relays a start-stage error (unknown provider) to the opener", "go": "plugins/oauthpopup:TestErrorsReachTheOpener/unknown_provider"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > keeps internal state keys out of additionalData when storing state", "go": "plugins/oauthpopup:TestAdditionalData"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > rejects an untrusted callbackURL at start", "go": "plugins/oauthpopup:TestErrorsReachTheOpener/callback_URL"},
+  {"file": "packages/better-auth/src/plugins/oauth-popup/oauth-popup.test.ts", "title": "oauth popup server flow > rejects an untrusted popup origin", "go": "plugins/oauthpopup:TestErrorsReachTheOpener/untrusted_opener"}
+]

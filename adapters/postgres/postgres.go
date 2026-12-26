@@ -90,6 +90,11 @@ func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error)
 	return sqldb.New(dialect{}, &pgxPool{o.pool, pgx.TxOptions{IsoLevel: level}, o.pool.Stat().MaxConns() == 1}, opts, o.Options), nil
 }
 
+// CreateStatements implements [db.SchemaWriter]. The pool may be nil.
+func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+}
+
 func isoLevel(l sql.IsolationLevel) (pgx.TxIsoLevel, error) {
 	switch l {
 	case sql.LevelDefault:

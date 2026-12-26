@@ -2,6 +2,7 @@ package netx
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -103,6 +104,12 @@ func (o Origins) Trusts(url string) bool {
 		}
 	}
 	return false
+}
+
+// Lists reports whether origin is an entry of its own, not one that a wildcard
+// admits.
+func (o Origins) Lists(origin string) bool {
+	return slices.ContainsFunc(o, func(p originPattern) bool { return !p.wildcard && p.text == origin })
 }
 
 // TrustsRedirect is Trusts that also accepts a safe path on the own origin.

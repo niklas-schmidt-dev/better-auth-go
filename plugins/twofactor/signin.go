@@ -1,0 +1,223 @@
+package twofactor
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
+)
+
+// passwordPaths are the endpoints whose sign-ins need a second factor.
+var passwordPaths = []string{"/sign-in/email", "/sign-in/username", "/sign-in/phone-number"}
+
+const (
+	challengeCookie = "two_factor"
+	trustCookie     = "trust_device"
+)
+
+// Challenge is the answer to a sign-in that needs a second factor.
+type Challenge struct {
+	// TwoFactorRedirect is true. It tells the client to show the second step.
+	TwoFactorRedirect bool `json:"twoFactorRedirect"`
+	// TwoFactorMethods are the methods the user can choose from. Backup codes
+	// always work for users with an authenticator app.
+	TwoFactorMethods []Method `json:"twoFactorMethods"`
+}
+
+func (p *Plugin) newChallengeCookie(r *betterauth.Request) cookie.Cookie {
+	return r.NewCookie(challengeCookie, p.config.ChallengeExpiresIn)
+}
+
+func (p *Plugin) newTrustCookie(r *betterauth.Request) cookie.Cookie {
+	return r.NewCookie(trustCookie, p.config.TrustDeviceFor)
+}
+
+// gateKey stores the *gate of a request.
+type gateKey struct{}
+
+// gate says how a new session of a request goes on.
+type gate struct {
+	needed bool
+	// trust is the content of the cookie of a trusted device, valid or not.
+	trust string
+}
+
+// RequiresSecondFactor reports whether a sign-in of this request, if it was one
+// with a password, is not complete yet. Hooks that react to new sessions and run
+// before this plugin's ask it.
+func (p *Plugin) RequiresSecondFactor(ctx context.Context, r *betterauth.Request) (bool, error) {
+	if !slices.Contains(passwordPaths, r.Path) {
+		return false, nil
+	}
+	g, err := p.gate(ctx, r)
+	return err == nil && g.needed, err
+}
+
+// gate remembers its result, since trusting the device again replaces what it
+// looks at.
+func (p *Plugin) gate(ctx context.Context, r *betterauth.Request) (*gate, error) {
+	if g, ok := r.Value(gateKey{}).(*gate); ok {
+		return g, nil
+	}
+	g := &gate{}
+	if s := r.NewSession(); s != nil && Enabled(&s.User) {
+		g.trust, _ = r.SignedCookie(p.newTrustCookie(r).Name)
+		trusted, err := p.trusts(ctx, g.trust, s.User.ID)
+		if err != nil {
+			return nil, err
+		}
+		g.needed = !trusted
+	}
+	r.SetValue(gateKey{}, g)
+	return g, nil
+}
+
+// RequireSecondFactor is an after hook for an endpoint that signs users in. If
+// the user has a second factor and does not use a trusted device, it takes the
+// new session back and answers with a [Challenge]. The plugin installs it for
+// sign-ins with a password.
+func (p *Plugin) RequireSecondFactor(ctx context.Context, r *betterauth.Request) error {
+	s := r.NewSession()
+	if s == nil || !Enabled(&s.User) {
+		return nil
+	}
+	g, err := p.gate(ctx, r)
+	if err != nil {
+		return err
+	}
+	if !g.needed {
+		_, id, _ := strings.Cut(g.trust, "!")
+		if err := p.auth.Verifications.Delete(ctx, id); err != nil {
+			return err
+		}
+		if trusted, err := p.trust(ctx, r, s.User.ID); trusted || err != nil {
+			return err
+		}
+		return r.ExpireCookie(p.newTrustCookie(r))
+	}
+	if g.trust != "" {
+		if err := r.ExpireCookie(p.newTrustCookie(r)); err != nil {
+			return err
+		}
+	}
+	if err := r.SuspendSession(); err != nil {
+		return err
+	}
+	if err := p.auth.Sessions.Delete(ctx, s.Session.Token); err != nil {
+		return err
+	}
+	r.SetNewSession(nil)
+
+	f, err := p.factor(ctx, s.User.ID)
+	if err != nil {
+		return err
+	}
+	id := "2fa-" + secret.RandomString(20)
+	expires := time.Now().Add(p.config.ChallengeExpiresIn)
+	if err := p.storeChallenge(ctx, id, s.User.ID, expires, f != nil); err != nil {
+		return err
+	}
+	c := p.newChallengeCookie(r)
+	c.Value = id
+	if err := r.SetSignedCookie(c); err != nil {
+		return err
+	}
+	methods := []Method{}
+	if !p.config.TOTP.Disabled && f != nil && !f.pending() {
+		methods = append(methods, MethodTOTP)
+	}
+	if p.config.OTP.Send != nil {
+		methods = append(methods, MethodOTP)
+	}
+	r.SetResult(&Challenge{TwoFactorRedirect: true, TwoFactorMethods: methods})
+	return nil
+}
+
+func attemptsOf(challenge string) string { return "2fa-attempts-" + challenge }
+
+// storeChallenge stores who may take the second step, and the counter of
+// attempts. Without an authenticator app nobody uses the counter, so it may be
+// missing then.
+func (p *Plugin) storeChallenge(ctx context.Context, id, userID string, expires time.Time, counted bool) error {
+	refused := betterauth.ErrFailedToCreateVerification.With(http.StatusInternalServerError)
+	err := p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: id, Value: userID, ExpiresAt: expires})
+	if errors.Is(err, betterauth.ErrCancelWrite) {
+		return refused
+	}
+	if err != nil {
+		return err
+	}
+	err = p.auth.Verifications.Create(ctx, &betterauth.Verification{Identifier: attemptsOf(id), Value: "0", ExpiresAt: expires})
+	if errors.Is(err, betterauth.ErrCancelWrite) {
+		if !counted {
+			return nil
+		}
+		if err := p.auth.Verifications.Delete(ctx, id); err != nil {
+			return err
+		}
+		return refused
+	}
+	return err
+}
+
+// A trusted device has a cookie "token!id". The id names a verification value
+// that holds the user, so that trust can be revoked. The token binds both.
+
+func (p *Plugin) trustToken(userID, id string) string {
+	return base64.RawURLEncoding.EncodeToString(p.auth.Keys().Sign([]byte(userID + "!" + id)))
+}
+
+func (p *Plugin) trusts(ctx context.Context, content, userID string) (bool, error) {
+	token, id, _ := strings.Cut(content, "!")
+	if token == "" || id == "" || !secret.Equal(token, p.trustToken(userID, id)) {
+		return false, nil
+	}
+	v, err := p.auth.Verifications.Get(ctx, id)
+	if errors.Is(err, db.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return v.Value == userID && v.ExpiresAt.After(time.Now()), nil
+}
+
+// trust marks the browser as trusted. It reports false if a hook refuses that.
+func (p *Plugin) trust(ctx context.Context, r *betterauth.Request, userID string) (bool, error) {
+	id := "trust-device-" + secret.RandomString(32)
+	err := p.auth.Verifications.Create(ctx, &betterauth.Verification{
+		Identifier: id, Value: userID, ExpiresAt: time.Now().Add(p.config.TrustDeviceFor),
+	})
+	if errors.Is(err, betterauth.ErrCancelWrite) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	c := p.newTrustCookie(r)
+	c.Value = p.trustToken(userID, id) + "!" + id
+	return true, r.SetSignedCookie(c)
+}
+
+// revokeTrust makes the browser an untrusted one.
+func (p *Plugin) revokeTrust(ctx context.Context, r *betterauth.Request) error {
+	c := p.newTrustCookie(r)
+	content, ok := r.SignedCookie(c.Name)
+	if !ok {
+		return nil
+	}
+	if _, id, _ := strings.Cut(content, "!"); id != "" {
+		if err := p.auth.Verifications.Delete(ctx, id); err != nil {
+			return err
+		}
+	}
+	return r.ExpireCookie(c)
+}

@@ -51,9 +51,13 @@ func (r *Request) Authenticate(ctx context.Context, opts AuthenticateOptions) (*
 	return r.session, nil
 }
 
-// authenticateStored is Authenticate without the cookie cache, also if an
-// earlier hook has used it. In a stateless server the cookie is the store.
-func (r *Request) authenticateStored(ctx context.Context) (*SessionUser, error) {
+// AuthenticateStored is Authenticate without the cookie cache, also if an
+// earlier hook has used it, for operations that must notice a revoked session. In
+// a stateless server the cookie is the store.
+//
+// A session set with [Request.SetTransientSession] is not found, since it is in
+// no store. See [Request.IsTransient].
+func (r *Request) AuthenticateStored(ctx context.Context) (*SessionUser, error) {
 	if !r.auth.stateful {
 		return r.Authenticate(ctx, AuthenticateOptions{})
 	}
@@ -185,7 +189,7 @@ func RequireSession(ctx context.Context, r *Request) error {
 // RequireStoredSession is RequireSession without the cookie cache, for
 // operations that must notice a revoked session.
 func RequireStoredSession(ctx context.Context, r *Request) error {
-	s, err := r.authenticateStored(ctx)
+	s, err := r.AuthenticateStored(ctx)
 	return r.authorize(ctx, s, err)
 }
 
@@ -304,6 +308,13 @@ func (a *Auth) Session(req *http.Request) (*SessionUser, error) {
 	return r.authenticate(ctx, sessionLookup{readOnly: true})
 }
 
+// ServeError answers a request to the application with err, in the format of the
+// server. An error that is no [*Error] is logged and becomes a 500 without
+// details.
+func (a *Auth) ServeError(w http.ResponseWriter, req *http.Request, err error) {
+	a.report(req.Context(), err).writeTo(w)
+}
+
 type sessionKey struct{}
 
 // RequireSession is net/http middleware that answers 401 without a session.
@@ -318,7 +329,7 @@ func (a *Auth) RequireSession(next http.Handler) http.Handler {
 			s, err = r.authenticate(ctx, sessionLookup{readOnly: a.config.Session.DeferRefresh})
 		}
 		if err != nil {
-			a.report(req.Context(), err).writeTo(w)
+			a.ServeError(w, req, err)
 			return
 		}
 		mergeHeader(w.Header(), r.response)

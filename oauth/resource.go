@@ -424,13 +424,16 @@ func (v *AccessTokenVerifier) WriteError(w http.ResponseWriter, r *http.Request,
 		if e.Code != "" {
 			answer.Description = e.Description
 		}
-		w.Header().Set("WWW-Authenticate", e.Challenge(r.Header.Get("Authorization"), ChallengeOptions{
-			ResourceMetadata: v.cfg.ResourceMetadata,
-			Scopes:           v.cfg.ChallengeScopes,
-			DPoPAlgorithms:   v.cfg.DPoP.Algorithms,
-		}))
-		// Browsers hide the header from cross-origin callers otherwise.
-		w.Header().Add("Access-Control-Expose-Headers", "WWW-Authenticate")
+		// A new token does not help with a refusal for other reasons.
+		if e.Status != http.StatusForbidden || e.Code == CodeInsufficientScope {
+			w.Header().Set("WWW-Authenticate", e.Challenge(r.Header.Get("Authorization"), ChallengeOptions{
+				ResourceMetadata: v.cfg.ResourceMetadata,
+				Scopes:           v.cfg.ChallengeScopes,
+				DPoPAlgorithms:   v.cfg.DPoP.Algorithms,
+			}))
+			// Browsers hide the header from cross-origin callers otherwise.
+			w.Header().Add("Access-Control-Expose-Headers", "WWW-Authenticate")
+		}
 	} else {
 		v.cfg.Logger.ErrorContext(r.Context(), "access token could not be verified", "error", err)
 	}

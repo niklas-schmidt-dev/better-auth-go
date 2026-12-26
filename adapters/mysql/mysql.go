@@ -73,6 +73,11 @@ func (o *opener) Open(_ context.Context, opts db.OpenOptions) (db.Driver, error)
 	}, opts, o.Options), nil
 }
 
+// CreateStatements implements [db.SchemaWriter]. The pool may be nil.
+func (o *opener) CreateStatements(opts db.OpenOptions) ([]string, error) {
+	return sqldb.CreateStatements(dialect{}, opts, o.Options)
+}
+
 type dialect struct{}
 
 func (dialect) Name() string { return "mysql" }
@@ -140,6 +145,8 @@ func (dialect) ColumnType(c sqldb.ColumnSpec) string {
 		return sqldb.Varchar(c.IndexLength)
 	case c.Unique:
 		return "varchar(255)"
+	case c.Target != "": // as long as the values of the other column
+		return c.Target
 	case c.Ref != nil:
 		return "varchar(36)"
 	case c.Sortable, c.Index:

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 )
 
 // Model is a struct that maps to one table. TableKey returns the schema key,
@@ -25,6 +27,7 @@ import (
 //	readonly          Column.ReadOnly
 //	optional          Column.Optional
 //	json              KindJSON, for any type encoding/json/v2 handles
+//	jsontext          the same, but in a KindString column that holds JSON
 //	enum=a|b          Column.Enum
 //	ref=user.id       foreign key by schema key and logical column
 //	ondelete=...      cascade (default), noaction, restrict, setnull, setdefault
@@ -157,6 +160,8 @@ func parseTag(t reflect.Type, tag string) (*Column, error) {
 			c.Optional = true
 		case "json":
 			c.Kind = KindJSON
+		case "jsontext":
+			c.Kind, c.Encode, c.Decode = KindString, encodeText, decodeText(base)
 		case "enum":
 			c.Enum = strings.Split(value, "|")
 		case "ref":
@@ -201,6 +206,29 @@ func parseTag(t reflect.Type, tag string) (*Column, error) {
 		return nil, fmt.Errorf("onupdate=now needs a time column")
 	}
 	return c, nil
+}
+
+// encodeText and decodeText keep a value as JSON in a text column.
+func encodeText(v any) (any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	b, err := jsonx.Marshal(v)
+	return string(b), err
+}
+
+func decodeText(t reflect.Type) func(any) (any, error) {
+	return func(v any) (any, error) {
+		text, ok := v.(string)
+		if !ok {
+			return nil, nil
+		}
+		p := reflect.New(t)
+		if err := jsonx.Unmarshal([]byte(text), p.Interface()); err != nil {
+			return nil, invalid("column does not hold the expected JSON")
+		}
+		return p.Elem().Interface(), nil
+	}
 }
 
 func now() any { return truncate(time.Now()) }
@@ -617,13 +645,13 @@ func (f *boundField) value(v reflect.Value) any {
 			return nil
 		}
 	default:
-		if !field.IsZero() {
+		if !field.IsZero() || f.col.Kind == KindBool && f.col.Default != nil {
 			break
 		}
 		if f.col.Nullable || f.typ == timeType {
 			return nil
 		}
-		if f.col.Default != nil && f.col.Kind != KindBool {
+		if f.col.Default != nil {
 			return nil
 		}
 	}

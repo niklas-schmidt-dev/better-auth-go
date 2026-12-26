@@ -68,7 +68,8 @@ transliteration of it. Two rules decide every question:
 | `internal/jsonx` | JSON encoding options shared by all responses |
 | `plugins/<name>` | one package per plugin |
 | `betterauthtest` | test instance, client, fake OAuth provider |
-| `cmd/better-auth` | CLI |
+| `cli` | migrations, schema check and first administrator as a command line for applications |
+| `cmd/better-auth` | the same without an application, for default options |
 
 Lower packages never import the root package.
 

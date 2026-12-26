@@ -3,15 +3,17 @@ import { X509Certificate } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { SignedXml } from "xml-crypto";
 
-let pair: { key: string; certificate: string } | undefined;
+const pairs = new Map<string, { key: string; certificate: string }>();
 
-/** The signing key and certificate, made once per run by the openssl CLI. */
-function credentials() {
+/** A key and its certificate, made once per run by the openssl CLI. */
+function credentials(name = "saml.example.com") {
+	let pair = pairs.get(name);
 	if (!pair) {
-		const pem = execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-", "-out", "-", "-days", "3650", "-subj", "/CN=saml.example.com"], { stdio: ["ignore", "pipe", "ignore"] }).toString();
+		const pem = execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-", "-out", "-", "-days", "3650", "-subj", `/CN=${name}`], { stdio: ["ignore", "pipe", "ignore"] }).toString();
 		const block = (type: string) => pem.match(new RegExp(`-----BEGIN ${type}-----[\\s\\S]+?-----END ${type}-----`))![0];
 		pair = { key: block("PRIVATE KEY"), certificate: block("CERTIFICATE") };
 		new X509Certificate(pair.certificate);
+		pairs.set(name, pair);
 	}
 	return pair;
 }
@@ -49,6 +51,11 @@ export class SAMLIdentityProvider {
 
 	get certificate() {
 		return credentials().certificate;
+	}
+
+	/** A key for the server under test, to sign requests and to decrypt. */
+	get serviceProvider() {
+		return credentials("app.example.com");
 	}
 
 	get metadata() {

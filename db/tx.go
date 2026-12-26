@@ -61,6 +61,10 @@ func WithoutTx(ctx context.Context) context.Context {
 // [AfterCommit] defers.
 func InTransaction(ctx context.Context) bool { return currentTx(ctx) != nil }
 
+// CanRollBack reports whether an error undoes the work done with ctx. It is false
+// outside a transaction, and inside [Conn.InTx] on a driver without them.
+func CanRollBack(ctx context.Context) bool { s := currentTx(ctx); return s != nil && s.tx != nil }
+
 // TxOption configures [Conn.InTx].
 type TxOption func(*txOptions)
 

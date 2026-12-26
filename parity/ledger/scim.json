@@ -1,0 +1,1819 @@
+[
+ {
+  "file": "e2e/adapter/test/adapter-factory/scim-http-test-suite.ts",
+  "title": "provisions users and groups through a real HTTP listener",
+  "go": [
+   "plugins/scim:TestLifecycle",
+   "plugins/scim:TestListener"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "defaults classic pagination to the first page capped at 100 resources",
+  "go": "plugins/scim:TestPages"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "keeps the filter attribute type specific to the resource",
+  "go": "plugins/scim:TestParseFilter/other_resource"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "normalizes one-based indexes and bounds count to the server maximum",
+  "go": "plugins/scim:TestPages"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "returns a typed failure for invalid %s values",
+  "go": "plugins/scim:TestListUsers"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "canonicalizes the User %s attribute",
+  "go": [
+   "plugins/scim:TestParseFilter/userName",
+   "plugins/scim:TestParseFilter/id",
+   "plugins/scim:TestParseFilter/externalId",
+   "plugins/scim:TestParseFilter/emails",
+   "plugins/scim:TestParseFilter/qualified"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "canonicalizes the Group %s attribute",
+  "go": [
+   "plugins/scim:TestParseFilter/group_id",
+   "plugins/scim:TestParseFilter/group_external_id",
+   "plugins/scim:TestParseFilter/group_name"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "decodes quoted and escaped JSON string values",
+  "go": "plugins/scim:TestParseFilter/escapes"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "finds the top-level equality operator in %s",
+  "go": [
+   "plugins/scim:TestParseFilter/operator_in_the_value",
+   "plugins/scim:TestParseFilter/brackets_in_the_value"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "preserves top-level conjunctions when a quoted value contains and",
+  "go": [
+   "plugins/scim:TestParseFilter/and_in_the_value",
+   "plugins/scim:TestParseFilter/conjunction"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "returns %s filter failures without throwing",
+  "go": [
+   "plugins/scim:TestParseFilter/unknown_attribute",
+   "plugins/scim:TestParseFilter/other_operator",
+   "plugins/scim:TestParseFilter/unquoted",
+   "plugins/scim:TestParseFilter/or",
+   "plugins/scim:TestParseFilter/not"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "returns invalid filter syntax for malformed %s quote or bracket state",
+  "go": [
+   "plugins/scim:TestParseFilter/open_quote",
+   "plugins/scim:TestParseFilter/open_bracket",
+   "plugins/scim:TestParseFilter/closed_bracket"
+  ]
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "allows SCIM whitespace around the supported work-email value path",
+  "go": "plugins/scim:TestParseFilter/blanks_in_brackets"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "normalizes and de-duplicates included attribute paths",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "normalizes excluded attribute paths",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "resolves qualified Enterprise User paths by their longest schema URI",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "rejects simultaneous attributes and excludedAttributes",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/collection-query.test.ts",
+  "title": "rejects malformed attribute lists",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/discovery.test.ts",
+  "title": "describes supported protocol capabilities without an organization dependency",
+  "go": "plugins/scim:TestDiscovery/config"
+ },
+ {
+  "file": "packages/scim/src/discovery.test.ts",
+  "title": "returns supported schemas and resource types as SCIM ListResponses",
+  "go": "plugins/scim:TestDiscovery/lists"
+ },
+ {
+  "file": "packages/scim/src/discovery.test.ts",
+  "title": "returns SCIM errors for unknown schema and resource type identifiers",
+  "go": "plugins/scim:TestDiscovery/unknown"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "preserves schemas and id for an included attribute projection",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "returns a shallow copy for the default projection",
+  "skip": "runtime-specific: a selection decides what is encoded, no resource is copied"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "preserves mandatory attributes even when excluded explicitly",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "includes dotted object and multi-valued subattributes",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "excludes dotted attributes while preserving sibling values",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "treats a selected top-level attribute as the complete value",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "matches resource key spelling case-insensitively",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "accepts projection output directly from the collection query parser",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/resource-attribute-projection.test.ts",
+  "title": "retains mandatory fields in the projected result type",
+  "skip": "type-level: a type of the projected result"
+ },
+ {
+  "file": "packages/scim/src/resource-key.test.ts",
+  "title": "remain fixed-size for provider-controlled identifiers",
+  "go": "plugins/scim:TestKeys"
+ },
+ {
+  "file": "packages/scim/src/resource-key.test.ts",
+  "title": "scope User externalIds by exact connection and value",
+  "go": "plugins/scim:TestKeys"
+ },
+ {
+  "file": "packages/scim/src/resource-key.test.ts",
+  "title": "preserve tuple boundaries and connection scope",
+  "go": "plugins/scim:TestKeys"
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "uses one registry for validation, discovery, and query capabilities",
+  "go": "plugins/scim:TestDiscovery/one_contract"
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "advertises the SCIM response media type through OpenAPI",
+  "go": "plugins/scim:TestOpenAPI"
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "advertises only the persisted User profile",
+  "go": "plugins/scim:TestDiscovery/user_schema"
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "validates and advertises the built-in Enterprise User extension",
+  "go": [
+   "plugins/scim:TestDiscovery/enterprise_schema",
+   "plugins/scim:TestDiscovery/lists"
+  ]
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "requires unique case-insensitive defined types on User multi-valued attributes",
+  "go": [
+   "plugins/scim:TestErrors/duplicate_type",
+   "plugins/scim:TestErrors/duplicate_type_by_PUT"
+  ]
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "rejects an address whose only content is its type or primary flag",
+  "go": "plugins/scim:TestErrors/address_without_a_type"
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "advertises canonical User-only Group memberships",
+  "go": [
+   "plugins/scim:TestDiscovery/group_schema",
+   "plugins/scim:TestPatchGroup/nested_group"
+  ]
+ },
+ {
+  "file": "packages/scim/src/schema-conformance.test.ts",
+  "title": "requires only fields that survive every response projection",
+  "go": "plugins/scim:TestOpenAPI"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes the exact case-insensitive string %s at POST and PUT boundaries",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "leaves the rejected near-miss unchanged at POST and PUT boundaries",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "copies only User active containers whose values change",
+  "skip": "runtime-specific: the server owns the decoded body and changes it in place"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "rewrites only changed User bodies while preserving request transport",
+  "skip": "runtime-specific: the server owns the decoded body and changes it in place; the request keeps its headers because nothing rebuilds it"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes the exact case-insensitive string %s for every multi-valued primary at POST and PUT boundaries",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "leaves the rejected near-miss primary value unchanged at POST and PUT boundaries",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "copies only the multi-valued entries whose primary value changes",
+  "skip": "runtime-specific: the server owns the decoded body and changes it in place"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes a filtered-path value targeting the primary sub-attribute directly",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes a filtered-path value with whitespace around the filter and dot",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes primary inside a filtered-path element replace value",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes primary inside an unfiltered attribute-path array replace value",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes a direct unfiltered primary sub-attribute path target",
+  "go": "plugins/scim:TestParsePath"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes active and multi-valued primary fields inside a pathless full-resource PATCH value",
+  "go": [
+   "plugins/scim:TestPatchUser/names_in_capitals",
+   "plugins/scim:TestPatchUser/object_without_a_path"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "leaves an untouched PATCH operation unchanged",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes $scenario string active values at the real HTTP ingress",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "preserves native Boolean provider requests and Boolean schema discovery",
+  "go": [
+   "plugins/scim:TestBooleansAsText",
+   "plugins/scim:TestDiscovery/user_schema"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "rejects invalid active values across every User mutation shape without persistence",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "rolls back an earlier normalized active operation when a later PATCH operation fails",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes a string primary for $attribute at the real HTTP create ingress",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "creates a user from the Microsoft SCIM Validator's exact string-primary payload",
+  "go": "plugins/scim:TestBooleansAsText"
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes a string primary through a filtered PATCH path at the real HTTP ingress",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-active-normalization.test.ts",
+  "title": "normalizes a string primary through a whitespace-padded filtered PATCH path",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "applies User attributes sent with different letter case",
+  "go": "plugins/scim:TestAttributeNames"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "deactivates a User through a PUT that sends Active",
+  "go": "plugins/scim:TestReplaceUser"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "rejects Active: null and keys that differ only by letter case",
+  "go": "plugins/scim:TestReplaceUser"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "applies PATCH values whose keys use different letter case",
+  "go": "plugins/scim:TestPatchUser/names_in_capitals"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "applies Group attributes and members sent with different letter case",
+  "go": "plugins/scim:TestAttributeNames"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "normalizes Microsoft Entra string Booleans sent under a differently cased key",
+  "go": [
+   "plugins/scim:TestAttributeNames",
+   "plugins/scim:TestPatchUser/names_in_capitals"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "applies differently cased keys under pathless alias and qualified paths",
+  "go": "plugins/scim:TestPatchUser/aliases_in_capitals"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-names.test.ts",
+  "title": "keeps a __proto__ key as data instead of changing the prototype",
+  "skip": "runtime-specific: Go maps have no prototype"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-projection.test.ts",
+  "title": "projects included and excluded User attributes on an item",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-projection.test.ts",
+  "title": "projects included and excluded User attributes in a collection",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-projection.test.ts",
+  "title": "projects included and excluded Group attributes on an item",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-projection.test.ts",
+  "title": "projects included and excluded Group attributes in a collection",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-projection.test.ts",
+  "title": "projects Group creation and replacement responses",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-attribute-projection.test.ts",
+  "title": "returns projected resources when PATCH requests response attributes",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "rejects ambiguous connection identifiers and bearer credentials",
+  "go": [
+   "plugins/scim:TestConfig/same_id",
+   "plugins/scim:TestConfig/same_token",
+   "plugins/scim:TestConfig/empty_token",
+   "plugins/scim:TestConfig/id_with_blanks"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "provisions a connection-owned SCIM resource without an organization or account",
+  "go": "plugins/scim:TestCreateUser"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "deactivates a SCIM User without deleting the global Better Auth User",
+  "go": [
+   "plugins/scim:TestSessionsEnd",
+   "plugins/scim:TestPatchUser/scalars"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "lists only SCIM Users owned by the authenticated connection",
+  "go": "plugins/scim:TestListUsers"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "replaces a SCIM User while preserving its connection-owned identity",
+  "go": "plugins/scim:TestReplaceUser"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "deletes only the SCIM User link and preserves the Better Auth User",
+  "go": "plugins/scim:TestDeleteUser"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "filters and paginates the connection-owned User collection",
+  "go": "plugins/scim:TestListUsers"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "accepts overlapping bearer credentials and rejects an expired credential",
+  "go": [
+   "plugins/scim:TestAuthentication",
+   "plugins/scim:TestCredentialExpires"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "authenticates verified OAuth bearer principals and enforces their scopes",
+  "go": "plugins/scim:TestVerifyToken/configured_connection"
+ },
+ {
+  "file": "packages/scim/src/scim-connections.test.ts",
+  "title": "rejects provisioning before any write when the adapter lacks native transactions",
+  "go": "plugins/scim:TestDatabaseWithoutTransactions"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent Group displayName commit to SCIM uniqueness",
+  "go": "plugins/scim:TestTakenMeanwhile/create_a_group"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent User userName commit to SCIM uniqueness",
+  "go": "plugins/scim:TestTakenMeanwhile/create_a_user"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "preserves a create failure when no committed uniqueness conflict exists",
+  "go": "plugins/scim:TestOtherFailures/create_a_group"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent userName commit during inactive User reprovisioning",
+  "go": "plugins/scim:TestTakenMeanwhile/revive_a_user"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent userName commit during User replacement",
+  "go": "plugins/scim:TestTakenMeanwhile/replace_a_user"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "preserves a replacement failure when no committed uniqueness conflict exists",
+  "go": "plugins/scim:TestOtherFailures/replace_a_user"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent userName commit during User PATCH",
+  "go": "plugins/scim:TestTakenMeanwhile/patch_a_user"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent displayName commit during Group replacement",
+  "go": "plugins/scim:TestTakenMeanwhile/replace_a_group"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent displayName commit during Group PATCH",
+  "go": "plugins/scim:TestTakenMeanwhile/patch_a_group"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "preserves a Group PATCH failure when no committed uniqueness conflict exists",
+  "go": "plugins/scim:TestOtherFailures/patch_a_group"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "normalizes a concurrent managed email commit during User PATCH",
+  "go": "plugins/scim:TestTakenMeanwhile/address_by_PATCH"
+ },
+ {
+  "file": "packages/scim/src/scim-create-uniqueness.test.ts",
+  "title": "preserves a User PATCH failure when the source does not manage the email",
+  "go": "plugins/scim:TestOtherFailures/patch_a_user_with_the_address_of_one"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "allows a dynamic-only connection resolver",
+  "go": "plugins/scim:TestConfig/only_a_verifier"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "rejects malformed authentication options at construction",
+  "go": [
+   "plugins/scim:TestConfig/nothing",
+   "plugins/scim:TestConfig/no_credentials"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "resolves application-owned credentials and isolates equal external IDs over HTTP",
+  "go": "plugins/scim:TestVerifyToken/tenants"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "rejects unknown, malformed, ambiguous, and static-colliding resolutions before writes",
+  "go": [
+   "plugins/scim:TestVerifyToken/answers_without_sense",
+   "plugins/scim:TestVerifyToken/static_credentials_first"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "checks dynamic credential scopes and expiry before binding or provisioning",
+  "go": "plugins/scim:TestVerifyToken/answers_without_sense"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "applies dynamic credential revocation prospectively to real HTTP requests",
+  "go": "plugins/scim:TestVerifyToken/revoked"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "preserves the first dynamic connection-to-domain binding on remap attempts",
+  "go": "plugins/scim:TestVerifyToken/another_domain"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "rejects a resolved dynamic connection after terminal decommissioning",
+  "go": "plugins/scim:TestVerifyToken/retired"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "permanently decommissions a dynamic connection before its first request",
+  "go": "plugins/scim:TestVerifyToken/retired_while_the_application_answers"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "keeps a never-used terminal binding idempotent and immutable",
+  "go": "plugins/scim:TestDecommissionUnused"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "preserves the missing-binding error for legacy decommission calls",
+  "go": "plugins/scim:TestDecommissionUnused"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "does not mutate an active binding when decommissioning names another domain",
+  "go": "plugins/scim:TestDecommissionUnused"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "converges authentication racing a never-used tombstone",
+  "go": "plugins/scim:TestVerifyToken/retired_while_the_application_answers"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "converges parallel first use on one dynamic binding",
+  "go": "plugins/scim:TestFirstRequests"
+ },
+ {
+  "file": "packages/scim/src/scim-dynamic-authentication.test.ts",
+  "title": "preserves verifier infrastructure failures as server errors",
+  "go": "plugins/scim:TestVerifyToken/failure"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "discovers, persists, replaces, and tenant-scopes a Microsoft-style User through HTTP",
+  "go": [
+   "plugins/scim:TestLifecycle",
+   "plugins/scim:TestNullOnCreate",
+   "plugins/scim:TestDiscovery/enterprise_schema"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "accepts an RFC manager reference while discarding client readOnly displayName data",
+  "go": [
+   "plugins/scim:TestResolveSeesTheUser",
+   "plugins/scim:TestNullOnCreate"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "patches core and Enterprise User attributes through Entra and RFC path shapes",
+  "go": [
+   "plugins/scim:TestPatchUser/extension_without_a_path",
+   "plugins/scim:TestPatchUser/extension_is_declared",
+   "plugins/scim:TestPatchUser/last_part_of_the_manager",
+   "plugins/scim:TestPatchUser/core_schema_in_the_path",
+   "plugins/scim:TestPatchUserErrors/read-only_manager_name"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "applies Microsoft Entra's full multi-op Replace Attributes PATCH shape",
+  "go": "plugins/scim:TestPatchUser/Entra,_all_attributes"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "applies Entra's captured flat-key pathless replace alongside primary filters",
+  "go": "plugins/scim:TestPatchUser/Entra,_flat_names"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "resolves the quoted string-literal primary filter variant",
+  "go": "plugins/scim:TestPatchUser/Entra,_primary_role,_quoted"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "creates a primary-filtered replace target when no value is currently primary",
+  "go": [
+   "plugins/scim:TestPatchUser/Entra,_no_primary_role",
+   "plugins/scim:TestPatchUser/Entra,_no_primary_role,_quoted"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "cascades an emptied manager object out of the Enterprise extension on subattribute removal",
+  "go": "plugins/scim:TestPatchUser/last_part_of_the_manager"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "clears manager on Microsoft Entra's replace-with-empty-string PATCH",
+  "go": "plugins/scim:TestPatchUser/empty_manager"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "resolves a bare Enterprise User sub-attribute name in the attributes projection",
+  "go": "plugins/scim:TestSelection"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "applies a pathless Enterprise User root object with canonical persistence and response",
+  "go": "plugins/scim:TestPatchUser/extension_without_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "requires exactly the PatchOp schema on User PATCH without mutating rejected resources",
+  "go": "plugins/scim:TestPatchUserErrors/body"
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "demotes existing primary values for every structured core attribute over HTTP",
+  "go": [
+   "plugins/scim:TestPatchPrimary/phoneNumbers",
+   "plugins/scim:TestPatchPrimary/roles",
+   "plugins/scim:TestPatchPrimary/entitlements",
+   "plugins/scim:TestPatchPrimary/addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-enterprise-user.test.ts",
+  "title": "exposes typed Enterprise User and manager callback data",
+  "go": [
+   "plugins/scim:TestResolveSeesTheUser",
+   "plugins/scim:TestFromGo"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "creates a filtered phone number and keeps the operations bundled with it",
+  "go": "plugins/scim:TestPatchUser/Entra,_new_phone"
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "creates a filtered address sub-attribute",
+  "go": "plugins/scim:TestPatchUser/Entra,_new_address_part"
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "creates filtered roles and entitlements",
+  "go": "plugins/scim:TestPatchUser/Entra,_new_role_and_entitlement"
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "creates a filtered email without moving the primary address",
+  "go": [
+   "plugins/scim:TestPatchUser/work_address_by_replace",
+   "plugins/scim:TestPatchUser/work_address_by_add"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "creates a single primary value for a quoted primary filter",
+  "go": "plugins/scim:TestPatchUser/Entra,_no_primary_role,_quoted"
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "updates a populated filtered phone number in place",
+  "go": "plugins/scim:TestPatchUser/Entra,_known_phone"
+ },
+ {
+  "file": "packages/scim/src/scim-entra-conformance.test.ts",
+  "title": "rejects a remove operation without a path",
+  "go": "plugins/scim:TestPatchUserErrors/remove_without_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-filter-interoperability.test.ts",
+  "title": "evaluates every equality expression in a logical and filter",
+  "go": "plugins/scim:TestListUsers"
+ },
+ {
+  "file": "packages/scim/src/scim-filter-interoperability.test.ts",
+  "title": "accepts a core-schema-qualified User attribute",
+  "go": "plugins/scim:TestListUsers"
+ },
+ {
+  "file": "packages/scim/src/scim-filter-interoperability.test.ts",
+  "title": "accepts Entra emails[type eq \"work\"].value equality",
+  "go": "plugins/scim:TestListUsers"
+ },
+ {
+  "file": "packages/scim/src/scim-filter-interoperability.test.ts",
+  "title": "filters quoted Group display names through the bearer-authenticated HTTP endpoint",
+  "go": "plugins/scim:TestListGroups"
+ },
+ {
+  "file": "packages/scim/src/scim-google-conformance.test.ts",
+  "title": "accepts the connection's bearer token",
+  "go": "plugins/scim:TestAuthentication"
+ },
+ {
+  "file": "packages/scim/src/scim-google-conformance.test.ts",
+  "title": "rejects a missing or invalid token with 401",
+  "go": [
+   "plugins/scim:TestAuthentication/none",
+   "plugins/scim:TestAuthentication/wrong"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-google-conformance.test.ts",
+  "title": "hard-deletes a still-active user with no prior deactivation call",
+  "go": "plugins/scim:TestGoogle"
+ },
+ {
+  "file": "packages/scim/src/scim-google-conformance.test.ts",
+  "title": "cleans up group membership on a DELETE arriving long after an earlier suspend",
+  "go": "plugins/scim:TestGoogle"
+ },
+ {
+  "file": "packages/scim/src/scim-google-conformance.test.ts",
+  "title": "discovers a complete, accurately-flagged User attribute list",
+  "go": [
+   "plugins/scim:TestGoogle",
+   "plugins/scim:TestDiscovery/user_schema"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-group-cardinality.test.ts",
+  "title": "rejects an over-limit Group create without writing the Group",
+  "go": "plugins/scim:TestLargestGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-group-cardinality.test.ts",
+  "title": "rejects an over-limit Group replacement without partial writes",
+  "go": "plugins/scim:TestLargestGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-group-cardinality.test.ts",
+  "title": "rejects an over-limit membership add without partial writes",
+  "go": "plugins/scim:TestLargestGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-group-cardinality.test.ts",
+  "title": "bounds a Group response when persisted state violates the invariant",
+  "go": "plugins/scim:TestGroupThatIsTooLarge"
+ },
+ {
+  "file": "packages/scim/src/scim-group-cardinality.test.ts",
+  "title": "empties and deletes Groups whose persisted state violates the invariant",
+  "go": "plugins/scim:TestGroupThatIsTooLarge"
+ },
+ {
+  "file": "packages/scim/src/scim-group-cardinality.test.ts",
+  "title": "serializes concurrent additions before enforcing the member limit",
+  "go": "plugins/scim:TestLastPlaceInAGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-group-list-query.test.ts",
+  "title": "loads one page of Group memberships and Users in batches",
+  "go": "plugins/scim:TestQueriesOfLists"
+ },
+ {
+  "file": "packages/scim/src/scim-group-list-query.test.ts",
+  "title": "rejects an over-limit Group in a batched collection response",
+  "go": "plugins/scim:TestGroupThatIsTooLarge"
+ },
+ {
+  "file": "packages/scim/src/scim-group-patch-delta.test.ts",
+  "title": "returns the updated resource and reconciles only the membership delta",
+  "go": "plugins/scim:TestOnlyChangedMembers"
+ },
+ {
+  "file": "packages/scim/src/scim-group-patch-delta.test.ts",
+  "title": "serializes complete role projection for concurrent Group membership changes",
+  "go": "plugins/scim:TestMembersAtOnce"
+ },
+ {
+  "file": "packages/scim/src/scim-group-patch-delta.test.ts",
+  "title": "acquires the Group and affected subjects before changing membership rows",
+  "go": "plugins/scim:TestLockOrder"
+ },
+ {
+  "file": "packages/scim/src/scim-group-patch-delta.test.ts",
+  "title": "locks affected Groups before the subject when deleting a User",
+  "go": "plugins/scim:TestLockOrder"
+ },
+ {
+  "file": "packages/scim/src/scim-group-patch-delta.test.ts",
+  "title": "rolls back internal adapter writes when Group projection fails",
+  "go": "plugins/scim:TestProjectionFails"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "creates a Group whose membership references a SCIM User resource",
+  "go": "plugins/scim:TestCreateGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "advances Group metadata when User deletion removes membership",
+  "go": "plugins/scim:TestDeleteUser"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "lists only Groups owned by the authenticated connection",
+  "go": "plugins/scim:TestGroupsOfConnections"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "rejects a cross-connection Group member add atomically",
+  "go": "plugins/scim:TestGroupsOfConnections"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "replaces a Group and its connection-owned membership set",
+  "go": "plugins/scim:TestReplaceGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "deletes a Group without deleting its provisioned User or policy state",
+  "go": "plugins/scim:TestDeleteGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "applies ordered Okta-style Group membership PATCH operations",
+  "go": "plugins/scim:TestPatchGroup/Okta,_in_order"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "removes Entra-style Group members from a value list",
+  "go": [
+   "plugins/scim:TestPatchGroup/Entra,_remove",
+   "plugins/scim:TestPatchGroup/Entra,_remove_some"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "patches Group attributes without conflating them with membership policy",
+  "go": "plugins/scim:TestPatchGroup/attributes_only"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "applies Microsoft Entra's array-wrapped Group Replace Attributes PATCH",
+  "go": "plugins/scim:TestPatchGroup/Entra,_in_a_list"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "accepts an empty Operations array as a no-op Group PATCH",
+  "go": "plugins/scim:TestPatchGroup/Entra,_nothing"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "enforces connection-scoped, case-insensitive Group displayName uniqueness",
+  "go": "plugins/scim:TestGroupNames"
+ },
+ {
+  "file": "packages/scim/src/scim-groups-v2.test.ts",
+  "title": "filters, paginates, and projects the connection-owned Group collection",
+  "go": "plugins/scim:TestListGroups"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns the created User using the SCIM creation response contract",
+  "go": "plugins/scim:TestCreateUser"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns a SCIM uniqueness error for a duplicate User",
+  "go": "plugins/scim:TestErrors/same_name"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns invalidValue for a constrained User attribute",
+  "go": "plugins/scim:TestErrors/too_long"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects case-insensitive duplicate email types over HTTP POST",
+  "go": "plugins/scim:TestErrors/duplicate_type"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects case-insensitive duplicate complex types over HTTP PUT without replacing the User",
+  "go": "plugins/scim:TestErrors/duplicate_type_by_PUT"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns invalidSyntax for malformed JSON before endpoint dispatch",
+  "go": "plugins/scim:TestMediaTypes/malformed"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects a User resource without its core schema",
+  "go": "plugins/scim:TestErrors/no_schema"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "accepts the standard Enterprise User extension schema",
+  "go": [
+   "plugins/scim:TestNullOnCreate",
+   "plugins/scim:TestAttributeNames"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects unknown User schema URIs",
+  "go": "plugins/scim:TestErrors/unknown_schema"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects Enterprise User data without its schema URI",
+  "go": "plugins/scim:TestErrors/undeclared_extension"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects duplicate User schema URNs",
+  "go": "plugins/scim:TestErrors/schema_twice"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects an unsupported Group extension schema",
+  "go": "plugins/scim:TestErrors/unknown_group_schema"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "accepts the exact classic Entra Group marker only on enabled POST ingress",
+  "go": "plugins/scim:TestMicrosoftGroupSchema"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects disabled, attributed, duplicate, unknown, and Graph Group schema markers",
+  "go": [
+   "plugins/scim:TestMicrosoftGroupSchema/not_accepted",
+   "plugins/scim:TestMicrosoftGroupSchema/attributes",
+   "plugins/scim:TestMicrosoftGroupSchema/twice",
+   "plugins/scim:TestMicrosoftGroupSchema/another",
+   "plugins/scim:TestMicrosoftGroupSchema/Graph"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "rejects the User-only Enterprise schema on a Group resource",
+  "go": "plugins/scim:TestErrors/enterprise_on_a_group"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns noTarget for a pathless Group remove",
+  "go": "plugins/scim:TestPatchGroup/remove_without_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns a SCIM error for an unsupported request media type",
+  "go": [
+   "plugins/scim:TestMediaTypes/text",
+   "plugins/scim:TestMediaTypes/no_type"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-http-contract.test.ts",
+  "title": "returns a challenged SCIM error for %s authentication",
+  "go": [
+   "plugins/scim:TestAuthentication/none",
+   "plugins/scim:TestAuthentication/basic",
+   "plugins/scim:TestAuthentication/wrong"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-http-e2e.test.ts",
+  "title": "normalizes SCIM DELETE requests from runtimes with empty body streams",
+  "go": "plugins/scim:TestListener"
+ },
+ {
+  "file": "packages/scim/src/scim-http-e2e.test.ts",
+  "title": "provisions users and groups through a real HTTP listener",
+  "go": [
+   "plugins/scim:TestListener",
+   "plugins/scim:TestLifecycle"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "exposes the canonical User invariants to identity resolvers",
+  "go": "plugins/scim:TestResolveSeesTheUser"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "defaults to creating a new Better Auth User when no resolver is configured",
+  "go": "plugins/scim:TestCreateUser"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "links with preserved profile authority without creating or overwriting identity records",
+  "go": "plugins/scim:TestLinkPreservingTheProfile"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "revokes email verification whenever a managing source changes the backing email",
+  "go": [
+   "plugins/scim:TestNewAddressIsNotVerified/PUT",
+   "plugins/scim:TestNewAddressIsNotVerified/PATCH",
+   "plugins/scim:TestNewAddressIsNotVerified/POST"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "runs User hooks and refreshes cached sessions only after a successful commit",
+  "go": "plugins/scim:TestHooksAndCachedSessions"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "does not report a committed User as failed when cache refresh fails",
+  "go": "plugins/scim:TestHooksAndCachedSessions"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rejects a second profile-managing source atomically",
+  "go": "plugins/scim:TestProfileHasOneSource"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "allows two connections to link independent sources to one User",
+  "go": [
+   "plugins/scim:TestProfileHasOneSource",
+   "plugins/scim:TestSessionsEnd"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "reprovisions a deleted externalId onto the same Better Auth User",
+  "go": "plugins/scim:TestReprovisioning/after_deletion"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "reprovisions an inactive SCIM User when POST reuses its externalId",
+  "go": "plugins/scim:TestReprovisioning/while_inactive"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "still rejects POST when the matching externalId belongs to an active SCIM User",
+  "go": "plugins/scim:TestReprovisioning/while_inactive"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "still rejects inactive User reprovisioning when userName belongs to another user",
+  "go": "plugins/scim:TestReprovisioning/while_inactive"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "revokes sessions only when the final linked source becomes inactive",
+  "go": "plugins/scim:TestSessionsEnd"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "does not let application callback mutation redirect session revocation",
+  "go": "plugins/scim:TestSessionsEnd"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rejects a second source for the same User in one connection",
+  "go": "plugins/scim:TestLinkErrors"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rejects a missing link target without persisting partial identity state",
+  "go": "plugins/scim:TestLinkErrors"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rolls back profile, lifecycle, and session changes when reconciliation fails",
+  "go": "plugins/scim:TestLifecycleIsUndone"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "acquires exact case-sensitive links isolated by connection",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rejects inactive and deleted links, then follows explicit reprovisioning",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rejects tombstoned, orphaned, and missing-subject links",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-identity-resolution.test.ts",
+  "title": "rejects decommissioned and provisioning-domain-inconsistent links",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "creates, lists, and gets a tenant-scoped connection without storing its token",
+  "go": "plugins/scim:TestManagedConnection"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "lists more than 100 connections of a provisioning domain",
+  "go": "plugins/scim:TestManyManagedConnections"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "paginates managed connection events by sequence",
+  "go": "plugins/scim:TestManagedEvents"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "joins an ambient transaction for create, rotate, and revoke",
+  "go": "plugins/scim:TestManagedInTransaction"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "joins an ambient transaction for decommission without deadlocking",
+  "go": "plugins/scim:TestManagedInTransaction"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "uses the native adapter transaction when no ambient transaction exists",
+  "go": "plugins/scim:TestManagedIsAtomic"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "requires a bounded creation request ID and atomically rejects duplicate creation",
+  "go": [
+   "plugins/scim:TestCreationRequestID",
+   "plugins/scim:TestCreationRequestAtOnce"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "authenticates generated tokens, overlaps rotation, revokes immediately, and throttles last-used writes",
+  "go": "plugins/scim:TestManagedTokens"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "decommissions managed credentials before canonical reconciliation and remains retry-safe",
+  "go": "plugins/scim:TestRetireManagedConnection"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "uses tenant-qualified not-found behavior and atomically enforces active credential slots",
+  "go": "plugins/scim:TestManagedErrors"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "keeps the managed bearer namespace catalog-only while preserving static-first dispatch",
+  "go": "plugins/scim:TestManagedNamespace"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "enforces explicit future expiry and exact scopes at issuance and request time",
+  "go": [
+   "plugins/scim:TestManagedErrors",
+   "plugins/scim:TestManagedTokens"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "reclaims expired slots and never exceeds the cap during rotate-revoke races",
+  "go": [
+   "plugins/scim:TestCredentialSlots",
+   "plugins/scim:TestSlotsAtOnce"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "enforces a reduced active credential cap across existing slot layouts",
+  "go": "plugins/scim:TestCredentialSlots"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "keeps credentials disabled after a canonical decommission failure and completes on retry",
+  "go": "plugins/scim:TestRetireManagedConnection"
+ },
+ {
+  "file": "packages/scim/src/scim-managed-connections.test.ts",
+  "title": "rejects unsafe managed catalog configuration before startup",
+  "go": [
+   "plugins/scim:TestConfig/short_managed_secret",
+   "plugins/scim:TestConfig/managed,_no_secret",
+   "plugins/scim:TestConfig/too_many_slots",
+   "plugins/scim:TestConfig/negative_slots",
+   "plugins/scim:TestConfig/negative_interval",
+   "plugins/scim:TestConfig/reserved_id"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "provisions Microsoft Entra's documented create request with top-level null attributes",
+  "go": "plugins/scim:TestNullOnCreate"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "treats null sub-attributes as unassigned",
+  "go": "plugins/scim:TestNullOnCreate"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears attributes a PUT sends as null",
+  "go": "plugins/scim:TestReplaceUser"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "still rejects a null active value",
+  "go": "plugins/scim:TestReplaceUser"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "rejects null required attributes and null array entries",
+  "go": "plugins/scim:TestNullOnCreate"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "treats null Group attributes as unassigned",
+  "go": "plugins/scim:TestNullOnCreate"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears single-valued attributes a replace or add sets to null",
+  "go": "plugins/scim:TestPatchUser/null,_scalars"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears the null sub-attributes of a complex value and applies the rest",
+  "go": "plugins/scim:TestPatchUser/null,_in_complex_values"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears null attributes in a pathless replace",
+  "go": "plugins/scim:TestPatchUser/null,_without_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears null sub-attributes of selected and replaced multi-valued entries",
+  "go": "plugins/scim:TestPatchUser/null,_in_lists"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "rejects null for active and required attributes without applying the PATCH",
+  "go": [
+   "plugins/scim:TestPatchUserErrors/null_for_active",
+   "plugins/scim:TestPatchUserErrors/null_for_active,_no_path",
+   "plugins/scim:TestPatchUserErrors/null_for_the_user_name",
+   "plugins/scim:TestPatchUserErrors/null_for_the_addresses"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears Group attributes a PATCH sets to null",
+  "go": [
+   "plugins/scim:TestPatchGroup/null",
+   "plugins/scim:TestPatchGroup/null_for_the_name"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears a filtered entry's null sub-attributes when the update also changes its selector",
+  "go": "plugins/scim:TestPatchUser/null,_with_a_changed_selector"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "treats clearing a field on an unmatched filtered entry as a no-op",
+  "go": "plugins/scim:TestPatchUser/null,_for_a_value_that_does_not_exist"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears null sub-attributes of single-element array values",
+  "go": "plugins/scim:TestPatchUser/null,_in_a_list_with_one_value"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "clears Enterprise attributes through the enterprise path alias",
+  "go": "plugins/scim:TestPatchUser/null,_by_the_alias_of_the_extension"
+ },
+ {
+  "file": "packages/scim/src/scim-null-attributes.test.ts",
+  "title": "ignores null read-only attributes in a pathless Group PATCH",
+  "go": "plugins/scim:TestPatchGroup/null_for_the_server"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R1 — Required Test: Test Users endpoint",
+  "go": "plugins/scim:TestOkta/users"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R2 — Required Test: Get Users/{id}",
+  "go": "plugins/scim:TestOkta/user_by_id"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R3 — Required Test: Test invalid User by username",
+  "go": "plugins/scim:TestOkta/unknown_name"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R4 — Required Test: Test invalid User by ID",
+  "go": "plugins/scim:TestOkta/unknown_id"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R5 — Required Test: Make sure random user doesn't exist",
+  "go": "plugins/scim:TestOkta/unknown_name"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R6 — Required Test: Create Okta user with realistic values",
+  "go": "plugins/scim:TestOkta/create"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R7 — Required Test: Verify that user was created",
+  "go": "plugins/scim:TestOkta/created"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R8 — Required Test: Expect failure when recreating user with same values",
+  "go": "plugins/scim:TestOkta/create_again"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R9 — Required Test: Username Case Sensitivity Check",
+  "go": "plugins/scim:TestOkta/letter_case"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R10 — Optional Test: Verify Groups endpoint",
+  "go": "plugins/scim:TestOkta/groups"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R11 — Required Test: Check status 401",
+  "go": "plugins/scim:TestOkta/unauthorized"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "R12 — Required Test: Check status 404",
+  "go": "plugins/scim:TestOkta/unknown_id"
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "rejects HTTP Basic credentials (Basic Auth is not a supported scheme)",
+  "go": [
+   "plugins/scim:TestOkta/unauthorized",
+   "plugins/scim:TestAuthentication/basic"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "creates, reads, replaces, deactivates, reactivates, and deactivates a user",
+  "go": [
+   "plugins/scim:TestOkta/read,_change_and_write",
+   "plugins/scim:TestOkta/deactivate,_activate,_deactivate"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-okta-conformance.test.ts",
+  "title": "reprovisions the inactive user when Okta POSTs the same externalId",
+  "go": "plugins/scim:TestOkta"
+ },
+ {
+  "file": "packages/scim/src/scim-profile.test.ts",
+  "title": "round-trips provider-standard names, displayName, and typed emails",
+  "go": [
+   "plugins/scim:TestCreateUser",
+   "plugins/scim:TestFromGo"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "exposes source-aware projection contracts without persistence details",
+  "skip": "type-level: the types of callbacks"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "projects an allowlisted custom role with source-aware provenance",
+  "go": "plugins/scim:TestRoles"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "reconciles complete User lifecycle state without Groups",
+  "go": "plugins/scim:TestRoles"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "rolls back User creation when the application projection fails",
+  "go": "plugins/scim:TestProjectionFails"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "decommissions one connection without resurrecting its grants",
+  "go": "plugins/scim:TestDecommission"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "rolls back an authenticated mutation fenced after decommissioning",
+  "go": "plugins/scim:TestFence"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "fails closed on a non-active binding without retirement metadata",
+  "go": "plugins/scim:TestFence/unknown_status"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "checkpoints failed decommissioning and resumes from the next user",
+  "go": "plugins/scim:TestDecommissionInBatches"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "prevents takeover after the renewed lease expires during reconciliation",
+  "go": [
+   "plugins/scim:TestLeaseWhileCallbacksRun",
+   "plugins/scim:TestTakeoverWaits"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "takes over an expired decommission worker lease",
+  "go": "plugins/scim:TestDecommissionLease"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "bounds explicit domain reconciliation batches and keeps both APIs server-only",
+  "go": "plugins/scim:TestReconcileInBatches"
+ },
+ {
+  "file": "packages/scim/src/scim-projection.test.ts",
+  "title": "decommissions lifecycle state without requiring an access projection",
+  "go": "plugins/scim:TestDecommissionWithoutProjection"
+ },
+ {
+  "file": "packages/scim/src/scim-provisioning-domain.test.ts",
+  "title": "rejects configuration drift instead of moving persisted resources",
+  "go": "plugins/scim:TestDomainChanges"
+ },
+ {
+  "file": "packages/scim/src/scim-provisioning-domain.test.ts",
+  "title": "rejects domain drift after provisioning only a %s before creating a %s",
+  "go": "plugins/scim:TestDomainChanges"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "creates a Group with 150 members",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "returns all members of a Group grown past 100",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "removes the members a replace leaves out of a Group grown past 100",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "removes the members a PATCH replace leaves out of a Group grown past 100",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "removes 150 members in one PATCH",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "removes the mapped role of every member when a 150-member Group is deleted",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "maps the role of members who are also in two other Groups",
+  "go": "plugins/scim:TestLargeGroups/0"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "maps a role from each of the 102 Groups a User is in",
+  "go": "plugins/scim:TestUserInManyGroups/beyond_the_default_limit"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "removes and restores the 102 roles of a User who is deactivated and reactivated",
+  "go": "plugins/scim:TestUserInManyGroups/beyond_the_default_limit"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "marks all 102 Groups of a deleted User as modified",
+  "go": "plugins/scim:TestUserInManyGroups/beyond_the_default_limit"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "maps the role of every member when the default findMany limit is 10",
+  "go": "plugins/scim:TestLargeGroups/10"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "maps a role from each of 12 Groups a User is in when the default findMany limit is 10",
+  "go": "plugins/scim:TestUserInManyGroups/beyond_a_low_limit"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "applies full Group writes",
+  "go": "plugins/scim:TestLargestGroup"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "maps, removes and restores the roles of a User in 1001 Groups",
+  "go": "plugins/scim:TestUserInManyGroups/beyond_the_bound_values"
+ },
+ {
+  "file": "packages/scim/src/scim-read-limits.test.ts",
+  "title": "maps, removes and restores the roles of a User linked through 1001 connections",
+  "go": "plugins/scim:TestUserOfManyConnections"
+ },
+ {
+  "file": "packages/scim/src/scim-sqlite.test.ts",
+  "title": "adds serializedAttributes as a nullable column that migrates populated legacy rows",
+  "go": "plugins/scim:TestMigration"
+ },
+ {
+  "file": "packages/scim/src/scim-sqlite.test.ts",
+  "title": "upgrades a populated legacy table and provisions a new user through the real HTTP endpoint",
+  "go": "plugins/scim:TestMigration"
+ },
+ {
+  "file": "packages/scim/src/scim-sqlite.test.ts",
+  "title": "persists and queries canonical resources through a native transaction adapter",
+  "go": "plugins/scim:TestLifecycle/sqlite"
+ },
+ {
+  "file": "packages/scim/src/scim-sso-http-e2e.test.ts",
+  "title": "authenticates only the active User owned by the paired SCIM connection",
+  "go": "plugins/scim:TestSSO"
+ },
+ {
+  "file": "packages/scim/src/scim-sso-registration.test.ts",
+  "title": "registers an SSO provider whose providerId equals a SCIM connection ID",
+  "go": "plugins/scim:TestSSORegistration"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "retries concurrent first-time links to the same Better Auth User",
+  "go": "plugins/scim:TestFirstLinksAtOnce"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "retries PATCH against the source committed before its subject lock",
+  "go": "plugins/scim:TestChangedMeanwhile/both_changes_count"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "tombstones the source state committed before the subject lock",
+  "go": "plugins/scim:TestChangedMeanwhile/deletion_sees_the_latest_state"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "retries a new membership and updates every Group in sorted lock order",
+  "go": [
+   "plugins/scim:TestChangedMeanwhile/deletion_sees_new_memberships",
+   "plugins/scim:TestLockOrder"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "aborts active-link acquisition when the subject revision fence is lost",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "returns one success and one retryable conflict when acquisitions lose the same revision race",
+  "go": "plugins/scim:TestLinkedUserConcurrently"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "aborts when the source changes after subject acquisition",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-user-concurrency.test.ts",
+  "title": "aborts when connection decommissioning wins the final fence",
+  "go": "plugins/scim:TestLinkedUser"
+ },
+ {
+  "file": "packages/scim/src/scim-user-fencing.test.ts",
+  "title": "rejects a no-op PATCH when the connection retires before commit",
+  "go": "plugins/scim:TestFence/no_change"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "applies ordered Entra-style replacements to the canonical and backing Users",
+  "go": [
+   "plugins/scim:TestPatchUser/scalars",
+   "plugins/scim:TestPatchUser/without_operation_name",
+   "plugins/scim:TestPatchKeepsOrder"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "replaces the value subattribute on every selected email record",
+  "go": "plugins/scim:TestPatchUser/all_addresses"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "creates a missing work email for add and replace and treats a missing filtered removal as a no-op",
+  "go": [
+   "plugins/scim:TestPatchUser/work_address_by_add",
+   "plugins/scim:TestPatchUser/work_address_by_replace",
+   "plugins/scim:TestPatchUser/remove_an_unknown_one"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "adds, replaces, and removes a non-work typed email through the filtered path",
+  "go": [
+   "plugins/scim:TestPatchUser/other_type,_add",
+   "plugins/scim:TestPatchUser/other_type,_replace",
+   "plugins/scim:TestPatchUser/other_type,_remove"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "appends email tuples and treats duplicate additions as a no-op",
+  "go": [
+   "plugins/scim:TestPatchUser/append_addresses",
+   "plugins/scim:TestPatchUser/append_a_known_address"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "makes a newly appended explicit primary email authoritative",
+  "go": "plugins/scim:TestPatchUser/append_a_primary_address"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects duplicate email types atomically across HTTP PATCH shapes",
+  "go": [
+   "plugins/scim:TestPatchUserErrors/same_type_by_add",
+   "plugins/scim:TestPatchUserErrors/same_type_by_replace",
+   "plugins/scim:TestPatchUserErrors/same_type_without_a_path"
+  ]
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects an email replacement with a duplicate type and value tuple",
+  "go": "plugins/scim:TestPatchUserErrors/same_value"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects emails.value replacements that collapse distinct email tuples",
+  "go": "plugins/scim:TestPatchUserErrors/same_value_for_all"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "preserves explicitly supplied formatted and display names when patching one name part",
+  "go": "plugins/scim:TestPatchUser/formatted_name_stays"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects whitespace inside a simple PATCH attribute path",
+  "go": "plugins/scim:TestPatchUserErrors/blank_in_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects a PATCH attribute path with a trailing empty segment",
+  "go": "plugins/scim:TestPatchUserErrors/dot_at_the_end"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "atomically applies pathless object updates and removes externalId",
+  "go": "plugins/scim:TestPatchUser/object_without_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects pathless remove operations with noTarget",
+  "go": "plugins/scim:TestPatchUserErrors/remove_without_a_path"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "rejects a read-only path without applying any operation",
+  "go": "plugins/scim:TestPatchUserErrors/read-only_after_another"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "serves GET, PUT, and PATCH for a scimUser row persisted before serializedAttributes existed",
+  "go": "plugins/scim:TestRowsOfOlderVersions"
+ },
+ {
+  "file": "packages/scim/src/scim-user-patch.test.ts",
+  "title": "accepts an empty Operations array as a no-op PATCH",
+  "go": [
+   "plugins/scim:TestPatchUser/nothing",
+   "plugins/scim:TestPatchWithoutChange"
+  ]
+ }
+]

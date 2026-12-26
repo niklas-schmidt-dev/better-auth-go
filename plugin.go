@@ -78,6 +78,15 @@ func (reg *Registry) Tables(tables ...*db.Table) {
 	reg.auth.tables = append(reg.auth.tables, tables...)
 }
 
+// TableOptions applies the names and additional columns an application has chosen
+// for a table of the plugin.
+func (reg *Registry) TableOptions(key string, o db.TableOptions) {
+	if reg.auth.tableOptions == nil {
+		reg.auth.tableOptions = map[string]db.TableOptions{}
+	}
+	reg.auth.tableOptions[key] = o
+}
+
 // Before runs h before matching endpoints. It sees the undecoded body. Hooks of
 // the configuration run first, then those of plugins in their order.
 func (reg *Registry) Before(match Matcher, h HookFunc) {
@@ -124,9 +133,13 @@ func (reg *Registry) DatabaseHooks(h DatabaseHooks) {
 	reg.auth.dbHooks = append(reg.auth.dbHooks, sourcedHooks{"plugin:" + reg.plugin, h})
 }
 
-// Providers adds identity providers for social sign-in.
+// Providers adds identity providers for social sign-in. They take precedence
+// over earlier ones with the same id.
 func (reg *Registry) Providers(providers ...oauth.Provider) {
+	earlier := reg.auth.providers
+	reg.auth.providers = nil
 	reg.auth.addProviders(providers...)
+	reg.auth.providers = append(reg.auth.providers, earlier...)
 }
 
 // TrustedOrigins adds origins that may call the server.

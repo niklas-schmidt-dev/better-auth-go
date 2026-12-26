@@ -48,6 +48,7 @@
 //	int, positive, nonnegative, gt=n, lt=n
 //	coerce                          convert like String(x), Number(x), Boolean(x)
 //	single                          a slice that also accepts one bare element
+//	unwrap                          a value that may come as a list with one element
 //	type=string|number|...          the types an any field accepts: string,
 //	                                number, boolean, object, array, null,
 //	                                string[] and number[]
@@ -164,8 +165,50 @@ type Plan[T any] struct {
 	validate *validateNode // T's own rule when it reads several sources
 }
 
+// Option adapts a plan to a configuration that is only known at run time.
+type Option struct {
+	optional []string
+	members  *memberOption
+}
+
+// Optional lets members of the body be missing that the tags of T require. Their
+// fields then keep the zero value.
+func Optional(names ...string) Option { return Option{optional: names} }
+
 // For compiles the tags of T.
-func For[T any]() (*Plan[T], error) {
+func For[T any](opts ...Option) (*Plan[T], error) {
+	p, err := compile[T]()
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range opts {
+		for _, name := range o.optional {
+			if err := p.makeOptional(name); err != nil {
+				return nil, err
+			}
+		}
+		if o.members != nil {
+			if err := p.addMembers(o.members); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return p, nil
+}
+
+func (p *Plan[T]) makeOptional(name string) error {
+	if p.body != nil {
+		for i := range p.body.fields {
+			if f := &p.body.fields[i]; f.name == name {
+				f.optional, f.omitZero = true, true
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("bind: %v has no body member %q", reflect.TypeFor[T](), name)
+}
+
+func compile[T any]() (*Plan[T], error) {
 	t := reflect.TypeFor[T]()
 	c := &compiler{structs: map[reflect.Type]*objectNode{}}
 	if t.Kind() != reflect.Struct || isLeaf(t) || structOptions(t).choice() {
@@ -188,13 +231,37 @@ func For[T any]() (*Plan[T], error) {
 	}
 	if v := p.body.validate; v != nil && (p.query != nil || p.path != nil) {
 		p.validate, p.body.validate = v, nil
+		if p.body.rules, err = c.bodyRules(t); err != nil {
+			return nil, fmt.Errorf("bind: %w", err)
+		}
 	}
 	return p, nil
 }
 
+// bodyRules returns the rules of embedded structs that describe the body alone.
+// They run with the checks of the body, not after those of all sources. Methods of
+// an unexported struct are out of reach.
+func (c *compiler) bodyRules(t reflect.Type) ([]rule, error) {
+	var rules []rule
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() || !embedsStruct(f) || !validates(f.Type) || structOptions(f.Type).choice() {
+			continue
+		}
+		sources, err := c.object(f.Type)
+		if err != nil {
+			return nil, err
+		}
+		if query := sources[inQuery]; len(query.fields) == 0 && query.extra == nil && len(query.choices) == 0 && len(sources[inPath].fields) == 0 {
+			rules = append(rules, rule{f.Index, validator(f.Type, nil)})
+		}
+	}
+	return rules, nil
+}
+
 // MustFor is [For] for package-level variables. It panics on bad tags.
-func MustFor[T any]() *Plan[T] {
-	p, err := For[T]()
+func MustFor[T any](opts ...Option) *Plan[T] {
+	p, err := For[T](opts...)
 	if err != nil {
 		panic(err)
 	}

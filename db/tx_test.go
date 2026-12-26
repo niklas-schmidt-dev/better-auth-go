@@ -420,3 +420,25 @@ func (r exclusiveRows) Close() error {
 	<-r.busy
 	return r.Rows.Close()
 }
+
+func TestCanRollBack(t *testing.T) {
+	t.Parallel()
+	if db.CanRollBack(t.Context()) {
+		t.Error("outside a transaction")
+	}
+	for _, transactions := range []bool{true, false} {
+		e := connect(t, db.SchemaOptions{}, db.ConnOptions{})
+		if !transactions {
+			e.driver.begin = noTransactions
+		}
+		err := e.InTx(t.Context(), func(ctx context.Context) error {
+			if db.CanRollBack(ctx) != transactions || !db.InTransaction(ctx) || db.CanRollBack(db.WithoutTx(ctx)) {
+				t.Errorf("transactions %v: can roll back %v", transactions, db.CanRollBack(ctx))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+}

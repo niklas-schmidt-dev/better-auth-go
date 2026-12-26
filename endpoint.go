@@ -37,6 +37,14 @@ type Spec struct {
 	IgnoreBody bool
 	// MediaTypes lists the accepted body types, application/json by default.
 	MediaTypes []string
+	// OnInvalid replaces the answer to input that does not fit, for protocols
+	// that prescribe the format of errors. It must return an error.
+	OnInvalid func(ctx context.Context, r *Request, invalid *bind.Error) error
+	// Optional names members of the body that may be missing although the input
+	// type requires them. It is for inputs that depend on the configuration.
+	Optional []string
+	// Columns takes values for columns that are only known at run time.
+	Columns []InputColumns
 	// Doc describes the endpoint in the OpenAPI document.
 	Doc Doc
 }
@@ -87,7 +95,7 @@ type SuccessResult struct {
 // NewEndpoint creates an endpoint. It panics if the tags of In are invalid,
 // which is a programming error.
 func NewEndpoint[In, Out any](spec Spec, h Handler[In, Out]) *Endpoint[In, Out] {
-	return &Endpoint[In, Out]{s: spec, path: spanPath(spec.Path), plan: bind.MustFor[In](), handler: h}
+	return &Endpoint[In, Out]{s: spec, path: spanPath(spec.Path), plan: bind.MustFor[In](spec.bindOptions()...), handler: h}
 }
 
 // AnyEndpoint is an *Endpoint of any type.
@@ -98,6 +106,8 @@ type AnyEndpoint interface {
 	Plugin() string
 	// InputSchema returns the schema of the body, or nil.
 	InputSchema() *bind.Schema
+	// InputRequired reports whether a request without a body is refused.
+	InputRequired() bool
 	// Parameters returns the query and path parameters.
 	Parameters() []bind.Parameter
 	// OutputSchema returns the schema of the result.
@@ -120,6 +130,9 @@ func (e *Endpoint[In, Out]) Plugin() string { return e.plugin }
 
 // InputSchema implements AnyEndpoint.
 func (e *Endpoint[In, Out]) InputSchema() *bind.Schema { return e.plan.JSONSchema() }
+
+// InputRequired implements AnyEndpoint.
+func (e *Endpoint[In, Out]) InputRequired() bool { return e.plan.BodyRequired() }
 
 // Parameters implements AnyEndpoint.
 func (e *Endpoint[In, Out]) Parameters() []bind.Parameter { return e.plan.Parameters() }
@@ -255,6 +268,7 @@ type callOptions struct {
 	header  http.Header
 	writer  http.ResponseWriter
 	out     *http.Header
+	result  *any
 }
 
 // WithRequest calls on behalf of an HTTP request: its headers, cookies and
@@ -274,5 +288,10 @@ func WithResponseWriter(w http.ResponseWriter) CallOption {
 
 // WithResponseHeader stores the response headers in h.
 func WithResponseHeader(h *http.Header) CallOption { return func(o *callOptions) { o.out = h } }
+
+// WithResult stores the result as it is before it becomes an Out. A hook may have
+// replaced it with a value of another type, such as the question for a second
+// factor instead of a session.
+func WithResult(v *any) CallOption { return func(o *callOptions) { o.result = v } }
 
 func outputSchema[Out any]() *bind.Schema { return bind.SchemaOf(reflect.TypeFor[Out]()) }

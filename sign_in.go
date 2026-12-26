@@ -125,3 +125,21 @@ func (r *Request) RequireVerifiedEmail(ctx context.Context, u *User, callbackURL
 	}
 	return ErrEmailNotVerified.With(http.StatusForbidden)
 }
+
+// SignIn starts a session for a user who has proved to be u and sets its
+// cookies. With temporary it ends with the browser. The error is
+// [ErrFailedToCreateSession] with status 500 if a hook cancels the session.
+//
+// It is the last step of a way to sign in. What decides whether the user may do
+// so, such as [Users.Validate], comes before.
+func (r *Request) SignIn(ctx context.Context, u *User, temporary bool) (*Session, error) {
+	session, err := r.auth.Sessions.Create(ctx, CreateSession{UserID: u.ID, Temporary: temporary})
+	if errors.Is(err, ErrCancelWrite) {
+		r.auth.log.ErrorContext(ctx, "Failed to create session")
+		return nil, ErrFailedToCreateSession.With(http.StatusInternalServerError)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return session, r.StartSession(ctx, &SessionUser{Session: *session, User: *u}, !temporary)
+}

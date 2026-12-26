@@ -177,6 +177,40 @@ func TestIndexSeek(t *testing.T) {
 	}
 }
 
+// TestDeleteSession has tokens that refer to their user and to a session, which
+// SQL Server does not accept as two cascades. Both deletions have to work.
+func TestDeleteSession(t *testing.T) {
+	t.Parallel()
+	column := func(name, table string, action db.OnDelete) *db.Column {
+		return &db.Column{Name: name, Kind: db.KindString, Nullable: true, Ref: &db.Reference{Table: table, Column: "id", OnDelete: action}}
+	}
+	id := &db.Column{Name: "id", Kind: db.KindString}
+	user := &db.Table{Key: "user", Name: "user", Columns: []*db.Column{id}}
+	session := &db.Table{Key: "session", Name: "session", Columns: []*db.Column{id, column("userId", "user", db.Cascade)}}
+	token := &db.Table{Key: "token", Name: "token", Columns: []*db.Column{id, column("userId", "user", db.Cascade), column("sessionId", "session", db.SetNull)}}
+	d := sqldbtest.Open(t, mssql.New(newDB(t, "")), db.Schema{user, session, token}, db.RandomIDs)
+	for _, table := range []*db.Table{user, session, token} {
+		values := make([]db.Assign, len(table.Columns))
+		for i, c := range table.Columns {
+			values[i] = db.Assign{Column: c, Value: "1"}
+		}
+		if _, err := d.Insert(t.Context(), &db.Insert{Table: table, Values: values}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct {
+		table  *db.Table
+		tokens int64 // left
+	}{{session, 1}, {user, 0}} {
+		if _, n, err := d.Delete(t.Context(), &db.Delete{Table: step.table, Where: []db.Cond{{Column: id, Op: db.OpEq, Value: "1"}}}); n != 1 || err != nil {
+			t.Fatalf("%s: %d rows, %v", step.table.Key, n, err)
+		}
+		if n, err := d.Count(t.Context(), token, nil); n != step.tokens || err != nil {
+			t.Errorf("%d tokens after the deletion in %s, %v", n, step.table.Key, err)
+		}
+	}
+}
+
 // TestOtherSchema ignores tables and indexes of the same name in a schema that
 // is not the default one.
 func TestOtherSchema(t *testing.T) {

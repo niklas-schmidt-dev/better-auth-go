@@ -267,7 +267,7 @@ func (sel *AccountSelector) find(ctx context.Context, r *Request) (acc *Account,
 	}
 	// These endpoints hand out access to other services, so a revoked session
 	// must not live on in the cache.
-	s, err := r.authenticateStored(ctx)
+	s, err := r.AuthenticateStored(ctx)
 	switch {
 	case err != nil:
 		return nil, false, err
