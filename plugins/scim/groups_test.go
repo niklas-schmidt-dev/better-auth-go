@@ -3,6 +3,7 @@ package scim_test
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -225,6 +226,24 @@ func TestListGroups(t *testing.T) {
 
 // Deleting a user of the application takes the provisioned resources along, also
 // where the database has no foreign keys.
+// TestMemberColumns makes sure that reading Groups does not load everything about
+// their members.
+func TestMemberColumns(t *testing.T) {
+	t.Parallel()
+	f, trace := traced(t, scim.Config{})
+	id := f.create(t, "/Users", person("ada@example.com", object{"displayName": "Ada"}))
+	group := f.create(t, "/Groups", team("Engineers", id))
+	for _, path := range []string{"/Groups/" + group, "/Groups"} {
+		trace.selected = nil
+		if got := f.send(t, "GET", path, nil).Want(t, 200); !strings.Contains(string(got.Body), `"display":"Ada"`) {
+			t.Errorf("%s: %s", path, got.Body)
+		}
+		if columns := sorted(trace.selected["scimUser"]); !slices.Equal(columns, []string{"displayName", "id"}) {
+			t.Errorf("%s reads %v", path, columns)
+		}
+	}
+}
+
 func TestUserIsDeleted(t *testing.T) {
 	t.Parallel()
 	f := start(t, scim.Config{Projection: everyoneIs("member")})
