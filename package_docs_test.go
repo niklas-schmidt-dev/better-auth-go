@@ -121,9 +121,23 @@ var (
 		`^undefined: \w+$|has no field or method [a-z]\w*\)$`)
 )
 
+// compileFile checks a complete file, which has to compile as it is.
+func compileFile(imports types.Importer, code string) error {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "doc.go", code, parser.SkipObjectResolution)
+	if err != nil {
+		return err
+	}
+	_, err = (&types.Config{Importer: imports}).Check("doc", fset, []*ast.File{file}, nil)
+	return err
+}
+
 // compileDoc reports a mistake in code from a comment: statements, declarations, or
 // fields of a struct literal. Code with several of them is taken apart at empty lines.
 func compileDoc(imports types.Importer, names map[string]string, code string) error {
+	if strings.HasPrefix(code, "package ") {
+		return compileFile(imports, code)
+	}
 	code = leftOut.ReplaceAllString(code, "$1")
 	var head strings.Builder
 	head.WriteString("package doc\nimport \"context\"\nimport \"net/http\"\nimport betterauth \"" + names["betterauth"] + "\"\n")
