@@ -305,8 +305,8 @@ func TestFormEncoding(t *testing.T) {
 			t.Error("Params accepted a name without a value")
 		}
 	}()
-	odd := []string{"a", "1", "b"}
-	Params(odd...)
+	//lint:ignore SA5012 this is the mistake under test
+	Params("a", "1", "b")
 }
 
 func TestIsBrowserFetch(t *testing.T) {
