@@ -2,6 +2,7 @@ package passkey
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -73,6 +74,12 @@ func (p *Plugin) verifyRegistration(ctx context.Context, r *betterauth.Request, 
 		res, session, err = p.persist(ctx, s, c, reg, response, in)
 		return err
 	})
+	if errors.Is(err, db.ErrUnique) && p.config.Registration.UniqueCredentials {
+		// Perhaps another request was faster.
+		if checkErr := p.checkUnused(ctx, reg.passkey.CredentialID); errors.Is(checkErr, ErrPreviouslyRegistered) {
+			err = checkErr
+		}
+	}
 	if err == nil && session != nil {
 		err = r.StartSession(ctx, session)
 		res.Session, res.User = p.Auth().PublicSession(&session.Session), p.Auth().PublicUser(&session.User)
@@ -96,6 +103,11 @@ func (p *Plugin) expectation(r *betterauth.Request, c *challenge, origins []stri
 func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *challenge, reg *registered, response map[string]any, in *VerifyRegistrationInput) (*RegistrationResult, *betterauth.SessionUser, error) {
 	invalid := ErrResolvedUserInvalid.WithStatus(http.StatusBadRequest)
 	pk := reg.passkey
+	if p.config.Registration.UniqueCredentials {
+		if err := p.checkUnused(ctx, pk.CredentialID); err != nil {
+			return nil, nil, err
+		}
+	}
 	pk.UserID = c.User.ID
 	name := in.Name
 	if after := p.config.Registration.AfterVerify; after != nil {
@@ -142,7 +154,7 @@ func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *chal
 	}
 	created := time.Now()
 	pk.CreatedAt = &created
-	if err := p.Auth().DB().Insert(ctx, &pk); err != nil {
+	if err := p.insert(ctx, &pk); err != nil {
 		return nil, nil, err
 	}
 	res := &RegistrationResult{Passkey: p.public(pk)}
@@ -153,6 +165,32 @@ func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *chal
 	// count a registration as a sign-in, so it does not name a method.
 	session, err := p.newSession(ctx, user, "")
 	return res, session, err
+}
+
+// checkUnused returns ErrPreviouslyRegistered if a credential is stored, whoever it
+// belongs to.
+func (p *Plugin) checkUnused(ctx context.Context, credentialID string) error {
+	n, err := p.Auth().DB().Count[Passkey](ctx, db.Eq("credentialID", credentialID))
+	if n > 0 {
+		return ErrPreviouslyRegistered.WithStatus(http.StatusBadRequest)
+	}
+	return err
+}
+
+// insert stores a passkey. The error is db.ErrUnique if a credential that must be
+// unique has been stored since checkUnused.
+func (p *Plugin) insert(ctx context.Context, pk *Passkey) error {
+	conn := p.Auth().DB()
+	if !p.config.Registration.UniqueCredentials || p.Auth().Config().Advanced.IDs.Serial() {
+		return conn.Insert(ctx, pk)
+	}
+	sum := sha256.Sum256([]byte("passkey credential:" + pk.CredentialID))
+	id, err := conn.DeterministicID[Passkey](sum[:24])
+	if err != nil {
+		return err
+	}
+	pk.ID = id
+	return conn.InsertWithID(ctx, pk)
 }
 
 // newSession creates a session for the owner of a passkey.

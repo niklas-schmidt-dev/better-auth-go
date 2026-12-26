@@ -113,6 +113,14 @@ type Registration struct {
 	// user need not exist yet, see AfterVerify.
 	ResolveUser func(ctx context.Context, context string) (User, error)
 
+	// UniqueCredentials refuses a credential id that is stored already, for any
+	// user, with [ErrPreviouslyRegistered]. By default it is stored once more.
+	//
+	// The id of the row then follows from that of the credential, so that only one of
+	// several registrations at the same time succeeds. With db.SerialIDs, or next to a
+	// server without this setting, that is only certain for one after the other.
+	UniqueCredentials bool
+
 	// AfterVerify runs when the response of the authenticator is valid and before
 	// the passkey is stored. It may create the user, or label the passkey with
 	// [AuthenticatorName]. It runs in the transaction that stores the passkey,
@@ -222,6 +230,8 @@ var (
 	ErrSessionRequired       = betterauth.NewError("SESSION_REQUIRED", "Passkey registration requires an authenticated session")
 	ErrResolveUserRequired   = betterauth.NewError("RESOLVE_USER_REQUIRED", "Passkey registration requires either an authenticated session or a resolveUser callback when requireSession is false")
 	ErrResolvedUserInvalid   = betterauth.NewError("RESOLVED_USER_INVALID", "Resolved user is invalid")
+	// ErrPreviouslyRegistered needs Registration.UniqueCredentials.
+	ErrPreviouslyRegistered = betterauth.NewError("PREVIOUSLY_REGISTERED", "Previously registered")
 )
 
 // API holds the endpoints of the plugin.
@@ -278,9 +288,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.TableOptions(Passkey{}.TableKey(), c.Table)
 	reg.Errors(ErrOriginNotConfigured, ErrChallengeNotFound, ErrNotAllowed, ErrRegistrationFailed, ErrNotFound,
 		ErrAuthenticationFailed, ErrFailedToCreateSession, betterauth.ErrUserNotFound, ErrUpdateFailed, ErrSessionRequired, ErrResolveUserRequired,
-		ErrResolvedUserInvalid,
+		ErrResolvedUserInvalid, ErrPreviouslyRegistered,
 		// These only occur in the JavaScript client.
-		betterauth.NewError("PREVIOUSLY_REGISTERED", "Previously registered"), betterauth.NewError("REGISTRATION_CANCELLED", "Registration cancelled"),
+		betterauth.NewError("REGISTRATION_CANCELLED", "Registration cancelled"),
 		betterauth.NewError("AUTH_CANCELLED", "Auth cancelled"), betterauth.NewError("UNKNOWN_ERROR", "Unknown error"))
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: p.forgetUser}})
 	reg.OnClaim(func(ctx context.Context, u *betterauth.Update[betterauth.User]) error {

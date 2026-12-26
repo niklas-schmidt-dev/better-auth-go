@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -308,6 +310,103 @@ func TestRefusedRegistration(t *testing.T) {
 	verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{selfSigned: true, flags: userPresent | userVerified | backupEligible | backedUp})).Want(t, 200)
 	if pk := stored(t, srv)[0]; pk.DeviceType != "multiDevice" || !pk.BackedUp {
 		t.Errorf("passkey %+v", pk)
+	}
+}
+
+func TestUniqueCredentials(t *testing.T) {
+	t.Parallel()
+	unique := passkey.Config{Registration: passkey.Registration{UniqueCredentials: true}}
+	other := betterauthtest.Credentials{Name: "Grace", Email: "grace@example.com", Password: "password1234"}
+	again := func(t *testing.T, c *betterauthtest.Client, d *authenticator) *betterauthtest.Reply {
+		return verifyRegistration(t, c, d.create(registrationOptions(t, c, "").Challenge, situation{}))
+	}
+	for name, ids := range map[string]db.IDs{"random ids": db.RandomIDs, "UUIDs": db.UUIDs, "serial ids": db.SerialIDs} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, _ := newServer(t, unique, func(c *betterauth.Config) { c.Advanced.IDs = ids })
+			owner, stranger := srv.SignIn(t), srv.Client()
+			stranger.SignUp(t, other)
+			d := newAuthenticator(t, passkey.ES256)
+			pk := register(t, owner, d)
+			for _, c := range []*betterauthtest.Client{owner, stranger} {
+				again(t, c, d).WantError(t, 400, passkey.ErrPreviouslyRegistered)
+			}
+			register(t, stranger, newAuthenticator(t, passkey.ES256))
+			if n := len(stored(t, srv)); n != 2 {
+				t.Errorf("%d passkeys", n)
+			}
+			_, r := signIn(t, srv, d, situation{})
+			r.Want(t, 200)
+			owner.Post(t, "/passkey/delete-passkey", object{"id": pk.ID}).Want(t, 200)
+			if moved := register(t, stranger, d); moved.UserID == pk.UserID {
+				t.Errorf("passkey %+v", moved)
+			}
+		})
+	}
+	t.Run("stored without the setting", func(t *testing.T) {
+		t.Parallel()
+		srv, _ := newServer(t, unique)
+		browser := srv.SignIn(t)
+		d := newAuthenticator(t, passkey.ES256)
+		pk := register(t, browser, d)
+		if _, err := srv.DB().Delete[passkey.Passkey](t.Context(), db.Eq("id", pk.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.DB().Insert(t.Context(), &pk); err != nil {
+			t.Fatal(err)
+		}
+		again(t, browser, d).WantError(t, 400, passkey.ErrPreviouslyRegistered)
+	})
+	t.Run("off", func(t *testing.T) {
+		t.Parallel()
+		srv, _ := newServer(t, passkey.Config{})
+		owner, stranger := srv.SignIn(t), srv.Client()
+		stranger.SignUp(t, other)
+		d := newAuthenticator(t, passkey.ES256)
+		register(t, owner, d)
+		again(t, stranger, d).Want(t, 200)
+	})
+	for _, name := range []string{"sqlite", "postgres", "memory"} {
+		t.Run("at the same time, "+name, func(t *testing.T) {
+			t.Parallel()
+			const n = 4
+			// AfterVerify runs after the credential was looked for. It holds the
+			// registrations until all are there, if the database lets them run at once.
+			var checked atomic.Int32
+			all := make(chan struct{})
+			c := unique
+			c.Registration.AfterVerify = func(context.Context, passkey.VerifiedRegistration) (passkey.Assignment, error) {
+				if checked.Add(1) == n {
+					close(all)
+				}
+				select {
+				case <-all:
+				case <-time.After(300 * time.Millisecond):
+				}
+				return passkey.Assignment{}, nil
+			}
+			srv := betterauthtest.Options{Database: betterauthtest.Database(name)}.New(t, func(b *betterauth.Config) { b.Plugins = append(b.Plugins, passkey.New(c)) })
+			d := newAuthenticator(t, passkey.ES256)
+			var registered atomic.Int32
+			var wg sync.WaitGroup
+			for i := range n {
+				browser := srv.Client()
+				browser.SignUp(t, betterauthtest.Credentials{Name: "User", Email: fmt.Sprintf("user%d@example.com", i), Password: "password1234"})
+				response := d.create(registrationOptions(t, browser, "").Challenge, situation{})
+				wg.Go(func() {
+					r := verifyRegistration(t, browser, response)
+					if r.Status == 200 {
+						registered.Add(1)
+					} else if r.Status != 400 || r.Code() != "PREVIOUSLY_REGISTERED" {
+						t.Errorf("status %d: %s", r.Status, r.Body)
+					}
+				})
+			}
+			wg.Wait()
+			if registered.Load() != 1 || len(stored(t, srv)) != 1 {
+				t.Errorf("%d registrations, %d passkeys", registered.Load(), len(stored(t, srv)))
+			}
+		})
 	}
 }
 
