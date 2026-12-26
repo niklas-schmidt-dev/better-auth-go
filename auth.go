@@ -258,7 +258,7 @@ func (c *Config) applyDefaults() {
 	}
 	cache := &c.Session.CookieCache
 	if c.stateless() {
-		cache.Enabled, cache.Refresh = true, true
+		cache.Enabled, cache.Refresh = true, !cache.NoRefresh
 		cache.Strategy = cmp.Or(cache.Strategy, CacheJWE)
 		def(&cache.MaxAge, c.Session.ExpiresIn)
 		c.Account.StoreStateInCookie = true

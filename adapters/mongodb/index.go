@@ -303,7 +303,10 @@ func (t *tableIndexes) look(ctx context.Context) {
 	if len(t.pending)+len(missing) == 0 {
 		return
 	}
-	if err := t.coll.FindOne(ctx, bson.D{}, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Err(); !errors.Is(err, mongo.ErrNoDocuments) {
+	err = read(func() error {
+		return t.coll.FindOne(ctx, bson.D{}, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
+	})
+	if !errors.Is(err, mongo.ErrNoDocuments) {
 		return
 	}
 	if len(missing) > 0 {
@@ -360,6 +363,7 @@ const (
 	codeUnauthorized          = 13
 	codeIndexOptionsConflict  = 85 // an index on the same key with other options
 	codeIndexKeySpecsConflict = 86 // another index with the name
+	codeQueryPlanKilled       = 175
 )
 
 // transientCodes are network errors, shutdowns and changes of the primary: the
@@ -554,7 +558,7 @@ func (d *driver) PlanMigration(ctx context.Context) (*db.Migration, error) {
 	return m, nil
 }
 
-func (t *tableIndexes) hasDuplicates(ctx context.Context, s indexSpec) (bool, error) {
+func (t *tableIndexes) hasDuplicates(ctx context.Context, s indexSpec) (found bool, err error) {
 	if !s.unique {
 		return false, nil
 	}
@@ -567,16 +571,19 @@ func (t *tableIndexes) hasDuplicates(ctx context.Context, s indexSpec) (bool, er
 	if where == nil {
 		where = bson.D{}
 	}
-	cursor, err := t.coll.Aggregate(ctx, mongo.Pipeline{
-		{{Key: "$match", Value: where}},
-		{{Key: "$group", Value: bson.D{{Key: "_id", Value: values}, {Key: "n", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
-		{{Key: "$match", Value: bson.D{{Key: "n", Value: bson.D{{Key: "$gt", Value: 1}}}}}},
-		{{Key: "$limit", Value: 1}},
-	}, options.Aggregate().SetAllowDiskUse(true))
-	if err != nil {
-		return false, err
-	}
-	defer cursor.Close(context.WithoutCancel(ctx))
-	found := cursor.Next(ctx)
-	return found, cursor.Err()
+	err = read(func() error {
+		cursor, err := t.coll.Aggregate(ctx, mongo.Pipeline{
+			{{Key: "$match", Value: where}},
+			{{Key: "$group", Value: bson.D{{Key: "_id", Value: values}, {Key: "n", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
+			{{Key: "$match", Value: bson.D{{Key: "n", Value: bson.D{{Key: "$gt", Value: 1}}}}}},
+			{{Key: "$limit", Value: 1}},
+		}, options.Aggregate().SetAllowDiskUse(true))
+		if err != nil {
+			return err
+		}
+		defer cursor.Close(context.WithoutCancel(ctx))
+		found = cursor.Next(ctx)
+		return cursor.Err()
+	})
+	return found, err
 }

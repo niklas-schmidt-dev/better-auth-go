@@ -156,8 +156,10 @@ func (p pairs) String() string {
 	return b.String()
 }
 
+// parseStrict takes linear time, since a client may send thousands of cookies.
 func parseStrict(header string) pairs {
 	var out pairs
+	index := map[string]int{}
 	for part := range strings.SplitSeq(header, ";") {
 		name, value, ok := strings.Cut(part, "=")
 		if !ok {
@@ -165,9 +167,16 @@ func parseStrict(header string) pairs {
 		}
 		name = strings.Trim(name, " \t")
 		value = unquote(strings.Trim(value, " \t"))
-		if isToken(name) && isCookieValue(value) {
-			out.set(name, decodeComponent(value))
+		if !isToken(name) || !isCookieValue(value) {
+			continue
 		}
+		value = decodeComponent(value)
+		if i, ok := index[name]; ok {
+			out[i].value = value
+			continue
+		}
+		index[name] = len(out)
+		out = append(out, pair{name, value})
 	}
 	return out
 }

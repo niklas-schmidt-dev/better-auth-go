@@ -62,7 +62,10 @@ func TestReplaceUser(t *testing.T) {
 	path := "/Users/" + f.create(t, "/Users", ada())
 	before := f.get(t, path)
 	user := row[betterauth.User](t, f)
-	res := f.send(t, "PUT", path, person("augusta@example.com", object{"displayName": "Augusta", "TITLE": nil, "name": object{"givenName": "Augusta", "middleName": nil}})).Want(t, 200)
+	res := f.send(t, "PUT", path, person("augusta@example.com", object{
+		"displayName": "Augusta", "TITLE": nil, "name": object{"givenName": "Augusta", "middleName": nil},
+		scim.EnterpriseSchema: object{"department": nil, "manager": object{"value": nil, "$ref": nil}},
+	})).Want(t, 200)
 	got := res.Decode[object](t)
 	checkMembers(t, got, object{
 		"id": before["id"], "userName": "augusta@example.com", "externalId": nil, "title": nil, "phoneNumbers": nil, scim.EnterpriseSchema: nil, "active": true,

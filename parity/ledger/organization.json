@@ -81,7 +81,7 @@
   {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "types > should infer active organization", "skip": "type-level: TypeScript inference"},
   {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > Expect team endpoints to still be defined", "skip": "type-level: TypeScript inference"},
   {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > Should infer the organization schema", "skip": "type-level: TypeScript inference"},
-  {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > create organization", "go": ["plugins/organization:TestAdditionalColumns/sqlite", "plugins/organization:TestAdditionalColumns/memory"]},
+  {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > create organization", "go": ["plugins/organization:TestAdditionalColumns/sqlite", "plugins/organization:TestCreateOrganization"]},
   {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > update organization", "go": ["plugins/organization:TestAdditionalColumns/sqlite", "plugins/organization:TestAdditionalColumns/memory"]},
   {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > list user organizations", "go": "plugins/organization:TestAdditionalColumns/sqlite"},
   {"file": "packages/better-auth/src/plugins/organization/organization.test.ts", "title": "Additional Fields > useListOrganizations hook", "skip": "client-only: a store of the client"},

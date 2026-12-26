@@ -176,6 +176,9 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 	if errors.Is(err, betterauth.ErrFailedToCreateSession) {
 		return nil, betterauth.ErrFailedToCreateSession.With(http.StatusUnauthorized)
 	}
+	if errors.Is(err, betterauth.ErrInvalidPassword) {
+		return nil, ErrInvalidNumberOrPassword.With(http.StatusUnauthorized)
+	}
 	if err != nil {
 		return nil, err
 	}

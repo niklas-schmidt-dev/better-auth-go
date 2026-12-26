@@ -289,19 +289,35 @@ func TestDPoPEndpoints(t *testing.T) {
 	})
 }
 
-// TestDPoPWithSecondaryStorage has verifications that are not in the database.
+// TestDPoPWithSecondaryStorage checks that used proofs are kept where all other
+// verifications are.
 func TestDPoPWithSecondaryStorage(t *testing.T) {
 	t.Parallel()
-	e := start(t, withScopes("read"), options{server: func(c *betterauth.Config) {
-		c.SecondaryStorage, c.Session.StoreInDatabase = db.NewMemoryKV(), true
-	}})
-	c := e.client(t, machine("read"))
-	proof := newProofKey(t).forToken(t, e)
-	f := form{"grant_type": "client_credentials", "scope": "read"}
-	if got := decodeTokens(t, e.token(t, c, f, proof)); got.TokenType != "DPoP" {
-		t.Errorf("got %+v", got)
+	for name, stored := range map[string]bool{"secondary storage": false, "database": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := start(t, withScopes("read"), options{server: func(c *betterauth.Config) {
+				c.SecondaryStorage, c.Session.StoreInDatabase, c.Verification.StoreInDatabase = db.NewMemoryKV(), true, stored
+			}})
+			c := e.client(t, machine("read"))
+			kept := func() int {
+				if e.Schema().Table("verification") == nil {
+					return 0
+				}
+				return count[betterauth.Verification](t, e)
+			}
+			before := kept()
+			proof := newProofKey(t).forToken(t, e)
+			f := form{"grant_type": "client_credentials", "scope": "read"}
+			if got := decodeTokens(t, e.token(t, c, f, proof)); got.TokenType != "DPoP" {
+				t.Errorf("got %+v", got)
+			}
+			if n := kept() - before; (n == 1) != stored {
+				t.Errorf("%d proofs are in the database", n)
+			}
+			wantError(t, e.token(t, c, f, proof), 400, "invalid_dpop_proof", "DPoP proof jti has already been used")
+		})
 	}
-	wantError(t, e.token(t, c, f, proof), 400, "invalid_dpop_proof", "DPoP proof jti has already been used")
 }
 
 func TestConfirmation(t *testing.T) {

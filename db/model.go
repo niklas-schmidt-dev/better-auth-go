@@ -39,6 +39,10 @@ import (
 //
 // A field of type [Values] tagged `db:",extra"` receives the columns that the
 // configuration or a plugin adds.
+//
+// A model covers all columns of its table, so that none is overlooked. To read
+// or update only some of them, use another struct with the same TableKey and a
+// field _ struct{} tagged `db:",partial"`. Such a model cannot be inserted.
 type Model interface{ TableKey() string }
 
 type modelField struct {
@@ -48,10 +52,11 @@ type modelField struct {
 }
 
 type model struct {
-	key    string
-	typ    reflect.Type
-	fields []modelField
-	extra  []int // index of the Values field
+	key     string
+	typ     reflect.Type
+	fields  []modelField
+	extra   []int // index of the Values field
+	partial bool
 }
 
 // TableOf returns the table that the tags of T describe. The result is a fresh
@@ -60,6 +65,9 @@ type model struct {
 // error.
 func TableOf[T Model]() *Table {
 	m, err := parseModel(reflect.TypeFor[T]())
+	if err == nil && m.partial {
+		err = fmt.Errorf("db: model %s is partial and does not describe its table", m.typ)
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -86,6 +94,9 @@ func parseModel(t reflect.Type) (*model, error) {
 	if err := m.parse(t, nil); err != nil {
 		return nil, fmt.Errorf("db: model %s: %w", t, err)
 	}
+	if m.partial && m.extra != nil {
+		return nil, fmt.Errorf("db: model %s: a partial model has no extra columns", t)
+	}
 	return m, nil
 }
 
@@ -95,6 +106,10 @@ func (m *model) parse(t reflect.Type, prefix []int) error {
 		tag, tagged := f.Tag.Lookup("db")
 		index := append(slices.Clone(prefix), i)
 		if tag == "-" || !tagged && !(f.Anonymous && f.Type.Kind() == reflect.Struct) {
+			continue
+		}
+		if f.Name == "_" && tag == ",partial" {
+			m.partial = true
 			continue
 		}
 		if !f.IsExported() && !f.Anonymous {
@@ -319,6 +334,7 @@ type mapping struct {
 	columns []*Column    // of fields, then of extra
 	id      int          // index in fields, -1 without one
 	order   []int        // positions in columns, in the order of the table
+	partial bool
 }
 
 type boundField struct {
@@ -331,7 +347,7 @@ type boundField struct {
 }
 
 func (m *model) bind(t *Table, serial bool) (*mapping, error) {
-	b := &mapping{table: t, typ: m.typ, extraAt: m.extra, id: -1}
+	b := &mapping{table: t, typ: m.typ, extraAt: m.extra, id: -1, partial: m.partial}
 	fail := func(column string, err error) (*mapping, error) {
 		return nil, fmt.Errorf("db: model %s: %w", m.typ, &ColumnError{t.Key, column, err})
 	}
@@ -358,6 +374,9 @@ func (m *model) bind(t *Table, serial bool) (*mapping, error) {
 	}
 	for _, col := range t.Columns {
 		if slices.Contains(b.columns, col) {
+			continue
+		}
+		if m.partial {
 			continue
 		}
 		if m.extra == nil {

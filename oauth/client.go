@@ -116,9 +116,18 @@ func (c *Client) AuthorizationURL(req AuthorizationRequest, opts *AuthorizationO
 // SetExtra sets the caller's extra parameters of an authorization request, in
 // alphabetical order. Reserved and blocked names are ignored.
 func (p *Params) SetExtra(extra url.Values, blocked ...string) {
+	// They may come from a request and be many, and Set looks at all others.
+	known := map[string]bool{}
+	for name := range p.All() {
+		known[name] = true
+	}
 	for _, name := range slices.Sorted(maps.Keys(extra)) {
-		if len(extra[name]) > 0 && !IsReservedAuthorizationParam(name) && !slices.Contains(blocked, name) {
+		switch {
+		case len(extra[name]) == 0 || IsReservedAuthorizationParam(name) || slices.Contains(blocked, name):
+		case known[name]:
 			p.Set(name, extra[name][0])
+		default:
+			p.Add(name, extra[name][0])
 		}
 	}
 }

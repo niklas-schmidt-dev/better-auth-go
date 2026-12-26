@@ -145,7 +145,7 @@ func (p *Plugin) persist(ctx context.Context, s *betterauth.SessionUser, c *chal
 	if err := p.auth.DB().Insert(ctx, &pk); err != nil {
 		return nil, nil, err
 	}
-	res := &RegistrationResult{Passkey: pk}
+	res := &RegistrationResult{Passkey: p.public(pk)}
 	if user == nil {
 		return res, nil, nil
 	}

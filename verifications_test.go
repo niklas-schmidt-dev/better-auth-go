@@ -167,7 +167,7 @@ func TestVerificationsPlainFallback(t *testing.T) {
 	t.Parallel()
 	forVerificationStores(t, func(t *testing.T, store verificationStore) {
 		srv, kv := store.server(t)
-		cfg := betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: sessionSharedDatabase{srv.DB().Driver()}}
+		cfg := betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: srv.Config().Database}
 		cfg.Verification.StoreInDatabase = store.stored
 		hashedIdentifiers(&cfg)
 		if kv != nil {

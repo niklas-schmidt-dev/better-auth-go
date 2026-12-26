@@ -2,13 +2,23 @@
   "track": "stable",
   "stable": {
     "version": "1.7.32",
-    "commit": "5ee18a9c2e01f481a444436ad7d6eee6181df87a"
+    "commit": "5ee18a9c2e01f481a444436ad7d6eee6181df87a",
+    "companions": {
+      "better-call": "1.4.6",
+      "@better-fetch/fetch": "1.3.3",
+      "@better-auth/utils": "0.5.3"
+    }
   },
   "beta": {
     "version": "1.8.0-beta.13",
     "commit": "d29ccd3e7d0958c5ed08644d052a63f3681756af",
     "extraPackages": [
       "@better-auth/ciba"
-    ]
+    ],
+    "companions": {
+      "better-call": "1.4.6",
+      "@better-fetch/fetch": "1.3.3",
+      "@better-auth/utils": "0.5.2"
+    }
   }
 }

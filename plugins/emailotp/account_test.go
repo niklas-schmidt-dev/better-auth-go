@@ -144,11 +144,16 @@ func TestResetPasswordFailures(t *testing.T) {
 
 // foldingDatabase finds addresses that only look alike, like a database whose
 // collation ignores accents.
-type foldingDatabase struct{ db.Driver }
+type foldingDatabase struct{ db.Opener }
 
-func (d foldingDatabase) Open(context.Context, db.OpenOptions) (db.Driver, error) { return d, nil }
+func (o foldingDatabase) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, error) {
+	d, err := o.Opener.Open(ctx, opts)
+	return foldingDriver{d}, err
+}
 
-func (d foldingDatabase) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
+type foldingDriver struct{ db.Driver }
+
+func (d foldingDriver) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 	if len(q.Where) != 1 || q.Where[0].Column == nil || q.Where[0].Column.Name != "email" {
 		return d.Driver.Select(ctx, q)
 	}
@@ -163,7 +168,7 @@ func (d foldingDatabase) Select(ctx context.Context, q *db.Select) (db.Rows, err
 func TestLookalikeAddress(t *testing.T) {
 	t.Parallel()
 	inner := betterauthtest.Options{NoTestUser: true}.New(t)
-	s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) { c.Database = foldingDatabase{inner.DB().Driver()} })
+	s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) { c.Database = foldingDatabase{inner.Config().Database} })
 	const email, lookalike = "user@example.com", "user@exámple.com"
 	s.signUp(t, email)
 	s.mails.Reset()

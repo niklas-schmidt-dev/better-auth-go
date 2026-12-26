@@ -87,7 +87,12 @@ jobs:
               case $issue in
                 "")
                   gh label create upstream --description "A new Better Auth release" --color 0e8a16 --force
-                  gh issue create --title "$title" --label upstream --body-file "$body" ;;
+                  url=$(gh issue create --title "$title" --label upstream --body-file "$body")
+                  # Its report starts at the tracked version, so it includes older ones.
+                  gh issue list --label upstream --state open --limit 500 --json number,title |
+                    jq --raw-output --arg channel "${title%%:*}: " --arg title "$title" \
+                      '.[] | select((.title | startswith($channel)) and .title != $title) | .number' |
+                    while read -r old; do gh issue close "$old" --comment "Replaced by $url"; done ;;
                 *" OPEN") gh issue edit "${issue% *}" --body-file "$body" ;;
                 *) echo "$title: issue ${issue% *} is closed" ;;
               esac

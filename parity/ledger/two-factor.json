@@ -41,7 +41,7 @@
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two factor > should generate backup codes", "go": "plugins/twofactor:TestBackupCodes"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two factor > should allow sign in with backup code", "go": "plugins/twofactor:TestBackupCodes"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two factor > should trust device", "go": "plugins/twofactor:TestTrustedDevice/default"},
-  {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two factor > should limit OTP verification attempts", "go": "plugins/twofactor:TestMessageCodes/plain"},
+  {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two factor > should limit OTP verification attempts", "go": "plugins/twofactor:TestDefaultAttempts"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "two factor > should disable two factor", "go": "plugins/twofactor:TestDisable"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "OTP-only enablement > should enable 2FA with OTP method", "go": "plugins/twofactor:TestEnableOTP/at_once"},
   {"file": "packages/better-auth/src/plugins/two-factor/two-factor.test.ts", "title": "OTP-only enablement > should only report OTP in twoFactorMethods at sign-in", "go": "plugins/twofactor:TestEnableOTP/at_once"},

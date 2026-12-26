@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"path"
@@ -22,6 +23,17 @@ type Case struct {
 	Line  int
 	// Skipped cases are disabled upstream.
 	Skipped bool
+	// Digest changes with the code of the case, but not with its comments and
+	// white space.
+	Digest uint64
+}
+
+// TestFile is a file with test cases.
+type TestFile struct {
+	Name  string
+	Cases []Case
+	// Setup is the digest of everything outside of the cases.
+	Setup uint64
 }
 
 // Full returns the title with its describe path.
@@ -31,7 +43,17 @@ func (c *Case) Full() string {
 
 // Cases reads all test cases of a checkout, ordered by file and line.
 func Cases(dir string) ([]Case, error) {
+	files, err := TestFiles(dir)
 	var cases []Case
+	for _, f := range files {
+		cases = append(cases, f.Cases...)
+	}
+	return cases, err
+}
+
+// TestFiles reads all files with test cases of a checkout, ordered by name.
+func TestFiles(dir string) ([]TestFile, error) {
+	var files []TestFile
 	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -55,10 +77,10 @@ func Cases(dir string) ([]Case, error) {
 		if err != nil {
 			return err
 		}
-		cases = append(cases, ExtractCases(file, string(src))...)
+		files = append(files, readTestFile(file, string(src)))
 		return nil
 	})
-	return cases, err
+	return files, err
 }
 
 // Adapter behavior is specified by suites that several test files run:
@@ -79,11 +101,36 @@ func isTestFile(file string) bool {
 }
 
 // ExtractCases finds the test cases in one file.
-func ExtractCases(file, src string) []Case {
+func ExtractCases(file, src string) []Case { return readTestFile(file, src).Cases }
+
+func readTestFile(file, src string) TestFile {
 	e := &extractor{file: file, src: src, tokens: lex(src)}
-	if isSuite(file) {
+	e.run()
+	setup := slices.Clone(e.tokens)
+	for i := len(e.ranges) - 1; i >= 0; i-- {
+		setup = slices.Delete(setup, e.ranges[i][0], e.ranges[i][1])
+	}
+	return TestFile{Name: file, Cases: e.cases, Setup: digest(setup)}
+}
+
+// digest hashes tokens. Formatters add and remove trailing commas.
+func digest(tokens []token) uint64 {
+	h := fnv.New64a()
+	for i, t := range tokens {
+		if t.is(",") && i+1 < len(tokens) && (tokens[i+1].is(")") || tokens[i+1].is("]") || tokens[i+1].is("}")) {
+			continue
+		}
+		h.Write([]byte{byte(t.kind)})
+		h.Write([]byte(t.text))
+		h.Write([]byte{0})
+	}
+	return h.Sum64()
+}
+
+func (e *extractor) run() {
+	if isSuite(e.file) {
 		e.suite(0, len(e.tokens))
-		return e.cases
+		return
 	}
 	e.scan(0, len(e.tokens), nil)
 	for i := 0; i+1 < len(e.tokens); i++ {
@@ -93,22 +140,25 @@ func ExtractCases(file, src string) []Case {
 			i = end
 		}
 	}
-	return e.cases
 }
 
 type extractor struct {
 	file, src string
 	tokens    []token
 	cases     []Case
+	ranges    [][2]int // the tokens of each case
 }
 
-func (e *extractor) add(at token, describes []string, title string, skipped bool) {
+// add records the case in the tokens from i to end.
+func (e *extractor) add(i, end int, describes []string, title string, skipped bool) {
+	e.ranges = append(e.ranges, [2]int{i, end})
 	e.cases = append(e.cases, Case{
 		File:    e.file,
 		Path:    slices.Clone(describes),
 		Title:   title,
-		Line:    1 + strings.Count(e.src[:at.start], "\n"),
+		Line:    1 + strings.Count(e.src[:e.tokens[i].start], "\n"),
 		Skipped: skipped,
+		Digest:  digest(e.tokens[i:end]),
 	})
 }
 
@@ -122,9 +172,24 @@ func (e *extractor) suite(from, to int) {
 		}
 		value := e.tokens[i+2]
 		if value.kind == identifier && value.text == "async" || value.is("{") && e.hasTest(i+2, to) {
-			e.add(t, nil, t.text, false)
+			end := e.member(i+2, to)
+			e.add(i, end, nil, t.text, false)
+			i = end - 1
 		}
 	}
+}
+
+// member returns the index after the value of an object member at i.
+func (e *extractor) member(i, to int) int {
+	for ; i < to; i++ {
+		switch t := e.tokens[i]; {
+		case t.is("("), t.is("["), t.is("{"):
+			i = e.match(i, to)
+		case t.is(","), t.is(")"), t.is("]"), t.is("}"):
+			return i
+		}
+	}
+	return to
 }
 
 // hasTest reports whether the object at open has a member named test.
@@ -165,7 +230,7 @@ func (e *extractor) scan(from, to int, describes []string) {
 		if block {
 			e.scan(open+1, end, append(slices.Clip(describes), title))
 		} else {
-			e.add(t, describes, title, skipped)
+			e.add(i, end+1, describes, title, skipped)
 		}
 		i = end
 	}

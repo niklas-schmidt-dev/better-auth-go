@@ -10,6 +10,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/bearer"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/captcha"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/cimd"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/customsession"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/deviceauthorization"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/electron"
@@ -21,6 +22,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/lastloginmethod"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/magiclink"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/mcp"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/multisession"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthpopup"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
@@ -34,6 +36,8 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/scim"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/siwe"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/stripe"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/stripe/stripeapi"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/username"
 )
@@ -79,6 +83,25 @@ var plugins = map[string]setup{
 			return scim.New(scim.Config{Managed: scim.ManagedConfig{Secret: "0123456789abcdef0123456789abcdef"}})
 		},
 	}},
+	"stripe": {
+		requires: func() []betterauth.Plugin {
+			return []betterauth.Plugin{organization.New(organization.Config{})}
+		},
+		configurations: map[string]func() betterauth.Plugin{
+			"default": func() betterauth.Plugin { return stripe.New(stripe.Config{Client: &stripeapi.Client{Key: "sk"}}) },
+			"subscriptions": func() betterauth.Plugin {
+				return stripe.New(stripe.Config{
+					Client: &stripeapi.Client{Key: "sk"}, Subscriptions: stripe.Subscriptions{Enabled: true},
+				})
+			},
+			"organization-customers": func() betterauth.Plugin {
+				return stripe.New(stripe.Config{
+					Client: &stripeapi.Client{Key: "sk"}, Subscriptions: stripe.Subscriptions{Enabled: true},
+					Organizations: stripe.Organizations{Enabled: true},
+				})
+			},
+		},
+	},
 	"generic-oauth": {configurations: map[string]func() betterauth.Plugin{
 		"default": func() betterauth.Plugin { return genericoauth.New() },
 	}},
@@ -91,6 +114,24 @@ var plugins = map[string]setup{
 			"default": func() betterauth.Plugin {
 				return oauthprovider.New(oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"})
 			},
+		},
+	},
+	"mcp": {
+		requires: func() []betterauth.Plugin { return []betterauth.Plugin{jwt.New(jwt.Config{})} },
+		configurations: map[string]func() betterauth.Plugin{
+			"default": func() betterauth.Plugin {
+				return mcp.New(mcp.Config{Resource: "https://api.example.com/mcp", Provider: oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"}})
+			},
+		},
+	},
+	"cimd": {
+		requires: func() []betterauth.Plugin {
+			return []betterauth.Plugin{
+				jwt.New(jwt.Config{}), oauthprovider.New(oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"}),
+			}
+		},
+		configurations: map[string]func() betterauth.Plugin{
+			"default": func() betterauth.Plugin { return cimd.New(cimd.Config{}) },
 		},
 	},
 	"oauth-proxy": {configurations: map[string]func() betterauth.Plugin{

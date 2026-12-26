@@ -12,6 +12,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Secondary storage. A server in another language may share it, so keys and
@@ -55,8 +56,15 @@ func (p *Plugin) copied(ctx context.Context, c *configuration, k *Key) (*Key, er
 	return k, p.cache(ctx, c, k)
 }
 
+// byHash compares what it finds. The hash is the key itself with
+// Config.DisableHashing, so "by-id:<id>" would lead to the entry of an id, which is
+// no secret. The equality of the database may also be looser than ours.
 func (p *Plugin) byHash(ctx context.Context, c *configuration, hash string) (*Key, error) {
-	return p.load(ctx, c, hashEntry(hash), db.Eq("key", hash))
+	k, err := p.load(ctx, c, hashEntry(hash), db.Eq("key", hash))
+	if err == nil && !secret.Equal(k.Hash, hash) {
+		return nil, db.ErrNotFound
+	}
+	return k, err
 }
 
 func (p *Plugin) byID(ctx context.Context, c *configuration, id string) (*Key, error) {

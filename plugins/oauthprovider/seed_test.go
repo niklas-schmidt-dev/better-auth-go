@@ -94,8 +94,8 @@ func TestSeedBeforeMigration(t *testing.T) {
 		s.database.on(nil)
 		s.works(t)
 	}
-	if os.Getenv("BETTERAUTH_TEST_DB") == "memory" {
-		return // it has no tables to create
+	if name := os.Getenv("BETTERAUTH_TEST_DB"); name == "memory" || name == "mongodb" {
+		return // they have no tables to create
 	}
 	var log logs
 	e := start(t, anyResource, options{noUser: true, server: log.use})

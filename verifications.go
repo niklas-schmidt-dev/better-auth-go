@@ -408,7 +408,8 @@ func (s *Verifications) waitForRelease(ctx context.Context, identifier string) e
 		switch {
 		case errors.Is(err, db.ErrNotFound):
 			return nil
-		case err != nil && ctx.Err() == nil:
+		// A driver may notice the deadline before the context does.
+		case err != nil && ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded):
 			return err
 		case err == nil && !v.ExpiresAt.After(time.Now()):
 			return s.Delete(ctx, identifier)

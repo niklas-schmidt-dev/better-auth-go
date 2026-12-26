@@ -375,6 +375,7 @@ func TestDomainTokenLookupFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond) // two values of one millisecond have no order
 	token := registerToken(t, owner, nil)
 	if now, err := s.Verifications.Get(t.Context(), "_better-auth-token-corp"); err != nil || now.Value != token || left.Value == token {
 		t.Errorf("token %q, now stored %+v, left %q, error %v", token, now, left.Value, err)

@@ -115,7 +115,7 @@ func TestDevice(t *testing.T) {
 	})
 	t.Run("tokens", func(t *testing.T) {
 		t.Parallel()
-		got := x.codes(t, c, form{"scope": "  openid   profile email ", "resource": api})
+		got := x.codes(t, c, form{"scope": "  openid\tprofile  email ", "resource": api})
 		if got.Interval != 2 || got.ExpiresIn != 300 {
 			t.Errorf("codes are %+v", got)
 		}
@@ -219,6 +219,8 @@ func TestDevice(t *testing.T) {
 		wantError(t, x.token(t, x.client(t), poll(code)), 400, "unauthorized_client", "")
 		// An empty client_id does not count, wherever it is.
 		decodeTokens(t, x.token(t, nil, poll(code, form{"client_id": "|" + c.ClientID})))
+		code = x.approved(t, c, form{"scope": "openid"})
+		decodeTokens(t, x.token(t, nil, poll(code, form{"client_id": c.ClientID + "|"})))
 	})
 	t.Run("not a session", func(t *testing.T) {
 		t.Parallel()

@@ -69,6 +69,34 @@ jobs:
           path: ${{ runner.temp }}/tests.json
           retention-days: 7
 
+  # The test job runs the server and the plugins on SQLite.
+  databases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [postgres, mysql, mongodb]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the database
+        run: docker compose up --detach --quiet-pull ${{ matrix.database }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Test
+        env:
+          BETTERAUTH_TEST_DB: ${{ matrix.database }}
+        run: |
+          docker compose up --detach --wait "$BETTERAUTH_TEST_DB"
+          eval "$(scripts/testdb.sh env | grep -i "TEST_$BETTERAUTH_TEST_DB=")"
+          # Without an address the tests would be skipped.
+          printenv "BETTERAUTH_TEST_${BETTERAUTH_TEST_DB^^}" > /dev/null
+          go test . ./plugins/...
+
   mssql:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -91,6 +119,7 @@ jobs:
           done
           eval "$(scripts/testdb.sh env | grep MSSQL)"
           go test -race -json ./adapters/mssql/... > "$RUNNER_TEMP/mssql.json" || { jq -r 'select(.Action == "output") | .Output' "$RUNNER_TEMP/mssql.json" | sed '/^$/d'; exit 1; }
+          BETTERAUTH_TEST_DB=mssql go test .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
@@ -190,5 +219,5 @@ jobs:
       - run: pnpm --dir upstream/extract typecheck
       - name: The manifest is what the published packages say
         run: |
-          upstream/extract/run.sh track
+          upstream/extract/run.sh
           git diff --exit-code upstream

@@ -123,5 +123,15 @@
     "scenario": "sso/a provider without keys",
     "where": "outgoing[0].headers.user-agent",
     "reason": "The JavaScript library that loads the keys of a provider names itself."
+  },
+  {
+    "scenario": "mcp/lifetime of client documents",
+    "where": "outgoing*.headers.pragma",
+    "reason": "The fetch function that the reference configuration uses as transport adds it to conditional requests by itself. Upstream's own transport for Node does not."
+  },
+  {
+    "scenario": "mcp/lifetime of client documents",
+    "where": "outgoing*.headers.cache-control",
+    "reason": "As above."
   }
 ]

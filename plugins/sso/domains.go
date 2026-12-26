@@ -41,8 +41,11 @@ func hostname(s string) string {
 	return s
 }
 
+// maxHostname is the length up to which a name is the domain of a provider.
+const maxHostname = 255
+
 func validHostname(s string) bool {
-	if s == "" || len(s) > 255 {
+	if s == "" || len(s) > maxHostname {
 		return false
 	}
 	for label := range strings.SplitSeq(s, ".") {
@@ -63,6 +66,7 @@ func validHostname(s string) bool {
 // that has to be verified.
 func domains(list string) []string {
 	var out []string
+	seen := map[string]bool{} // a request may hold a long list
 	for entry := range strings.SplitSeq(list, ",") {
 		if entry = js.TrimSpace(entry); entry == "" {
 			continue
@@ -71,7 +75,8 @@ func domains(list string) []string {
 		if host == "" {
 			return nil
 		}
-		if !slices.Contains(out, host) {
+		if !seen[host] {
+			seen[host] = true
 			out = append(out, host)
 		}
 	}

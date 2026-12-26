@@ -94,10 +94,12 @@ func (s *Accounts) Owner(ctx context.Context, key AccountKey) (*Account, *User, 
 	return acc, u, nil
 }
 
-// Update changes an account.
-func (s *Accounts) Update(ctx context.Context, id string, set db.Patch) (*Account, error) {
+// Update changes an account. The conditions in guard are checked atomically with
+// the write; if they do not hold the error is db.ErrNotFound, as for an unknown
+// id.
+func (s *Accounts) Update(ctx context.Context, id string, set db.Patch, guard ...db.Query) (*Account, error) {
 	return s.w.update(ctx, set, func(ctx context.Context, set db.Patch) (*Account, error) {
-		return s.a.conn.Update[Account](ctx, set, db.Eq("id", id))
+		return s.a.conn.Update[Account](ctx, set, append([]db.Query{db.Eq("id", id)}, guard...)...)
 	})
 }
 

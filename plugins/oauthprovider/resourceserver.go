@@ -56,6 +56,9 @@ func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTo
 			}
 		}
 	}
+	if c.Logger == nil {
+		c.Logger = p.auth.Logger()
+	}
 	return oauth.NewAccessTokenVerifier(c)
 }
 

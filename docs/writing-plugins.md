@@ -80,6 +80,10 @@ entries, err := p.auth.DB().Find[Entry](ctx, db.Eq("userId", id), db.OrderByDesc
 - `First`, `Update` and `Take` return `db.ErrNotFound` if nothing matches.
 - `Take` deletes a row and returns it. Of concurrent callers only one gets it,
   which is what single-use tokens need.
+- To read only some columns, use a second struct with the same `TableKey`, those
+  fields and ``_ struct{} `db:",partial"` ``.
+- `FirstJoin` loads a pair of rows. For lists, load the related rows with one more
+  `Find` and `db.In`.
 - `InTx` runs a function in a transaction. Use the context it passes to you. Mail
   and other effects outside the database belong in `db.AfterCommit`.
 
@@ -196,3 +200,14 @@ srv.Client().Get(t, "/login-history/list").Want(t, 401)
 
 It works inside `testing/synctest`, so a test can let a day pass. See
 [loginhistory_test.go](../examples/plugin/loginhistory/loginhistory_test.go).
+
+The tests use SQLite in memory. `BETTERAUTH_TEST_DB` runs them on another
+database: `memory`, `postgres`, `mysql`, `mssql` or `mongodb`, whose address is
+expected in `BETTERAUTH_TEST_POSTGRES` and so on. In this repository
+`scripts/testdb.sh` starts the servers and prints the variables:
+
+```sh
+scripts/testdb.sh up
+eval "$(scripts/testdb.sh env)"
+BETTERAUTH_TEST_DB=mongodb go test ./plugins/...
+```

@@ -582,6 +582,10 @@ func TestTableName(t *testing.T) {
 	if name := srv.Schema().Table("user").Column("twoFactorEnabled").Physical(); name != "second_factor" {
 		t.Errorf("column %s", name)
 	}
+	// The names are those of one server only.
+	if table := newServer(t, twofactor.Config{}).Schema().Table("twoFactor"); table.Name != "twoFactor" || table.Column("userId").Physical() != "userId" || table.Column("label") != nil {
+		t.Errorf("table of another server %+v", table)
+	}
 }
 
 func TestDeletedUser(t *testing.T) {

@@ -180,6 +180,10 @@ type AccessTokenConfig struct {
 	// ChallengeScopes are advertised to clients without a token. The default is
 	// Scopes.
 	ChallengeScopes []string
+	// ErrorBody replaces the JSON body of refused requests, for protocols with an
+	// error format of their own. The message says why a token was refused, or
+	// "Internal Server Error" if it could not be checked.
+	ErrorBody func(status int, message string) any
 	// Logger receives failures that are not the client's fault. The default is
 	// slog.Default.
 	Logger *slog.Logger
@@ -437,9 +441,13 @@ func (v *AccessTokenVerifier) WriteError(w http.ResponseWriter, r *http.Request,
 	} else {
 		v.cfg.Logger.ErrorContext(r.Context(), "access token could not be verified", "error", err)
 	}
+	var out any = answer
+	if v.cfg.ErrorBody != nil {
+		out = v.cfg.ErrorBody(status, answer.Message)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, answer)
+	_ = json.MarshalWrite(w, out)
 }
 
 // ChallengeOptions are the parts of a challenge that describe the resource.
@@ -487,14 +495,15 @@ func (e *TokenError) Challenge(authorization string, opts ChallengeOptions) stri
 	if len(metadata) == 0 {
 		metadata = []string{""}
 	}
+	scope := strings.Join(scopes, " ")
 	challenges := make([]string, len(metadata))
 	for i, u := range metadata {
-		challenges[i] = challengeValue(SchemeBearer,
-			"error", code,
-			"error_description", description,
-			"resource_metadata", u,
-			"scope", strings.Join(scopes, " "),
-		)
+		// The order has no meaning, but the two differ in Better Auth.
+		params := []string{"error", code, "error_description", description, "resource_metadata", u, "scope", scope}
+		if code == CodeInsufficientScope {
+			params = []string{"error", code, "scope", scope, "resource_metadata", u, "error_description", description}
+		}
+		challenges[i] = challengeValue(SchemeBearer, params...)
 	}
 	return strings.Join(challenges, ", ")
 }

@@ -119,6 +119,19 @@ test("the order of a list is a remark", () => {
 	assert.equal(differences[0]!.soft, true);
 });
 
+test("ciphertext is one random value with and without padding", () => {
+	const encrypted = (bytes: number) => {
+		const t = trace() as any;
+		const xml = `<Response><EncryptedAssertion><CipherValue>${randomBytes(bytes).toString("base64")}</CipherValue></EncryptedAssertion></Response>`;
+		t.steps[0].request.body = { SAMLResponse: Buffer.from(xml).toString("base64") };
+		return t as Trace;
+	};
+	for (const bytes of [4041, 4042, 4043, 200]) {
+		for (let i = 0; i < 20; i++) assert.deepEqual(compareTraces(encrypted(bytes), encrypted(bytes)), [], `${bytes} bytes`);
+		assert.equal(compareTraces(encrypted(bytes), encrypted(bytes + 3)).length, 1, "another size");
+	}
+});
+
 test("words are not random values", () => {
 	for (const word of ["EMAIL_PASSWORD_SIGN_UP_DISABLED", "requestPasswordResetCallback", "organization", "urn:ietf:params", "get-full-organization", "INVALID_CALLBACK_URL", "newUserCallbackURL"]) assert.equal(isRandom(word), false, word);
 	assert.notDeepEqual(compareTraces({ ...trace(), outbox: ["USER_ALREADY_EXISTS"] }, { ...trace(), outbox: ["USER_ALREADY_MISSING".slice(0, 19)] }), []);

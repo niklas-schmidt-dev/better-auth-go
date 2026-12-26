@@ -274,8 +274,10 @@ type CookieCache struct {
 	Strategy CacheStrategy
 	// Refresh renews the cookie without a database. RefreshAge is the
 	// remaining lifetime at which it does; the default is a fifth of MaxAge.
-	// It only applies to stateless servers.
+	// It only applies to stateless servers and is on for them unless NoRefresh
+	// is set, which ends sessions MaxAge after the last sign-in or change.
 	Refresh    bool
+	NoRefresh  bool
 	RefreshAge time.Duration
 	// Version invalidates all cached sessions when it changes. VersionFunc
 	// computes it per session.

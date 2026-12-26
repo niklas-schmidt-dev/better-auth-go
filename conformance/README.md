@@ -139,10 +139,12 @@ of the comparison:
 | `anonymous` | `link-account`: `from`, `to` |
 | `organization*` | `invitation`: `id`, `to`, `role`, `organization`, `inviter`; `organization-full` also reports its hooks |
 | `device-authorization`, `oauth-device` | `device-request`: `clientId`, `scope` |
+| `cimd` | `client-created`: `clientId`, `name`; `client-refreshed`: also `before` |
 | `siwe` | `siwe-verify`: the arguments of `verifyMessage`. The signature `valid` is valid |
 | `sso*` | `sso-provision`: `email`, `provider` |
 | `scim` | `scim-projection`: `user`, `active`, `sources`, `grants` |
 | `stripe*` | `stripe-customer`, `stripe-event`, `subscription-*` |
+| `stripe-options` | also `stripe-organization-customer`, `trial-*`, and `authorize`: `action`, `own` |
 
 ### The Go server
 

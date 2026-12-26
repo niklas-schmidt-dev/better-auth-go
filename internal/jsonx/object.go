@@ -1,6 +1,7 @@
 package jsonx
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"fmt"
 	"iter"
@@ -20,6 +21,9 @@ type Object struct {
 	members []member
 	indexes int            // leading members named like an array index
 	lookup  map[string]int // position by name, for objects beyond scanLimit
+	// unsorted says that a large object has array indexes behind other members.
+	// To put each in its place at once would take quadratic time.
+	unsorted bool
 }
 
 type member struct {
@@ -67,14 +71,27 @@ func (o *Object) Set(name string, value any) {
 		o.members[i].value = value
 		return
 	}
-	index, ok := arrayIndex(name)
-	if !ok {
-		if o.lookup != nil {
-			o.lookup[name] = len(o.members)
-		}
-		o.members = append(o.members, member{name, value})
+	index, isIndex := arrayIndex(name)
+	switch {
+	case !isIndex || o.unsorted:
+	case o.indexes == len(o.members) && o.above(index) == o.indexes:
+		o.indexes++
+	case len(o.members) <= scanLimit:
+		o.members = slices.Insert(o.members, o.above(index), member{name, value})
+		o.indexes++
+		o.lookup = nil
 		return
+	default:
+		o.unsorted = true
 	}
+	if o.lookup != nil {
+		o.lookup[name] = len(o.members)
+	}
+	o.members = append(o.members, member{name, value})
+}
+
+// above returns the position of the first array index greater than index.
+func (o *Object) above(index uint64) int {
 	at, _ := slices.BinarySearchFunc(o.members[:o.indexes], index, func(m member, index uint64) int {
 		other, _ := arrayIndex(m.name)
 		if other < index {
@@ -82,13 +99,38 @@ func (o *Object) Set(name string, value any) {
 		}
 		return 1
 	})
-	o.members = slices.Insert(o.members, at, member{name, value})
-	o.indexes++
-	o.lookup = nil
+	return at
+}
+
+// sort moves the array indexes of an unsorted object to the front.
+func (o *Object) sort() {
+	if !o.unsorted {
+		return
+	}
+	type indexed struct {
+		index uint64
+		member
+	}
+	var front []indexed
+	var rest []member
+	for _, m := range o.members {
+		if index, ok := arrayIndex(m.name); ok {
+			front = append(front, indexed{index, m})
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	slices.SortFunc(front, func(a, b indexed) int { return cmp.Compare(a.index, b.index) })
+	members := make([]member, 0, len(o.members))
+	for _, m := range front {
+		members = append(members, m.member)
+	}
+	o.members, o.indexes, o.lookup, o.unsorted = append(members, rest...), len(front), nil, false
 }
 
 // Delete removes a member if it exists.
 func (o *Object) Delete(name string) {
+	o.sort()
 	i := o.find(name)
 	if i < 0 {
 		return
@@ -102,12 +144,14 @@ func (o *Object) Delete(name string) {
 
 // Clone returns a copy that shares the member values.
 func (o *Object) Clone() *Object {
+	o.sort()
 	return &Object{members: slices.Clone(o.members), indexes: o.indexes}
 }
 
 // All iterates over the members in order.
 func (o *Object) All() iter.Seq2[string, any] {
 	return func(yield func(string, any) bool) {
+		o.sort()
 		for _, m := range o.members {
 			if !yield(m.name, m.value) {
 				return
@@ -208,6 +252,7 @@ func appendValue(dst []byte, v any) ([]byte, error) {
 		if v == nil {
 			return append(dst, "null"...), nil
 		}
+		v.sort()
 		dst = append(dst, '{')
 		for i, m := range v.members {
 			if i > 0 {

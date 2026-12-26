@@ -14,8 +14,6 @@ import (
 // caselessDriver compares like the default collations of MySQL and SQL Server.
 type caselessDriver struct{ db.Driver }
 
-func (d caselessDriver) Open(context.Context, db.OpenOptions) (db.Driver, error) { return d, nil }
-
 func (d caselessDriver) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 	c := *q
 	c.Where = slices.Clone(q.Where)
@@ -33,7 +31,8 @@ func TestAccountKeyCase(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
 	auth, err := betterauth.New(t.Context(), betterauth.Config{
-		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: caselessDriver{srv.DB().Driver()},
+		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret,
+		Database: wrappedDatabase{srv.Config().Database, func(d db.Driver) db.Driver { return caselessDriver{d} }},
 	})
 	if err != nil {
 		t.Fatal(err)

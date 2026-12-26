@@ -188,6 +188,7 @@ func TestSwallowedError(t *testing.T) {
 func TestTransientErrorRunsAgain(t *testing.T) {
 	t.Parallel()
 	w := watch(t, true)
+	w.ready(t)
 	conn, err := db.NewConn(w, w.schema, db.ConnOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +200,46 @@ func TestTransientErrorRunsAgain(t *testing.T) {
 		return conn.Insert(ctx, &person{Email: "a"})
 	}); err != nil || attempts != 2 {
 		t.Errorf("%d attempts, %v", attempts, err)
+	}
+}
+
+// The server ends reads while a collection or an index is created.
+func TestKilledRead(t *testing.T) {
+	t.Parallel()
+	w := watch(t, true)
+	w.ready(t)
+	conn, err := db.NewConn(w, w.schema, db.ConnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &person{Email: "a"}
+	if err := conn.Insert(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	w.fail(&fault{command: "find", times: 2, reply: serverError(175)})
+	w.fail(&fault{command: "aggregate", times: 2, reply: serverError(175)})
+	if got, err := conn.First[person](t.Context(), db.Eq("id", p.ID)); err != nil || got.Email != "a" {
+		t.Errorf("first %+v, %v", got, err)
+	}
+	if n, err := conn.Count[person](t.Context(), db.Eq("email", "a")); err != nil || n != 1 {
+		t.Errorf("count %d, %v", n, err)
+	}
+	attempts := 0
+	w.fail(&fault{command: "find", times: 1, reply: serverError(175)})
+	if err := conn.InTx(t.Context(), func(ctx context.Context) error {
+		attempts++
+		_, err := conn.First[person](ctx, db.Eq("id", p.ID))
+		return err
+	}); err != nil || attempts != 2 {
+		t.Errorf("%d attempts of the transaction, %v", attempts, err)
+	}
+	w.fail(&fault{command: "find", reply: serverError(175)})
+	w.fail(&fault{command: "update", times: 1, reply: serverError(175)})
+	if _, err := conn.First[person](t.Context()); !isServerError(err, 175) {
+		t.Errorf("a read that never works: %v", err)
+	}
+	if _, err := conn.UpdateAll[person](t.Context(), db.Patch{"name": "x"}, db.Eq("id", p.ID)); !isServerError(err, 175) {
+		t.Errorf("a write is repeated: %v", err)
 	}
 }
 

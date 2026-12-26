@@ -57,7 +57,8 @@ type TraceFunc func(ctx context.Context, op Operation) (context.Context, func(er
 // Operation describes a statement to a [TraceFunc].
 type Operation struct {
 	// Name is the name Better Auth's tracing uses: "create", "findOne",
-	// "findMany", "count", "update", "updateMany", "deleteMany", "consumeOne".
+	// "findMany", "count", "update", "updateMany", "delete", "deleteMany",
+	// "consumeOne".
 	Name string
 	// Table is the physical table name.
 	Table string
@@ -485,6 +486,9 @@ func (c *Conn) insertModel[T Model](ctx context.Context, v *T, keep bool) error 
 }
 
 func (c *Conn) insert(ctx context.Context, m *mapping, v reflect.Value, keep bool) error {
+	if m.partial {
+		return fmt.Errorf("%w: insert of the partial model %s", ErrInvalidQuery, m.typ)
+	}
 	var given Values
 	if m.extraAt != nil {
 		given = v.FieldByIndex(m.extraAt).Interface().(Values)
@@ -679,8 +683,7 @@ func (m *mapping) assigns(set Patch) ([]Assign, error) {
 			return nil, &ColumnError{m.table.Key, name, fmt.Errorf("%w: ids do not change", ErrInvalidValue)}
 		}
 	}
-	for _, i := range m.order {
-		col := m.columns[i]
+	for _, col := range m.table.Columns { // also those a partial model leaves out
 		fail := func(err error) ([]Assign, error) { return nil, &ColumnError{m.table.Key, col.Name, err} }
 		v, ok := set[col.Name]
 		if ok {
@@ -816,12 +819,21 @@ func (c *Conn) Delete[T Model](ctx context.Context, where ...Query) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	ctx, s, err := c.start(ctx, "deleteMany", m.table)
+	op := "deleteMany"
+	if slices.ContainsFunc(conds, atMostOne) {
+		op = "delete"
+	}
+	ctx, s, err := c.start(ctx, op, m.table)
 	if err != nil {
 		return 0, err
 	}
 	_, n, err := s.d.Delete(ctx, &Delete{Table: m.table, Where: conds})
 	return int(n), s.end(err)
+}
+
+// atMostOne reports whether a condition names a single row.
+func atMostOne(c Cond) bool {
+	return c.Column != nil && c.Op == OpEq && c.Value != nil && !c.Fold && (c.Column.Name == "id" || c.Column.Unique)
 }
 
 // Take removes one matching row and returns it, or [ErrNotFound]. Concurrent

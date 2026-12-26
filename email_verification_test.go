@@ -108,26 +108,28 @@ func TestSendVerificationEmail(t *testing.T) {
 	})
 	t.Run("signed in", func(t *testing.T) {
 		t.Parallel()
-		srv, mails := emailServer(t)
-		browser := srv.SignedIn(t)
-		callbackURL := "http://localhost:3000/app?redirect=/dashboard&tab=settings"
-		start := time.Now()
-		browser.Post(t, "/send-verification-email", map[string]any{"email": strings.ToUpper(user.Email), "callbackURL": callbackURL}).Want(t, http.StatusOK)
-		if time.Since(start) > 400*time.Millisecond {
-			t.Error("a signed-in user has to wait")
-		}
-		m := mails.Last(t)
-		link, err := url.Parse(m.URL)
-		if err != nil || link.Query().Get("callbackURL") != callbackURL || link.Query().Get("token") != m.Token || m.User.Email != user.Email {
-			t.Errorf("mail %+v, %v", m, err)
-		}
-		browser.Post(t, "/send-verification-email", in("other@test.com")).WantError(t, http.StatusBadRequest, betterauth.ErrEmailMismatch)
-		browser.Post(t, "/send-verification-email", in("nobody")).WantError(t, http.StatusBadRequest, betterauth.ErrValidationError)
-		browser.Open(t, m.URL).Want(t, http.StatusFound)
-		browser.Post(t, "/send-verification-email", in(user.Email)).WantError(t, http.StatusBadRequest, betterauth.ErrEmailAlreadyVerified)
-		if mails.Len() != 1 {
-			t.Errorf("%d mails", mails.Len())
-		}
+		synctest.Test(t, func(t *testing.T) {
+			srv, mails := emailServer(t)
+			browser := srv.SignedIn(t)
+			callbackURL := "http://localhost:3000/app?redirect=/dashboard&tab=settings"
+			start := time.Now()
+			browser.Post(t, "/send-verification-email", map[string]any{"email": strings.ToUpper(user.Email), "callbackURL": callbackURL}).Want(t, http.StatusOK)
+			if took := time.Since(start); took > 400*time.Millisecond {
+				t.Errorf("a signed-in user has to wait %v", took)
+			}
+			m := mails.Last(t)
+			link, err := url.Parse(m.URL)
+			if err != nil || link.Query().Get("callbackURL") != callbackURL || link.Query().Get("token") != m.Token || m.User.Email != user.Email {
+				t.Errorf("mail %+v, %v", m, err)
+			}
+			browser.Post(t, "/send-verification-email", in("other@test.com")).WantError(t, http.StatusBadRequest, betterauth.ErrEmailMismatch)
+			browser.Post(t, "/send-verification-email", in("nobody")).WantError(t, http.StatusBadRequest, betterauth.ErrValidationError)
+			browser.Open(t, m.URL).Want(t, http.StatusFound)
+			browser.Post(t, "/send-verification-email", in(user.Email)).WantError(t, http.StatusBadRequest, betterauth.ErrEmailAlreadyVerified)
+			if mails.Len() != 1 {
+				t.Errorf("%d mails", mails.Len())
+			}
+		})
 	})
 	t.Run("without a sender", func(t *testing.T) {
 		t.Parallel()

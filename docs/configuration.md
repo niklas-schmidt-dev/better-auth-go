@@ -123,7 +123,7 @@ auth, err := betterauth.New(ctx, betterauth.Config{
 | `session.cookieCache.enabled` | `Session.CookieCache.Enabled` | off; on if stateless | |
 | `session.cookieCache.maxAge` | `Session.CookieCache.MaxAge` | 5 minutes; `Session.ExpiresIn` if stateless | |
 | `session.cookieCache.strategy` | `Session.CookieCache.Strategy` | `CacheCompact`; `CacheJWE` if stateless | `CacheCompact`, `CacheJWT` or `CacheJWE`. |
-| `session.cookieCache.refreshCache` | `Session.CookieCache.Refresh` | off; on if stateless | Ignored with a database or secondary storage. |
+| `session.cookieCache.refreshCache` | `Session.CookieCache.Refresh`, `Session.CookieCache.NoRefresh` | off; on if stateless | Ignored with a database or secondary storage. `NoRefresh` turns it off for a stateless server. |
 | `session.cookieCache.refreshCache.updateAge` | `Session.CookieCache.RefreshAge` | a fifth of `MaxAge` | |
 | `session.cookieCache.version` (string) | `Session.CookieCache.Version` | `"1"` | |
 | `session.cookieCache.version` (function) | `Session.CookieCache.VersionFunc` | none | |

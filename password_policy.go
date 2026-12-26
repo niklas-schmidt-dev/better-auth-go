@@ -68,7 +68,27 @@ func (a *Auth) ConfirmPassword(ctx context.Context, userID, password string) err
 	if !ok {
 		return ErrInvalidPassword.With(http.StatusBadRequest)
 	}
+	if r, ok := RequestFrom(ctx); ok {
+		r.SetValue(confirmedKey{userID}, hash)
+	}
 	return nil
+}
+
+// confirmedKey stores the hash that belongs to the password a user has confirmed.
+type confirmedKey struct{ userID string }
+
+// keepSession ends a session that began with the password behind hash if that has
+// been replaced since. Checking a password takes long enough for a reset to come
+// in between, which could not end a session that did not exist yet.
+func (a *Auth) keepSession(ctx context.Context, s *Session, hash string) error {
+	current, err := a.passwordHash(ctx, s.UserID)
+	if err == nil && current == hash {
+		return nil
+	}
+	if err == nil {
+		err = ErrInvalidPassword.With(http.StatusBadRequest)
+	}
+	return errors.Join(err, a.Sessions.Delete(ctx, s.Token))
 }
 
 // NeedsPassword reports whether a user has to confirm an operation with a

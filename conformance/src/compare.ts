@@ -329,6 +329,7 @@ const show = (cookie: SetCookie) => `${cookie.name}=${cookie.value}${Object.entr
 type Part = { kind: "literal" | "date" | "jwt" | "base64" | "run" | "digits"; text: string };
 
 function split(text: string): Part[] {
+	if (isCiphertext(text)) return [{ kind: "base64", text }];
 	const parts: Part[] = [];
 	let at = 0;
 	for (const match of text.matchAll(token)) {
@@ -341,6 +342,18 @@ function split(text: string): Part[] {
 	return parts;
 }
 
+/** Whether all of text is long random base64. Without padding, which a third of
+ * all lengths do not need, only the statistics tell it from a path. */
+function isCiphertext(text: string): boolean {
+	return text.length >= 200 && text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(text) && caseChanges(text) >= text.length * 0.35;
+}
+
+function caseChanges(text: string): number {
+	let changes = 0;
+	for (let i = 1; i < text.length; i++) if (/[A-Z]/.test(text[i]!) !== /[A-Z]/.test(text[i - 1]!)) changes++;
+	return changes;
+}
+
 /** Whether text looks generated rather than written. */
 export function isRandom(text: string): boolean {
 	if (/^\d+$/.test(text)) return true;
@@ -350,9 +363,7 @@ export function isRandom(text: string): boolean {
 	if (text.length >= 16 && digits && (upper || lower)) return true;
 	if (text.length < 16) return digits && upper && lower;
 	// Words in camelCase change case about twice per word.
-	let changes = 0;
-	for (let i = 1; i < text.length; i++) if (/[A-Z]/.test(text[i]!) !== /[A-Z]/.test(text[i - 1]!)) changes++;
-	return upper && lower && changes >= text.length * (text.length < 24 ? 0.35 : 0.25);
+	return upper && lower && caseChanges(text) >= text.length * (text.length < 24 ? 0.35 : 0.25);
 }
 
 /** The alphabet as far as a sample of this length proves it. */

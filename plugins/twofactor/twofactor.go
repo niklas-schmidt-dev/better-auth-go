@@ -411,6 +411,8 @@ func storedSession(ctx context.Context, r *betterauth.Request) (*betterauth.Sess
 	return r.AuthenticateStored(ctx)
 }
 
+var errUnauthorized = &betterauth.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "Unauthorized"}
+
 // requireStoredSession is storedSession behind RequireSession.
 func requireStoredSession(ctx context.Context, r *betterauth.Request) (*betterauth.SessionUser, error) {
 	s, err := storedSession(ctx, r)
@@ -418,7 +420,7 @@ func requireStoredSession(ctx context.Context, r *betterauth.Request) (*betterau
 		return nil, err
 	}
 	if s == nil {
-		return nil, &betterauth.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "Unauthorized"}
+		return nil, errUnauthorized
 	}
 	return s, nil
 }

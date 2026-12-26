@@ -306,7 +306,7 @@ func parseURL(input string, base *URL) (*URL, error) {
 		u.Hostname, u.Port, u.hasHost = base.Hostname, base.Port, base.hasHost
 	}
 
-	var buf []byte
+	var buf, user, pass []byte
 	atSign, password, brackets := false, false, false
 	state := stateSchemeStart
 	for i := 0; ; i++ {
@@ -460,7 +460,6 @@ func parseURL(input string, base *URL) (*URL, error) {
 					buf = append([]byte("%40"), buf...)
 				}
 				atSign = true
-				user, pass := []byte(u.Username), []byte(u.Password)
 				for _, b := range buf {
 					switch {
 					case b == ':' && !password:
@@ -471,12 +470,12 @@ func parseURL(input string, base *URL) (*URL, error) {
 						user = appendEncoded(user, b, userinfoSet)
 					}
 				}
-				u.Username, u.Password = string(user), string(pass)
 				buf = buf[:0]
 			case c == eof || slash || c == '?' || c == '#':
 				if atSign && len(buf) == 0 {
 					return nil, ErrInvalidURL
 				}
+				u.Username, u.Password = string(user), string(pass)
 				i -= len(buf) + 1
 				buf = buf[:0]
 				state = stateHost

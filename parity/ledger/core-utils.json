@@ -232,5 +232,9 @@
   {"file": "packages/core/src/instrumentation/pure.test.ts", "title": "propagates async rejections", "skip": "runtime-specific: the Workers entry point"},
   {"file": "packages/core/src/instrumentation/pure.test.ts", "title": "does not load `@opentelemetry/api` at runtime", "skip": "runtime-specific: the Workers entry point"},
   {"file": "packages/core/src/instrumentation/pure.test.ts", "title": "does not export symbols beyond the public surface of ./index", "skip": "runtime-specific: the Workers entry point"},
-  {"file": "packages/core/src/instrumentation/pure.test.ts", "title": "routes workerd package imports to the pure instrumentation entry", "skip": "runtime-specific: the Workers entry point"}
+  {"file": "packages/core/src/instrumentation/pure.test.ts", "title": "routes workerd package imports to the pure instrumentation entry", "skip": "runtime-specific: the Workers entry point"},
+  {"file": "packages/core/src/async_hooks/index.test.ts", "title": "uses builtin lookup when reading dynamic module exports would fail", "skip": "runtime-specific: AsyncLocalStorage, Go passes a context.Context"},
+  {"file": "packages/core/src/async_hooks/index.test.ts", "title": "uses dynamic import when builtin lookup throws", "skip": "runtime-specific: AsyncLocalStorage, Go passes a context.Context"},
+  {"file": "packages/core/src/async_hooks/pure.index.test.ts", "title": "uses the runtime builtin so overlapping callbacks keep their own stores", "skip": "runtime-specific: AsyncLocalStorage, Go passes a context.Context"},
+  {"file": "packages/core/src/types/database.test.ts", "title": "accepts Cloudflare's D1 database type", "skip": "type-level: the type of Cloudflare's D1 binding"}
 ]

@@ -277,13 +277,18 @@ func (a *Auth) changePassword(ctx context.Context, r *Request, in *ChangePasswor
 				return err
 			}
 		}
-		if _, err := a.Accounts.Update(ctx, account.ID, db.Patch{"password": hash}); unlessCanceled(err) != nil {
+		// The guard keeps a password that was reset while the current one was
+		// checked, or whoever knows the old one could take the account back.
+		_, err := a.Accounts.Update(ctx, account.ID, db.Patch{"password": hash}, db.Eq("password", *account.Password))
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrInvalidPassword.With(http.StatusBadRequest)
+		}
+		if unlessCanceled(err) != nil {
 			return err
 		}
 		if !in.RevokeOtherSessions {
 			return nil
 		}
-		var err error
 		session, err = a.Sessions.Create(ctx, CreateSession{UserID: user.ID})
 		if errors.Is(err, ErrCancelWrite) {
 			return ErrFailedToGetSession.With(http.StatusInternalServerError)

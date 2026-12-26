@@ -68,6 +68,9 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 		return nil, err
 	}
 	session, err := r.SignIn(ctx, user, in.RememberMe != nil && !*in.RememberMe)
+	if errors.Is(err, betterauth.ErrInvalidPassword) {
+		return nil, denied
+	}
 	if err != nil {
 		return nil, err
 	}

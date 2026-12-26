@@ -981,6 +981,28 @@ func TestTable(t *testing.T) {
 	}
 }
 
+func TestHiddenColumn(t *testing.T) {
+	t.Parallel()
+	srv, _ := newServer(t, passkey.Config{Table: db.TableOptions{Extra: []*db.Column{
+		{Name: "risk", Kind: db.KindString, Nullable: true, Hidden: true, Default: func() any { return "secret-score" }},
+	}}})
+	c := srv.SignedIn(t)
+	registered := verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{})).Want(t, 200)
+	id := registered.Decode[passkey.Passkey](t).ID
+	for name, r := range map[string]*betterauthtest.Reply{
+		"registration": registered,
+		"list":         c.Get(t, "/passkey/list-user-passkeys").Want(t, 200),
+		"update":       c.Post(t, "/passkey/update-passkey", object{"id": id, "name": "x"}).Want(t, 200),
+	} {
+		if strings.Contains(string(r.Body), "risk") || strings.Contains(string(r.Body), "secret-score") {
+			t.Errorf("%s: %s", name, r.Body)
+		}
+	}
+	if got := stored(t, srv)[0].Extra["risk"]; got != "secret-score" {
+		t.Errorf("stored %v", got)
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]passkey.Config{

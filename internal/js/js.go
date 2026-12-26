@@ -58,16 +58,7 @@ func ParseNumber(s string) float64 {
 	}
 	if len(s) > 2 && s[0] == '0' {
 		if base := radix(s[1]); base != 0 {
-			digits := s[2:]
-			if strings.ContainsAny(digits, "+-_") {
-				return math.NaN()
-			}
-			n, ok := new(big.Int).SetString(digits, base)
-			if !ok {
-				return math.NaN()
-			}
-			f, _ := new(big.Float).SetInt(n).Float64()
-			return f
+			return integer(s[2:], base)
 		}
 	}
 	switch s {
@@ -145,23 +136,39 @@ func ParseInt(s string) float64 {
 		base, s = 16, s[2:]
 	}
 	end := 0
-	for end < len(s) && isDigit(s[end], base) {
+	for end < len(s) && digit(s[end]) < base {
 		end++
 	}
-	if end == 0 {
-		return math.NaN()
-	}
-	n, _ := new(big.Int).SetString(s[:end], base)
-	f, _ := new(big.Float).SetInt(n).Float64()
-	return sign * f
+	return sign * integer(s[:end], base)
 }
 
-func isDigit(c byte, base int) bool {
-	if c >= '0' && c <= '9' {
-		return true
+// maxDigits is more than the largest finite float64 has in any base.
+const maxDigits = 1100
+
+// integer returns the number that digits stand for, or NaN if they are none. It
+// does not look at more of them than matter, since the input may be as long as
+// the body of a request.
+func integer(digits string, base int) float64 {
+	if digits == "" || strings.ContainsFunc(digits, func(r rune) bool { return r >= utf8.RuneSelf || digit(byte(r)) >= base }) {
+		return math.NaN()
 	}
-	c |= 0x20
-	return base == 16 && c >= 'a' && c <= 'f'
+	if digits = strings.TrimLeft(digits, "0"); len(digits) > maxDigits {
+		return math.Inf(1)
+	}
+	n, _ := new(big.Int).SetString("0"+digits, base)
+	f, _ := new(big.Float).SetInt(n).Float64()
+	return f
+}
+
+// digit returns the value of a hexadecimal digit, or a larger number.
+func digit(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c|0x20 >= 'a' && c|0x20 <= 'f':
+		return int(c|0x20-'a') + 10
+	}
+	return math.MaxInt
 }
 
 // isSpace reports whether r is white space or a line terminator.
@@ -246,17 +253,26 @@ func String(v any) string {
 		return FormatTime(v)
 	case []any:
 		var b strings.Builder
-		for i, e := range v {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			if e != nil {
-				b.WriteString(String(e))
-			}
-		}
+		writeList(&b, v)
 		return b.String()
 	}
 	return "[object Object]"
+}
+
+// writeList copies every text once, however deep it is nested.
+func writeList(b *strings.Builder, list []any) {
+	for i, e := range list {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		switch e := e.(type) {
+		case nil:
+		case []any:
+			writeList(b, e)
+		default:
+			b.WriteString(String(e))
+		}
+	}
 }
 
 // Number is Number(v).

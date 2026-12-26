@@ -104,6 +104,8 @@ func TestTableOfPanics(t *testing.T) {
 		"default":           func() { db.TableOf[bad8]() },
 		"needs a time":      func() { db.TableOf[bad9]() },
 		"of type db.Values": func() { db.TableOf[bad10]() },
+		"no extra columns":  func() { db.TableOf[bad11]() },
+		"is partial":        func() { db.TableOf[contact]() },
 	} {
 		func() {
 			defer func() {
@@ -118,6 +120,10 @@ func TestTableOfPanics(t *testing.T) {
 }
 
 type (
+	bad11 struct {
+		_     struct{}  `db:",partial"`
+		Extra db.Values `db:",extra"`
+	}
 	bad1 struct {
 		A string `db:"a,uniq"`
 	}
@@ -161,6 +167,7 @@ func (bad7) TableKey() string   { return "bad" }
 func (bad8) TableKey() string   { return "bad" }
 func (bad9) TableKey() string   { return "bad" }
 func (bad10) TableKey() string  { return "bad" }
+func (bad11) TableKey() string  { return "bad" }
 
 func TestFieldTypes(t *testing.T) {
 	t.Parallel()

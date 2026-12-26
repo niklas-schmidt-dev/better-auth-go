@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -439,6 +440,27 @@ func (b *BodyWithRule) Validate() error {
 		return bind.Invalid("nick is missing", "nick")
 	}
 	return nil
+}
+
+// The input is decoded before anybody asks who sent it, so a body full of unknown
+// members must not take more than linear time.
+func TestManyUnknownMembers(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		_ struct{} `check:"strict"`
+	}
+	body := map[string]any{}
+	for i := range 150_000 {
+		body[strconv.Itoa(i)] = nil
+	}
+	start := time.Now()
+	_, err := bind.MustFor[input]().Decode(bind.Source{Body: body, HasBody: true})
+	if err == nil || !strings.HasPrefix(err.Error(), `[body] Unrecognized keys: "0", "1", "10", `) {
+		t.Errorf("%.80v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("%d members took %v", len(body), took)
+	}
 }
 
 // The rule of an embedded body runs with its other checks, also if the input reads

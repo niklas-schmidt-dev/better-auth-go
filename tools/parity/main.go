@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string, out io.Writer) (ok bool, err error)
 	if len(cases) == 0 {
 		return false, fmt.Errorf("%s contains no test cases", *dir)
 	}
-	scope, err := loadScope(filepath.Join(root, "parity", "scope.json"))
+	scope, err := loadScope(root)
 	if err != nil {
 		return false, err
 	}

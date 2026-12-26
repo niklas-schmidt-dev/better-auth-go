@@ -474,8 +474,6 @@ type brokenSessions struct {
 	err error
 }
 
-func (d brokenSessions) Open(context.Context, db.OpenOptions) (db.Driver, error) { return d, nil }
-
 func (d brokenSessions) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 	if q.Table.Key == "session" {
 		return nil, d.err
@@ -489,8 +487,8 @@ func TestSessionStoreFailure(t *testing.T) {
 	browser := srv.SignedIn(t)
 	cause := errors.New("private store details")
 	broken, err := betterauth.New(t.Context(), betterauth.Config{
-		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: brokenSessions{srv.DB().Driver(), cause},
-		Logger: srv.Logger(),
+		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Logger: srv.Logger(),
+		Database: wrappedDatabase{srv.Config().Database, func(d db.Driver) db.Driver { return brokenSessions{d, cause} }},
 	})
 	if err != nil {
 		t.Fatal(err)

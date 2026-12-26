@@ -352,10 +352,13 @@ func tables() []*db.Table {
 // splitScopes splits a scope parameter at single spaces, as stored grants were.
 func splitScopes(s string) []string { return strings.Split(s, " ") }
 
+// unique returns the values without repetitions. Requests hold long lists.
 func unique[S ~[]E, E comparable](list S) S {
 	var out S
+	seen := make(map[E]bool, len(list))
 	for _, v := range list {
-		if !slices.Contains(out, v) {
+		if !seen[v] {
+			seen[v] = true
 			out = append(out, v)
 		}
 	}

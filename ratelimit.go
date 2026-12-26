@@ -16,6 +16,7 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Limiter counts requests. Allow counts one request for key and reports whether
@@ -199,6 +200,9 @@ const (
 	// limiterEntries bounds how many counters a shard keeps per generation, so
 	// that a flood of invented addresses cannot exhaust the memory.
 	limiterEntries = 100_000 / limiterShards
+	// maxLimiterKey is the length up to which keys are kept as they are. Most of
+	// a key is the path of a request, which may be a megabyte long.
+	maxLimiterKey = 256
 )
 
 // MemoryLimiter counts requests in the memory of the process. Several instances
@@ -230,6 +234,9 @@ func NewMemoryLimiter() *MemoryLimiter { return &MemoryLimiter{seed: maphash.Mak
 
 // Allow implements [Limiter].
 func (m *MemoryLimiter) Allow(_ context.Context, key string, rule RateLimitRule) (bool, time.Duration, error) {
+	if len(key) > maxLimiterKey {
+		key = secret.HashHex(key)
+	}
 	s := &m.shards[maphash.String(m.seed, key)%limiterShards]
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -119,18 +119,17 @@ err := auth.DB().InTx(ctx, func(ctx context.Context) error {
 providers, account linking, sessions with three cookie cache formats, rate
 limits, CSRF and origin checks, additional fields, database hooks.
 
-**Plugins.** access, admin, anonymous, api-key, bearer, captcha,
+**Plugins.** access, admin, anonymous, api-key, bearer, captcha, cimd,
 custom-session, device-authorization, electron, email-otp, expo, generic-oauth,
-haveibeenpwned, i18n, jwt, last-login-method, magic-link, multi-session,
+haveibeenpwned, i18n, jwt, last-login-method, magic-link, mcp, multi-session,
 oauth-popup, oauth-provider, oauth-proxy, one-tap, one-time-token, open-api,
-organization, passkey, phone-number, scim, siwe, sso (OIDC and SAML),
+organization, passkey, phone-number, scim, siwe, sso (OIDC and SAML), stripe,
 two-factor, username.
 
 **Databases.** PostgreSQL through pgx, MySQL, SQLite, SQL Server, MongoDB and
 Redis as secondary storage.
 
-**Not there yet.** The stripe, mcp and cimd plugins. Telemetry will not be
-added: this server sends nothing home.
+**Left out.** Telemetry: this server sends nothing home.
 
 ## What is checked
 
@@ -160,6 +159,7 @@ build is compatible with.
 - [Databases and migrations](docs/databases.md)
 - [Writing plugins](docs/writing-plugins.md)
 - [Design](docs/design.md): why the code looks the way it does
+- [Following Better Auth](docs/upstream-updates.md): how this repository moves to a new upstream version
 - [pkg.go.dev](https://pkg.go.dev/github.com/niklas-schmidt-dev/better-auth-go)
 
 ## Security

@@ -522,7 +522,8 @@ func (a *Auth) proveEmail(ctx context.Context, user *User, p *oauth.Profile) err
 	if !p.EmailVerified || user.EmailVerified || js.ToLower(p.Email) != user.Email {
 		return nil
 	}
-	if _, err := a.Users.Update(ctx, user.ID, db.Patch{"emailVerified": true}); err != nil && !notWritten(err) {
+	// The guard is for a user who changes the address at the same time.
+	if _, err := a.Users.Update(ctx, user.ID, db.Patch{"emailVerified": true}, db.Eq("email", user.Email)); err != nil && !notWritten(err) {
 		return err
 	}
 	return nil

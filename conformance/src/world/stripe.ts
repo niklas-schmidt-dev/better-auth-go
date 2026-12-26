@@ -25,7 +25,7 @@ export class Stripe {
 	}
 
 	private price(id: string): Item {
-		return { id, object: "price", active: true, currency: "usd", lookup_key: null, metadata: {}, product: `prod_${id}`, recurring: { interval: id.includes("annual") ? "year" : "month", interval_count: 1, usage_type: "licensed" }, type: "recurring", unit_amount: 1000 };
+		return { id, object: "price", active: true, currency: "usd", lookup_key: null, metadata: {}, product: `prod_${id}`, recurring: { interval: id.includes("annual") ? "year" : "month", interval_count: 1, usage_type: id.includes("metered") ? "metered" : "licensed" }, type: "recurring", unit_amount: 1000 };
 	}
 
 	/** Completes a checkout as the hosted page would. */
@@ -46,7 +46,7 @@ export class Stripe {
 			trial_end: trial ? this.seconds(trial) : null,
 			metadata: session.subscription_data?.metadata ?? {},
 			schedule: null,
-			items: { object: "list", data: items.map((item) => ({ id: this.id("si"), object: "subscription_item", current_period_start: this.seconds(), current_period_end: this.seconds(30 * 86_400), quantity: Number(item.quantity ?? 1), price: this.price(item.price) })) },
+			items: { object: "list", data: items.map((item) => ({ id: this.id("si"), object: "subscription_item", current_period_start: this.seconds(), current_period_end: this.seconds(30 * 86_400), ...(item.price?.includes("metered") ? {} : { quantity: Number(item.quantity ?? 1) }), price: this.price(item.price) })) },
 			...change,
 		};
 		this.subscriptions.set(subscription.id, subscription);
@@ -105,7 +105,15 @@ export class Stripe {
 				const subscription = this.subscriptions.get(id!);
 				if (!subscription) return missing("subscription");
 				const { items, ...rest } = input;
-				if (items) for (const item of Object.values<Item>(items)) Object.assign(subscription.items.data.find((i: Item) => i.id === item.id) ?? {}, item.price ? { price: this.price(item.price) } : {}, item.quantity ? { quantity: Number(item.quantity) } : {});
+				for (const { id, deleted, price, quantity } of Object.values<Item>(items ?? {})) {
+					const list: Item[] = subscription.items.data;
+					if (deleted === "true") {
+						list.splice(list.findIndex((i) => i.id === id), 1);
+						continue;
+					}
+					if (!id) list.push({ id: this.id("si"), object: "subscription_item", current_period_start: this.seconds(), current_period_end: this.seconds(30 * 86_400) });
+					Object.assign(id ? (list.find((i) => i.id === id) ?? {}) : list.at(-1)!, price ? { price: this.price(price) } : {}, quantity ? { quantity: Number(quantity) } : {});
+				}
 				if (rest.cancel_at_period_end !== undefined) rest.cancel_at_period_end = rest.cancel_at_period_end === "true";
 				if (rest.cancel_at === "") rest.cancel_at = null;
 				return { json: Object.assign(subscription, rest) };

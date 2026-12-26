@@ -147,6 +147,55 @@ func TestQueryOptions(t *testing.T) {
 	}
 }
 
+// contact has only some columns of a user.
+type contact struct {
+	_     struct{} `db:",partial"`
+	ID    string   `db:"id"`
+	Email string   `db:"email"`
+}
+
+func (contact) TableKey() string { return "user" }
+
+// The other columns are not even read, so Decode does not run for them.
+func TestPartialModel(t *testing.T) {
+	t.Parallel()
+	decoded := 0
+	secret := &db.Column{Name: "secret", Kind: db.KindString, Nullable: true, Decode: func(v any) (any, error) { decoded++; return v, nil }}
+	e := connect(t, db.SchemaOptions{Tables: extra(secret)}, db.ConnOptions{Models: []db.Model{contact{}}})
+	u := e.addUser(t, "ada")
+	decoded = 0
+	want := contact{ID: u.ID, Email: u.Email}
+	list, err := e.Find[contact](t.Context())
+	if err != nil || len(list) != 1 || list[0] != want {
+		t.Errorf("found %+v, %v", list, err)
+	}
+	got, err := e.Update[contact](t.Context(), db.Patch{"name": "eve", "secret": "x"}, db.Eq("id", u.ID))
+	if err != nil || *got != want {
+		t.Errorf("updated %+v, %v", got, err)
+	}
+	var set []string
+	for _, a := range e.driver.updates[0].Set {
+		set = append(set, a.Column.Name)
+	}
+	if !slices.Equal(set, []string{"name", "updatedAt", "secret"}) {
+		t.Errorf("the update sets %v", set)
+	}
+	for name, columns := range map[string][]*db.Column{"select": e.driver.selects[0].Columns, "update": e.driver.updates[0].Returning} {
+		if len(columns) != 2 || columns[0].Name != "id" || columns[1].Name != "email" {
+			t.Errorf("%s: %d columns", name, len(columns))
+		}
+	}
+	if decoded != 0 {
+		t.Errorf("Decode ran %d times", decoded)
+	}
+	if err := e.Insert(t.Context(), &contact{Email: "x"}); !errors.Is(err, db.ErrInvalidQuery) {
+		t.Errorf("insert: %v", err)
+	}
+	if u, err := e.First[user](t.Context()); err != nil || u.Name != "eve" || u.Extra["secret"] != "x" {
+		t.Errorf("user %+v, %v", u, err)
+	}
+}
+
 func TestDefaultLimit(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -471,9 +520,11 @@ func TestTrace(t *testing.T) {
 	e.UpdateAll[user](ctx, db.Patch{"name": "b"}, db.Eq("id", u.ID))
 	e.Take[user](ctx, db.Eq("id", u.ID))
 	e.Delete[user](ctx, db.Eq("id", u.ID))
+	e.Delete[user](ctx, db.Eq("name", "b"))
 	want := []string{
 		"create users true", "create users false", "findOne users true", "findMany users true", "count users true",
-		"update users true", "updateMany users true", "consumeOne users true", "deleteMany users true",
+		"update users true", "updateMany users true", "consumeOne users true", "delete users true",
+		"deleteMany users true",
 	}
 	if !slices.Equal(ops, want) {
 		t.Errorf("operations = %q", ops)

@@ -354,7 +354,7 @@ func TestBotID(t *testing.T) {
 				if path == "/sign-in/email" || tt.status != 200 {
 					r.Want(t, tt.status)
 				}
-				if strings.Contains(string(r.Body), "private") {
+				if tt.status == 500 && (r.Code() != "UNKNOWN_ERROR" || r.Message() != "Something went wrong") || strings.Contains(string(r.Body), "private") {
 					t.Errorf("reply %s", r.Body)
 				}
 			}

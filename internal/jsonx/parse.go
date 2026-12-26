@@ -8,8 +8,11 @@ import (
 	"unsafe"
 )
 
-// maxDepth bounds nesting so that hostile input cannot grow the stack.
-const maxDepth = 10000
+// maxDepth bounds nesting so that hostile input cannot grow the stack. It stays
+// below the limit for writing, 10000 levels, because a value that was accepted is
+// later written inside of others: one that is too deep then would make every
+// response fail that contains it.
+const maxDepth = 9900
 
 // SyntaxError reports text that is not JSON.
 type SyntaxError struct {
@@ -159,6 +162,7 @@ func (p *parser) object(depth int) (any, error) {
 		}
 	}
 	if p.ordered {
+		obj.sort()
 		return obj, nil
 	}
 	return m, nil

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOrigins(t *testing.T) {
@@ -102,6 +103,24 @@ func TestIsSafePath(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Redirect targets are checked before anything else is known about a request, so
+// a long one must not take more than linear time.
+func TestLongURL(t *testing.T) {
+	t.Parallel()
+	target := "https://" + strings.Repeat("@", 200_000) + "evil.example"
+	start := time.Now()
+	if ParseOrigins("https://app.example").TrustsRedirect(target) {
+		t.Error("trusted")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("a URL of %d bytes took %v", len(target), took)
+	}
+	u, err := ParseURL("https://a@b:c@d:e@host/")
+	if err != nil || u.Username != "a%40b" || u.Password != "c%40d%3Ae" || u.Host() != "host" {
+		t.Errorf("%+v, %v", u, err)
 	}
 }
 

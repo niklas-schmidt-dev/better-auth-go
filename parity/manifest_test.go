@@ -1116,10 +1116,15 @@ func load(t *testing.T) *manifest {
 	t.Helper()
 	var m manifest
 	readJSON(t, filepath.Join("..", "upstream", betterauth.UpstreamVersion, "manifest.json"), &m)
-	var versions struct{ Stable struct{ Version string } }
+	var versions map[string]jsontext.Value
 	readJSON(t, "../upstream/versions.json", &versions)
-	if versions.Stable.Version != betterauth.UpstreamVersion {
-		t.Errorf("UpstreamVersion is %s, but upstream/versions.json tracks %s", betterauth.UpstreamVersion, versions.Stable.Version)
+	var track string
+	var tracked struct{ Version string }
+	if err := errors.Join(json.Unmarshal(versions["track"], &track), json.Unmarshal(versions[track], &tracked, json.MatchCaseInsensitiveNames(true))); err != nil {
+		t.Fatal(err)
+	}
+	if tracked.Version != betterauth.UpstreamVersion {
+		t.Errorf("UpstreamVersion is %s, but upstream/versions.json tracks %s", betterauth.UpstreamVersion, tracked.Version)
 	}
 	return &m
 }

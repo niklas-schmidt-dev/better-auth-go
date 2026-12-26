@@ -131,7 +131,11 @@ func emptyDatabase(t *testing.T, kind string) string {
 	return u.String()
 }
 
-func allPlugins() string { return strings.Join(slices.Sorted(maps.Keys(plugins)), ",") }
+// allPlugins leaves out mcp, which is the OAuth provider under another name.
+func allPlugins() string {
+	names := slices.Sorted(maps.Keys(plugins))
+	return strings.Join(slices.DeleteFunc(names, func(name string) bool { return name == "mcp" }), ",")
+}
 
 // TestDatabases migrates an empty database of every kind for all plugins.
 func TestDatabases(t *testing.T) {
@@ -182,12 +186,12 @@ func TestDatabases(t *testing.T) {
 func TestPlugins(t *testing.T) {
 	t.Parallel()
 	for name, create := range plugins {
-		if id := create().ID(); id != name {
+		if id := create().ID(); id != name && name != "mcp" {
 			t.Errorf("the plugin %s is called %s", id, name)
 		}
 		core := better(t, "", "generate", "--dialect", "sqlite").want(t, 0).stdout
 		args := []string{"generate", "--dialect", "sqlite", "--plugins", name}
-		if name == "oauth-provider" {
+		if name == "oauth-provider" || name == "mcp" {
 			args[len(args)-1] += ",jwt"
 			core = better(t, "", "generate", "--dialect", "sqlite", "--plugins", "jwt").want(t, 0).stdout
 		}
@@ -196,7 +200,7 @@ func TestPlugins(t *testing.T) {
 		}
 	}
 	// These have no tables with their default options.
-	without := strings.Fields(`access bearer captcha customsession electron emailotp expo genericoauth haveibeenpwned i18n
+	without := strings.Fields(`access bearer captcha cimd customsession electron emailotp expo genericoauth haveibeenpwned i18n
 		internal lastloginmethod magiclink multisession oauthpopup oauthproxy onetap onetimetoken openapi`)
 	for name := range plugins {
 		without = append(without, strings.ReplaceAll(name, "-", ""))

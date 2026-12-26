@@ -155,7 +155,7 @@ func TestReadResults(t *testing.T) {
 
 func TestTable(t *testing.T) {
 	t.Parallel()
-	l := newLedger(cases, []area{{Files: "b.test.ts", Skip: "client-only: x"}})
+	l := newLedger(cases, []upstream.Area{{Files: "b.test.ts", Skip: "client-only: x"}})
 	problems := l.assign([]*entry{
 		{File: "a.test.ts", Title: "unique", Go: names{"x:Test"}},
 		{File: "a.test.ts", Title: "sign in > works", Go: names{"x:TestGone"}},

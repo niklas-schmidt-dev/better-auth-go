@@ -296,7 +296,7 @@ func TestIDToken(t *testing.T) {
 		"client among the audiences":     {prepare: edit(object{"aud": []string{"api", "corp-client"}, "azp": "corp-client"})},
 		"one audience with azp":          {prepare: edit(object{"azp": "corp-client"})},
 		"no userinfo endpoint":           {change: noUserInfo},
-		"expired within the leeway":      {prepare: edit(object{"exp": time.Now().Add(-10 * time.Second).Unix()})},
+		"expired within the leeway":      {prepare: func(s *server) { edit(object{"exp": time.Now().Add(-10 * time.Second).Unix()})(s) }},
 		"other issuer":                   {prepare: edit(object{"iss": "https://evil.example.com"}), failure: "token_not_verified"},
 		"issuer with a slash":            {prepare: edit(object{"iss": issuer + "/"}), failure: "token_not_verified"},
 		"other audience":                 {prepare: edit(object{"aud": "other"}), failure: "token_not_verified"},

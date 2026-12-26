@@ -4,14 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"math"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -69,38 +66,15 @@ func category(reason string) (string, bool) {
 	return "", false
 }
 
-// area excludes files that no Go code corresponds to.
-type area struct {
-	// Files is a path, or a directory followed by /**.
-	Files string `json:"files"`
-	Skip  string `json:"skip"`
-}
-
-func (a area) contains(file string) bool {
-	if dir, ok := strings.CutSuffix(a.Files, "/**"); ok {
-		return strings.HasPrefix(file, dir+"/")
-	}
-	ok, _ := path.Match(a.Files, file)
-	return ok
-}
-
-func loadScope(name string) ([]area, error) {
-	data, err := os.ReadFile(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	var areas []area
-	if err := decode(data, &areas); err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
+// loadScope reads the parts of the repository that are left out.
+func loadScope(root string) ([]upstream.Area, error) {
+	areas, err := upstream.LoadScope(root)
 	for _, a := range areas {
 		if _, ok := category(a.Skip); !ok {
-			return nil, fmt.Errorf("%s: %s: bad reason %q", name, a.Files, a.Skip)
+			return nil, fmt.Errorf("parity/scope.json: %s: bad reason %q", a.Files, a.Skip)
 		}
 	}
-	return areas, nil
+	return areas, err
 }
 
 func decode(data []byte, v any) error {
@@ -151,7 +125,7 @@ type item struct {
 	*upstream.Case
 	module string
 	entry  *entry
-	area   *area
+	area   *upstream.Area
 	broken bool // the entry names a test that is missing or failed
 }
 
@@ -172,12 +146,12 @@ type ledger struct {
 	byFile map[string][]*item
 }
 
-func newLedger(cases []upstream.Case, scope []area) *ledger {
+func newLedger(cases []upstream.Case, scope []upstream.Area) *ledger {
 	l := &ledger{byFile: map[string][]*item{}}
 	for i := range cases {
 		it := &item{Case: &cases[i], module: module(cases[i].File)}
 		for j := range scope {
-			if scope[j].contains(it.File) {
+			if scope[j].Contains(it.File) {
 				it.area = &scope[j]
 				break
 			}

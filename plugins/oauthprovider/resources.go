@@ -53,7 +53,7 @@ func (s *resourceStore) get(ctx context.Context, identifier string) (*Resource, 
 		}
 	}
 	res, err := s.p.auth.DB().First[Resource](ctx, db.Eq("identifier", identifier))
-	if errors.Is(err, db.ErrNotFound) {
+	if errors.Is(err, db.ErrNotFound) || err == nil && res.Identifier != identifier { // some databases ignore case
 		return nil, nil
 	}
 	if err != nil {

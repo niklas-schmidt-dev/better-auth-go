@@ -9,6 +9,7 @@ import (
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/adapters/memory"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
@@ -38,8 +39,6 @@ type unreadableUsers struct {
 	err error
 }
 
-func (d unreadableUsers) Open(context.Context, db.OpenOptions) (db.Driver, error) { return d, nil }
-
 func (d unreadableUsers) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 	if q.Table.Key == "user" {
 		return nil, d.err
@@ -52,7 +51,8 @@ func TestSessionsUserCannotBeRead(t *testing.T) {
 	srv, kv := sessionStore{kv: true}.server(t)
 	timeout := errors.New("database read timed out")
 	broken, err := betterauth.New(t.Context(), betterauth.Config{
-		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: unreadableUsers{srv.DB().Driver(), timeout}, SecondaryStorage: kv,
+		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, SecondaryStorage: kv,
+		Database: wrappedDatabase{srv.Config().Database, func(d db.Driver) db.Driver { return unreadableUsers{d, timeout} }},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,8 @@ func TestCookieCacheUnknownMembers(t *testing.T) {
 
 func TestCookieCacheTooManyChunks(t *testing.T) {
 	t.Parallel()
-	srv := cacheModes[0].server(t)
+	// Other databases limit the length of a name.
+	srv := cacheModes[0].server(t, func(c *betterauth.Config) { c.Database = memory.New() })
 	browser := srv.Client()
 	r := browser.SignUp(t, betterauthtest.Credentials{Name: strings.Repeat("x", 500_000), Email: "huge@test.com", Password: "password1234"}).Want(t, http.StatusOK)
 	for _, c := range r.Cookies() {

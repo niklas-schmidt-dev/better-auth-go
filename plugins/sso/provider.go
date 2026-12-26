@@ -379,7 +379,18 @@ func (p *Plugin) find(ctx context.Context, id string, use protocol) (*Provider, 
 		}
 		return p.fromConfig(c, issuer)
 	}
-	return p.stored(ctx, db.Eq("providerId", id))
+	return p.byID(ctx, id)
+}
+
+// byID returns the provider of the database with exactly this id, or nil. Many
+// collations also match other ids, "gøøgle" for "google". Its owner could
+// otherwise act for accounts of the id in the request.
+func (p *Plugin) byID(ctx context.Context, id string) (*Provider, error) {
+	provider, err := p.stored(ctx, db.Eq("providerId", id))
+	if provider != nil && provider.ProviderID != id {
+		return nil, nil
+	}
+	return provider, err
 }
 
 // stored returns the first matching provider of the database, or nil.

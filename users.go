@@ -213,10 +213,14 @@ const (
 	claimLockPoll = 250 * time.Millisecond
 )
 
-// ClaimEmail marks the address of a user as verified after its owner has proved
+// ClaimEmail marks the address of u as verified after its owner has proved
 // control of it. If it was not verified before, whoever registered the user may
 // not be the owner, so all accounts and sessions from that time are removed.
-func (s *Users) ClaimEmail(ctx context.Context, id string) (*User, error) {
+//
+// u is the user as it was found by the proved address. If the address has changed
+// since, the error is db.ErrNotFound.
+func (s *Users) ClaimEmail(ctx context.Context, u *User) (*User, error) {
+	id, email := u.ID, u.Email
 	lock := "revoke-unproven-account-access:" + id
 	first, err := s.a.Verifications.Reserve(ctx, Reservation{Identifier: lock, Value: id, ExpiresAt: time.Now().Add(claimLockTTL)})
 	if err != nil {
@@ -233,9 +237,14 @@ func (s *Users) ClaimEmail(ctx context.Context, id string) (*User, error) {
 			s.a.log.WarnContext(ctx, "failed to release the lock of a user", "error", err)
 		}
 	}()
-	u, err := s.Get(ctx, id)
-	if err != nil || u.EmailVerified {
-		return u, err
+	if u, err = s.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	if u.Email != email {
+		return nil, db.ErrNotFound
+	}
+	if u.EmailVerified {
+		return u, nil
 	}
 	accounts, err := s.a.Accounts.ByUser(ctx, id)
 	if err != nil {
@@ -249,5 +258,6 @@ func (s *Users) ClaimEmail(ctx context.Context, id string) (*User, error) {
 	if err := s.a.Sessions.DeleteByUser(ctx, id); err != nil {
 		return nil, err
 	}
-	return s.Update(ctx, id, db.Patch{"emailVerified": true})
+	// The guard is for a user who changes the address at the same time.
+	return s.Update(ctx, id, db.Patch{"emailVerified": true}, db.Eq("email", email))
 }

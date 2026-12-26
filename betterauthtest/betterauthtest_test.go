@@ -24,12 +24,20 @@ import (
 
 var noUser = betterauthtest.Options{NoTestUser: true}
 
+// testServers returns the databases whose server is known.
+func testServers() []string {
+	var names []string
+	for _, name := range []string{"postgres", "mysql", "mssql", "mongodb"} {
+		if os.Getenv("BETTERAUTH_TEST_"+strings.ToUpper(name)) != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func TestNew(t *testing.T) {
 	t.Parallel()
-	databases := []string{"sqlite", "memory"}
-	if os.Getenv("BETTERAUTH_TEST_POSTGRES") != "" {
-		databases = append(databases, "postgres")
-	}
+	databases := append(testServers(), "sqlite", "memory")
 	for _, name := range databases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -44,8 +52,15 @@ func TestNew(t *testing.T) {
 			if err := srv.DB().Insert(t.Context(), &u); err != nil {
 				t.Fatal(err)
 			}
-			if n, err := srv.DB().Count[betterauth.User](t.Context(), db.Eq("email", "a@example.com")); n != 1 || err != nil {
-				t.Error(n, err)
+			// Another server with the same database, but not the same schema.
+			second := betterauthtest.Options{NoTestUser: true}.New(t, func(c *betterauth.Config) {
+				c.Database = srv.Config().Database
+				c.User.Table.Extra = []*db.Column{{Name: "team", Kind: db.KindString, Nullable: true}}
+			})
+			for _, srv := range []*betterauthtest.Instance{srv, second} {
+				if n, err := srv.DB().Count[betterauth.User](t.Context(), db.Eq("email", "a@example.com")); n != 1 || err != nil {
+					t.Error(n, err)
+				}
 			}
 		})
 	}
@@ -68,10 +83,7 @@ func TestNew(t *testing.T) {
 
 func TestTestUser(t *testing.T) {
 	t.Parallel()
-	databases := []string{"sqlite", "memory"}
-	if os.Getenv("BETTERAUTH_TEST_POSTGRES") != "" {
-		databases = append(databases, "postgres")
-	}
+	databases := append(testServers(), "sqlite", "memory")
 	users := func(t *testing.T, srv *betterauthtest.Instance) int {
 		n, err := srv.DB().Count[betterauth.User](t.Context())
 		if err != nil {
@@ -131,10 +143,7 @@ func TestTestUser(t *testing.T) {
 
 func TestCleanup(t *testing.T) {
 	t.Parallel()
-	databases := []string{"sqlite"}
-	if os.Getenv("BETTERAUTH_TEST_POSTGRES") != "" {
-		databases = append(databases, "postgres")
-	}
+	databases := append(testServers(), "sqlite")
 	for _, name := range databases {
 		var srv *betterauthtest.Instance
 		t.Run(name, func(t *testing.T) { srv = betterauthtest.Options{Database: name}.New(t) })
@@ -194,8 +203,13 @@ func TestSignInSocial(t *testing.T) {
 	if r := srv.Client().SignInSocial(t, "google", "/welcome"); !strings.Contains(r.Location(), "error=access_denied") {
 		t.Error(r.Location())
 	}
-	if n := len(srv.Network.Requests("oauth2.googleapis.com")); n != 1 {
-		t.Errorf("%d token requests", n)
+	for _, host := range []string{"oauth2.googleapis.com", "github.com"} {
+		if n := len(srv.Network.Requests(host)); n != 1 {
+			t.Errorf("%d token requests to %s", n, host)
+		}
+	}
+	if n := len(srv.Network.Requests("api.github.com")); n == 0 {
+		t.Error("no request for the profile")
 	}
 }
 

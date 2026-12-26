@@ -262,23 +262,23 @@ func TestCookieCache(t *testing.T) {
 		t.Run("large sessions", func(t *testing.T) {
 			srv := m.server(t)
 			browser := srv.Client()
-			name := strings.Repeat("Ä", 3000)
-			browser.SignUp(t, betterauthtest.Credentials{Name: name, Email: "large@test.com", Password: "password1234"}).Want(t, http.StatusOK)
+			image := "https://example.com/" + strings.Repeat("Ä", 3000)
+			browser.Post(t, "/sign-up/email", map[string]any{"name": "large", "image": image, "email": "large@test.com", "password": "password1234"}).Want(t, http.StatusOK)
 			if browser.Cookie(dataCookie+".0") == "" || browser.Cookie(dataCookie+".1") == "" || browser.Cookie(dataCookie) != "" {
 				t.Fatalf("cookies %v", browser.CookieNames())
 			}
 			srv.reads.Store(0)
-			if s := currentSession(t, browser, ""); s == nil || s.User["name"] != name || srv.reads.Load() != 0 {
+			if s := currentSession(t, browser, ""); s == nil || s.User["image"] != image || srv.reads.Load() != 0 {
 				t.Errorf("not read from the chunks, %d reads", srv.reads.Load())
 			}
-			if s, err := m.reader(srv).Read(requestOf(t, browser)); err != nil || s == nil || s.User.Name != name {
+			if s, err := m.reader(srv).Read(requestOf(t, browser)); err != nil || s == nil || s.User.Image == nil || *s.User.Image != image {
 				t.Errorf("reader: %v, %v", s != nil, err)
 			}
-			browser.Post(t, "/update-user", map[string]any{"name": "Short"}).Want(t, http.StatusOK)
+			browser.Post(t, "/update-user", map[string]any{"image": nil}).Want(t, http.StatusOK)
 			if browser.Cookie(dataCookie+".0") != "" || browser.Cookie(dataCookie) == "" {
 				t.Errorf("chunks are left: %v", browser.CookieNames())
 			}
-			browser.Post(t, "/update-user", map[string]any{"name": name}).Want(t, http.StatusOK)
+			browser.Post(t, "/update-user", map[string]any{"image": image}).Want(t, http.StatusOK)
 			if browser.Cookie(dataCookie) != "" {
 				t.Errorf("the single cookie is left: %v", browser.CookieNames())
 			}
@@ -453,6 +453,24 @@ func TestStatelessSessions(t *testing.T) {
 			}
 			if currentSession(t, browser, "") != nil {
 				t.Error("the session is older than its lifetime")
+			}
+		})
+	})
+	t.Run("not renewed", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			srv := betterauthtest.New(t, stateless, func(c *betterauth.Config) { c.Session.CookieCache.NoRefresh = true })
+			browser := srv.SignedIn(t)
+			if err := srv.Sessions.Delete(t.Context(), currentSession(t, browser, "").token()); err != nil { // another instance never had it
+				t.Fatal(err)
+			}
+			time.Sleep(4*time.Minute + 59*time.Second)
+			if r := browser.Get(t, "/get-session"); len(r.Cookies()) != 0 || string(r.Body) == "null" {
+				t.Errorf("shortly before the end: %s, cookies %v", r.Body, r.Cookies())
+			}
+			time.Sleep(2 * time.Second)
+			if currentSession(t, browser, "") != nil {
+				t.Error("the session is older than MaxAge")
 			}
 		})
 	})

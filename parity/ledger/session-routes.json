@@ -85,7 +85,7 @@
   {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should return provider logout url with id_token_hint", "go": ".:TestSignOutAtProvider/redirect"},
   {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should keep local-only sign out when provider has no logout endpoint", "go": ".:TestSignOutAtProvider/nobody_has_one"},
   {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should keep local-only sign out when provider logout is disabled", "go": ".:TestSignOutAtProvider/nobody_has_one"},
-  {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should include callbackURL as post_logout_redirect_uri with state", "go": ".:TestSignOutAtProvider/callback_and_state"},
+  {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should include callbackURL as post_logout_redirect_uri with state", "go": [".:TestSignOutAtProvider/callback_and_state", ".:TestSignOutAtProvider/redirect"]},
   {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should reject untrusted callbackURL", "go": ".:TestSignOutAtProvider/untrusted_callback"},
   {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should return provider logout url without redirect when disabled", "go": ".:TestSignOutAtProvider/without_redirect"},
   {"file": "packages/better-auth/src/api/routes/sign-out.test.ts", "title": "should use the most recently updated provider when multiple linked accounts exist", "go": ".:TestSignOutAtProvider/the_latest_account_decides"},

@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -138,5 +139,54 @@ func TestFormatTime(t *testing.T) {
 	zoned := time.Date(2024, 1, 2, 3, 4, 5, 678_999_999, time.FixedZone("", 3600))
 	if got, want := FormatTime(zoned), "2024-01-02T02:04:05.678Z"; got != want {
 		t.Errorf("FormatTime = %s, want %s", got, want)
+	}
+}
+
+// Numbers are parsed from text that anybody can send, so a long one must not take
+// more than linear time.
+func TestLongNumber(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	ones := strings.Repeat("1", 4<<20)
+	for _, s := range []string{ones, "0x" + ones, "0o" + ones, "0b" + ones} {
+		if got := ParseNumber(s); !math.IsInf(got, 1) {
+			t.Errorf("Number(%.4s...) = %v", s, got)
+		}
+		if got := ParseNumber(s + "?"); !math.IsNaN(got) {
+			t.Errorf("Number(%.4s...?) = %v", s, got)
+		}
+	}
+	for _, s := range []string{ones, "0x" + ones} {
+		if got := ParseInt("-" + s + "?"); !math.IsInf(got, -1) {
+			t.Errorf("parseInt(-%.4s...) = %v", s, got)
+		}
+	}
+	if got := ParseNumber("0b1" + strings.Repeat("0", 1023)); got != math.Ldexp(1, 1023) {
+		t.Errorf("2**1023 is %v", got)
+	}
+	if got := ParseNumber("0x" + strings.Repeat("0", 5000) + "ff"); got != 255 {
+		t.Errorf("leading zeros: %v", got)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
+func TestDeepList(t *testing.T) {
+	t.Parallel()
+	const depth, size = 9000, 2 << 20
+	var v any = strings.Repeat("x", size)
+	for range depth {
+		v = []any{v}
+	}
+	start := time.Now()
+	if got := String(v); len(got) != size {
+		t.Errorf("%d characters", len(got))
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v", took)
+	}
+	if got := String([]any{1.0, []any{nil, "a", []any{}}, true}); got != "1,,a,,true" {
+		t.Errorf("got %q", got)
 	}
 }

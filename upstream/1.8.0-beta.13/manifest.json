@@ -2196,17 +2196,11 @@
 							"methods": [
 								"POST"
 							],
-							"middleware": [
-								"other"
-							],
 							"path": "/api-key/create"
 						},
 						"deleteAllExpiredApiKeys": {
 							"methods": [
 								"POST"
-							],
-							"middleware": [
-								"other"
 							],
 							"path": null,
 							"serverOnly": true
@@ -2230,8 +2224,7 @@
 								"POST"
 							],
 							"middleware": [
-								"sessionMiddleware",
-								"other"
+								"sessionMiddleware"
 							],
 							"path": "/api-key/delete"
 						},
@@ -2240,8 +2233,7 @@
 								"GET"
 							],
 							"middleware": [
-								"sessionMiddleware",
-								"other"
+								"sessionMiddleware"
 							],
 							"path": "/api-key/get",
 							"query": {
@@ -2264,8 +2256,7 @@
 								"GET"
 							],
 							"middleware": [
-								"sessionMiddleware",
-								"other"
+								"sessionMiddleware"
 							],
 							"path": "/api-key/list",
 							"query": {
@@ -2380,9 +2371,6 @@
 							"methods": [
 								"POST"
 							],
-							"middleware": [
-								"other"
-							],
 							"path": "/api-key/update"
 						},
 						"verifyApiKey": {
@@ -2414,9 +2402,6 @@
 							},
 							"methods": [
 								"POST"
-							],
-							"middleware": [
-								"other"
 							],
 							"path": null,
 							"serverOnly": true
@@ -10868,7 +10853,6 @@
 							],
 							"middleware": [
 								"sessionMiddleware",
-								"other",
 								"other"
 							],
 							"path": "/passkey/delete-passkey"
@@ -10876,9 +10860,6 @@
 						"generatePasskeyAuthenticationOptions": {
 							"methods": [
 								"GET"
-							],
-							"middleware": [
-								"other"
 							],
 							"path": "/passkey/generate-authenticate-options"
 						},
@@ -10888,8 +10869,7 @@
 							],
 							"middleware": [
 								"sensitiveSessionMiddleware",
-								"freshSessionMiddleware",
-								"other"
+								"freshSessionMiddleware"
 							],
 							"path": "/passkey/generate-register-options",
 							"query": {
@@ -10916,8 +10896,7 @@
 								"GET"
 							],
 							"middleware": [
-								"sessionMiddleware",
-								"other"
+								"sessionMiddleware"
 							],
 							"path": "/passkey/list-user-passkeys"
 						},
@@ -10943,7 +10922,6 @@
 							],
 							"middleware": [
 								"sessionMiddleware",
-								"other",
 								"other"
 							],
 							"path": "/passkey/update-passkey"
@@ -10964,9 +10942,6 @@
 							},
 							"methods": [
 								"POST"
-							],
-							"middleware": [
-								"other"
 							],
 							"path": "/passkey/verify-authentication"
 						},
@@ -10991,8 +10966,7 @@
 							],
 							"middleware": [
 								"sensitiveSessionMiddleware",
-								"freshSessionMiddleware",
-								"other"
+								"freshSessionMiddleware"
 							],
 							"path": "/passkey/verify-registration"
 						}
@@ -14910,9 +14884,6 @@
 							"methods": [
 								"POST"
 							],
-							"middleware": [
-								"other"
-							],
 							"path": "/stripe/webhook",
 							"scope": "server"
 						}
@@ -14972,7 +14943,6 @@
 							"middleware": [
 								"other",
 								"other",
-								"other",
 								"other"
 							],
 							"path": "/subscription/cancel"
@@ -15010,7 +14980,6 @@
 							"middleware": [
 								"other",
 								"other",
-								"other",
 								"other"
 							],
 							"path": "/subscription/billing-portal"
@@ -15020,7 +14989,6 @@
 								"GET"
 							],
 							"middleware": [
-								"other",
 								"other",
 								"other"
 							],
@@ -15065,7 +15033,6 @@
 							],
 							"middleware": [
 								"other",
-								"other",
 								"other"
 							],
 							"path": "/subscription/restore"
@@ -15075,7 +15042,6 @@
 								"GET"
 							],
 							"middleware": [
-								"other",
 								"other"
 							],
 							"path": "/subscription/success",
@@ -15155,7 +15121,6 @@
 								"POST"
 							],
 							"middleware": [
-								"other",
 								"other",
 								"other",
 								"other"
@@ -15285,7 +15250,6 @@
 							"middleware": [
 								"other",
 								"other",
-								"other",
 								"other"
 							],
 							"path": "/subscription/cancel"
@@ -15323,7 +15287,6 @@
 							"middleware": [
 								"other",
 								"other",
-								"other",
 								"other"
 							],
 							"path": "/subscription/billing-portal"
@@ -15333,7 +15296,6 @@
 								"GET"
 							],
 							"middleware": [
-								"other",
 								"other",
 								"other"
 							],
@@ -15378,7 +15340,6 @@
 							],
 							"middleware": [
 								"other",
-								"other",
 								"other"
 							],
 							"path": "/subscription/restore"
@@ -15388,7 +15349,6 @@
 								"GET"
 							],
 							"middleware": [
-								"other",
 								"other"
 							],
 							"path": "/subscription/success",
@@ -15468,7 +15428,6 @@
 								"POST"
 							],
 							"middleware": [
-								"other",
 								"other",
 								"other",
 								"other"

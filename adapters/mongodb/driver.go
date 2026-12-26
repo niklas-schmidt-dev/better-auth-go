@@ -57,6 +57,17 @@ func (*driver) DeterministicID(_ *db.Table, digest []byte) string {
 	return base64.RawURLEncoding.EncodeToString(digest)
 }
 
+// read runs a statement outside of a transaction again if the server gives it up
+// because the collection or one of its indexes was created in the meantime, as it
+// happens during the first requests to an empty database.
+func read(op func() error) error {
+	for attempt := 1; ; attempt++ {
+		if err := op(); attempt == 5 || !hasCode(err, codeQueryPlanKilled) {
+			return err
+		}
+	}
+}
+
 // runner executes statements, in a transaction if tx is set.
 type runner struct {
 	*config
@@ -79,7 +90,10 @@ func (r *runner) run(ctx context.Context, t *db.Table, write bool, op func(ctx c
 				return err
 			}
 		}
-		return r.wrap(ctx, op(ctx, c.Collection))
+		if write {
+			return r.wrap(ctx, op(ctx, c.Collection))
+		}
+		return r.wrap(ctx, read(func() error { return op(ctx, c.Collection) }))
 	}
 	if err := r.tx.broken.Load(); err != nil {
 		return *err
@@ -117,8 +131,12 @@ func (r *runner) wrap(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
+	killed := hasCode(err, codeQueryPlanKilled)
 	err = translate(ctx, err)
 	if r.tx != nil {
+		if killed {
+			err = fmt.Errorf("%w: %w", db.ErrTxConflict, err)
+		}
 		r.tx.broken.CompareAndSwap(nil, &err)
 	}
 	return err

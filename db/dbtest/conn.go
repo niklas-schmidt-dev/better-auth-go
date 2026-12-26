@@ -61,6 +61,36 @@ type Login struct {
 // TableKey implements db.Model.
 func (Login) TableKey() string { return "login" }
 
+// Badge is what a Person has at most one of.
+type Badge struct {
+	ID       string `db:"id"`
+	PersonID string `db:"personId,unique,ref=person.id"`
+	Label    string `db:"label"`
+}
+
+// TableKey implements db.Model.
+func (Badge) TableKey() string { return "badge" }
+
+// Contact has only some columns of a Person.
+type Contact struct {
+	_     struct{} `db:",partial"`
+	Name  string   `db:"name"`
+	Email string   `db:"email"`
+}
+
+// TableKey implements db.Model.
+func (Contact) TableKey() string { return "person" }
+
+// Ticket has only some columns of a Login.
+type Ticket struct {
+	_        struct{} `db:",partial"`
+	Token    string   `db:"token"`
+	PersonID string   `db:"personId"`
+}
+
+// TableKey implements db.Model.
+func (Ticket) TableKey() string { return "login" }
+
 // ConnSchema is the resolved schema of the models. It has custom table and
 // column names and columns without a struct field.
 func ConnSchema(ids db.IDs) db.Schema {
@@ -80,7 +110,7 @@ func ConnSchema(ids db.IDs) db.Schema {
 				},
 			},
 		},
-	}, db.TableOf[Person](), db.TableOf[Login]())
+	}, db.TableOf[Person](), db.TableOf[Login](), db.TableOf[Badge]())
 	if err != nil {
 		panic(err)
 	}
@@ -101,7 +131,7 @@ func TestConn(t *testing.T, open func(t *testing.T, schema db.Schema, ids db.IDs
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			schema := ConnSchema(ids)
-			conn, err := db.NewConn(open(t, schema, ids), schema, db.ConnOptions{IDs: ids, Models: []db.Model{Person{}, Login{}}})
+			conn, err := db.NewConn(open(t, schema, ids), schema, db.ConnOptions{IDs: ids, Models: []db.Model{Person{}, Login{}, Badge{}, Contact{}, Ticket{}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,6 +148,8 @@ func TestConn(t *testing.T, open func(t *testing.T, schema db.Schema, ids db.IDs
 				{"All", connAll},
 				{"Conditions", connConditions},
 				{"Join", connJoin},
+				{"Related", connRelated},
+				{"PartialModels", connPartialModels},
 				{"Update", connUpdate},
 				{"GuardedUpdate", connGuardedUpdate},
 				{"UpdateAll", connUpdateAll},
@@ -475,6 +507,115 @@ func connJoin(t *testing.T, s *connSuite) {
 	}
 	equal(t, "child", gotL.ID, child.ID)
 	equal(t, "parent", parent, l)
+}
+
+// connRelated loads people with their badge and their logins, all of them or a
+// page: one query for the people and one more for each kind of related row.
+func connRelated(t *testing.T, s *connSuite) {
+	badge := func(p *Person) {
+		if err := s.Insert(t.Context(), &Badge{PersonID: p.ID, Label: "of " + p.Name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logins := func(p *Person, n int) {
+		for i := range n {
+			l := &Login{Token: newID(), PersonID: p.ID, Uses: i, ExpiresAt: base}
+			if err := s.Insert(t.Context(), l); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	everything, onlyBadge, onlyLogins := s.person(t, "a-both"), s.person(t, "b-badge"), s.person(t, "c-logins")
+	s.person(t, "d-none")
+	badge(everything)
+	badge(onlyBadge)
+	logins(everything, 3)
+	logins(onlyLogins, 2)
+
+	load := func(t *testing.T, opts ...db.Query) string {
+		t.Helper()
+		people := must(s.Find[Person](t.Context(), append(opts, s.mine())...))(t)
+		ids := make([]string, len(people))
+		for i, p := range people {
+			ids[i] = p.ID
+		}
+		labels, uses := map[string]string{}, map[string][]int{}
+		for _, b := range must(s.Find[Badge](t.Context(), db.In("personId", ids), db.NoLimit()))(t) {
+			labels[b.PersonID] += "[" + b.Label + "]"
+		}
+		for _, l := range must(s.Find[Login](t.Context(), db.In("personId", ids), db.OrderBy("uses"), db.NoLimit()))(t) {
+			uses[l.PersonID] = append(uses[l.PersonID], l.Uses)
+		}
+		var out []string
+		for _, p := range people {
+			out = append(out, fmt.Sprint(p.Name, labels[p.ID], uses[p.ID]))
+		}
+		return strings.Join(out, " ")
+	}
+	const (
+		a = "a-both[of a-both][0 1 2]"
+		b = "b-badge[of b-badge][]"
+		c = "c-logins[0 1]"
+		d = "d-none[]"
+	)
+	for _, tt := range []struct {
+		name string
+		q    []db.Query
+		want string
+	}{
+		{"everybody", []db.Query{db.OrderBy("name")}, a + " " + b + " " + c + " " + d},
+		{"descending", []db.Query{db.OrderByDesc("name")}, d + " " + c + " " + b + " " + a},
+		{"limit", []db.Query{db.OrderBy("name"), db.Limit(2)}, a + " " + b},
+		{"offset", []db.Query{db.OrderBy("name"), db.Offset(2), db.Limit(100)}, c + " " + d},
+		{"condition", []db.Query{db.OrderBy("name"), db.Contains("name", "b")}, a + " " + b},
+		{"condition, limit and offset", []db.Query{db.OrderBy("name"), db.Ne("name", "a-both"), db.Offset(1), db.Limit(1)}, c},
+		{"one", []db.Query{db.Eq("id", everything.ID)}, a},
+		{"nobody", []db.Query{db.Eq("name", "nobody")}, ""},
+	} {
+		equal(t, tt.name, load(t, tt.q...), tt.want)
+	}
+
+	// Some of the related rows, per person.
+	for _, tt := range []struct {
+		person *Person
+		q      []db.Query
+		want   []int
+	}{
+		{everything, []db.Query{db.Limit(2)}, []int{0, 1}},
+		{everything, []db.Query{db.Limit(1), db.Gt("uses", 0)}, []int{1}},
+		{onlyLogins, []db.Query{db.Limit(1)}, []int{0}},
+		{onlyBadge, []db.Query{db.Limit(1)}, nil},
+	} {
+		var uses []int
+		for _, l := range must(s.Find[Login](t.Context(), append(tt.q, db.Eq("personId", tt.person.ID), db.OrderBy("uses"))...))(t) {
+			uses = append(uses, l.Uses)
+		}
+		equal(t, "limited logins of "+tt.person.Name, uses, tt.want)
+	}
+}
+
+// connPartialModels loads some of the columns with a smaller model.
+func connPartialModels(t *testing.T, s *connSuite) {
+	ada, bob := s.person(t, "ada"), s.person(t, "bob")
+	l := s.login(t, ada)
+	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	must(s.Update[Person](t.Context(), db.Patch{"updatedAt": old}, db.Eq("id", ada.ID)))(t)
+	want := []Contact{{Name: "ada", Email: ada.Email}, {Name: "bob", Email: bob.Email}}
+	equal(t, "first", *must(s.First[Contact](t.Context(), db.Eq("id", ada.ID)))(t), want[0])
+	equal(t, "find", must(s.Find[Contact](t.Context(), s.mine(), db.OrderBy("name")))(t), want)
+	equal(t, "find related", must(s.Find[Ticket](t.Context(), db.In("personId", []string{ada.ID, bob.ID})))(t), []Ticket{{Token: l.Token, PersonID: ada.ID}})
+	ticket, contact, err := s.FirstJoin[Ticket, Contact](t.Context(), db.On{Left: "personId", Right: "id"}, db.Eq("token", l.Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "joined ticket", *ticket, Ticket{Token: l.Token, PersonID: ada.ID})
+	equal(t, "joined contact", *contact, want[0])
+	wantErr(t, "insert", s.Insert(t.Context(), &Contact{Name: "x", Email: newID()}), db.ErrInvalidQuery)
+	equal(t, "updated", *must(s.Update[Contact](t.Context(), db.Patch{"name": "eve", "logins": 7}, db.Eq("id", ada.ID)))(t), Contact{Name: "eve", Email: ada.Email})
+	if got := must(s.First[Person](t.Context(), db.Eq("id", ada.ID)))(t); !got.UpdatedAt.After(old) || got.Logins != 7 || got.Role != ada.Role {
+		t.Errorf("after the update: %+v", got)
+	}
+	equal(t, "taken", *must(s.Take[Ticket](t.Context(), db.Eq("token", l.Token)))(t), Ticket{Token: l.Token, PersonID: ada.ID})
 }
 
 func connUpdate(t *testing.T, s *connSuite) {

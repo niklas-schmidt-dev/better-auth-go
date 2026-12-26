@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -130,9 +131,10 @@ func TestRegisterEndpoints(t *testing.T) {
 		"private, but discovery is not skipped": {object{"skipDiscovery": nil, "tokenEndpoint": "http://10.0.0.1/t"}, "discovery_private_host"},
 		"private, but trusted by the application":  {object{"tokenEndpoint": "http://10.0.0.5:8080/token"}, ""},
 		"private on another port than the trusted": {object{"tokenEndpoint": "http://10.0.0.5:9090/token"}, "discovery_private_host"},
-		"no URL":       {object{"tokenEndpoint": "not a url"}, "VALIDATION_ERROR"},
-		"file":         {object{"tokenEndpoint": "file:///etc/passwd"}, "discovery_invalid_url"},
-		"other scheme": {object{"tokenEndpoint": "ftp://public.example.org/t"}, "discovery_invalid_url"},
+		"no URL":                                 {object{"tokenEndpoint": "not a url"}, "VALIDATION_ERROR"},
+		"file":                                   {object{"tokenEndpoint": "file:///etc/passwd"}, "discovery_invalid_url"},
+		"other scheme":                           {object{"tokenEndpoint": "ftp://public.example.org/t"}, "discovery_invalid_url"},
+		"other scheme of the discovery endpoint": {object{"skipDiscovery": nil, "discoveryEndpoint": "ftp://public.example.org/d"}, "discovery_invalid_url"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Every registration is undone, since the number is limited.
@@ -224,6 +226,58 @@ func TestRegisterSAML(t *testing.T) {
 				t.Errorf("code %q, message %q", r.Code(), r.Message())
 			}
 		})
+	}
+}
+
+// TestInvalidServiceProviderMetadata covers metadata that neither creates a
+// provider nor changes one, and that the guard does not see.
+func TestInvalidServiceProviderMetadata(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	s := start(t, sso.Config{GuardMutation: func(context.Context, *sso.Mutation) error { calls++; return nil }})
+	owner := s.register(t, s.samlInput(nil, nil))
+	before := s.provider(t, "saml")
+	consumer := func(prefix, binding, url string) string {
+		return `<` + prefix + `:AssertionConsumerService index="0" Binding="` + binding + `" Location="` + url + `"/>`
+	}
+	role := func(prefix, attributes, content string) string {
+		return `<` + prefix + `:SPSSODescriptor` + attributes + ` protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">` + content + `</` + prefix + `:SPSSODescriptor>`
+	}
+	entity := func(prefix, attributes, content string) string {
+		return `<` + prefix + `:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:x="urn:example"` + attributes + `>` + content + `</` + prefix + `:EntityDescriptor>`
+	}
+	const id, signed, unsigned = ` entityID="` + entityID + `"`, ` WantAssertionsSigned="true"`, ` WantAssertionsSigned="false"`
+	post, evil := consumer("md", samltest.Post, home+"/acs"), consumer("x", samltest.Post, "https://evil.example.com/acs")
+	for name, metadata := range map[string]string{
+		"malformed":                       "<EntityDescriptor><SPSSODescriptor>",
+		"no entity id":                    entity("md", "", role("md", signed, post)),
+		"only a redirect consumer":        entity("md", id, role("md", signed, consumer("md", samltest.Redirect, home+"/acs"))),
+		"no boolean":                      entity("md", id, role("md", ` WantAssertionsSigned="TRUE"`, post)),
+		"no namespace":                    strings.ReplaceAll(entity("md", id, role("md", signed, post)), "md:", ""),
+		"foreign root":                    entity("x", id, entity("md", id, role("md", signed, post))),
+		"foreign role":                    entity("md", id, role("x", signed, post)),
+		"foreign role after a valid one":  entity("md", id, role("md", unsigned, post)+role("x", signed, evil)),
+		"foreign consumer before a valid": entity("md", id, role("md", unsigned, evil+post)),
+		"foreign format before a valid":   entity("md", id, role("md", unsigned, "<x:NameIDFormat>urn:x</x:NameIDFormat><md:NameIDFormat>urn:a</md:NameIDFormat>"+post)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			change := object{"wantAssertionsSigned": false, "spMetadata": object{"metadata": metadata}}
+			for path, in := range map[string]object{
+				"/sso/register":        s.samlInput(change, object{"providerId": "other"}),
+				"/sso/update-provider": {"providerId": "saml", "samlConfig": change},
+			} {
+				if r := owner.Post(t, path, in).Want(t, 400); r.Code() != "SAML_INVALID_SP_METADATA" || r.Message() != "Invalid SAML service provider metadata" {
+					t.Errorf("%s: code %q, message %q", path, r.Code(), r.Message())
+				}
+			}
+			if s.count[sso.Provider](t) != 1 || !reflect.DeepEqual(s.provider(t, "saml"), before) || calls != 0 {
+				t.Errorf("something was stored, or the guard asked %d times", calls)
+			}
+		})
+	}
+	owner.Post(t, "/sso/update-provider", object{"providerId": "saml", "samlConfig": object{"wantAssertionsSigned": false, "spMetadata": object{"metadata": entity("md", id, role("md", unsigned, post))}}}).Want(t, 200)
+	if calls != 1 {
+		t.Errorf("the guard was asked %d times about valid metadata", calls)
 	}
 }
 

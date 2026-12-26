@@ -102,6 +102,11 @@ func (a *Auth) signInEmail(ctx context.Context, r *Request, in *SignInEmailInput
 	if err != nil {
 		return nil, err
 	}
+	if err := a.keepSession(ctx, session, hash); errors.Is(err, ErrInvalidPassword) {
+		return nil, ErrInvalidEmailOrPassword.With(http.StatusUnauthorized)
+	} else if err != nil {
+		return nil, err
+	}
 	if err := r.StartSession(ctx, &SessionUser{Session: *session, User: *user}, remember); err != nil {
 		return nil, err
 	}
@@ -131,7 +136,8 @@ func (r *Request) RequireVerifiedEmail(ctx context.Context, u *User, callbackURL
 // [ErrFailedToCreateSession] with status 500 if a hook cancels the session.
 //
 // It is the last step of a way to sign in. What decides whether the user may do
-// so, such as [Users.Validate], comes before.
+// so, such as [Users.Validate], comes before. If that was [Auth.ConfirmPassword]
+// and the password has been changed since, the error is [ErrInvalidPassword].
 func (r *Request) SignIn(ctx context.Context, u *User, temporary bool) (*Session, error) {
 	session, err := r.auth.Sessions.Create(ctx, CreateSession{UserID: u.ID, Temporary: temporary})
 	if errors.Is(err, ErrCancelWrite) {
@@ -140,6 +146,11 @@ func (r *Request) SignIn(ctx context.Context, u *User, temporary bool) (*Session
 	}
 	if err != nil {
 		return nil, err
+	}
+	if hash, ok := r.Value(confirmedKey{u.ID}).(string); ok {
+		if err := r.auth.keepSession(ctx, session, hash); err != nil {
+			return nil, err
+		}
 	}
 	return session, r.StartSession(ctx, &SessionUser{Session: *session, User: *u}, !temporary)
 }

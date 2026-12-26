@@ -72,7 +72,9 @@ func (p *Plugin) sessionEnded(ctx context.Context, s *betterauth.Session) error 
 		e = v.(*endedSession)
 	}
 	if e != nil {
-		p.auth.Background(ctx, "end OAuth sessions", func(ctx context.Context) error { return p.applyEnd(ctx, e) })
+		// The session is gone, so this must happen also if the browser does not wait
+		// for the answer.
+		p.auth.Background(context.WithoutCancel(ctx), "end OAuth sessions", func(ctx context.Context) error { return p.applyEnd(ctx, e) })
 	}
 	return nil
 }

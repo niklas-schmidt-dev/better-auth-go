@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -376,6 +377,27 @@ func TestTrustedDevice(t *testing.T) {
 		c.Post(t, "/two-factor/verify-otp", object{"code": srv.sendCode(t, c), "trustDevice": true}).Want(t, 200)
 		if c.Cookie("better-auth.trust_device") != "" || current(t, c) == nil {
 			t.Error("the sign-in has to succeed without trust")
+		}
+	})
+	t.Run("renewal refused by a hook", func(t *testing.T) {
+		t.Parallel()
+		var refuse atomic.Bool
+		srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) {
+			c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error {
+				if refuse.Load() {
+					return betterauth.ErrCancelWrite
+				}
+				return nil
+			}
+		})
+		enableOTP(t, srv.SignedIn(t))
+		c := srv.challenged(t)
+		trust(t, srv, c)
+		c.SetCookie("better-auth.session_token", "")
+		refuse.Store(true)
+		c.SignIn(t, user.Email, user.Password)
+		if c.Cookie("better-auth.trust_device") != "" || current(t, c) == nil {
+			t.Error("the sign-in has to succeed and to end the trust")
 		}
 	})
 }

@@ -184,7 +184,9 @@ func (a *Auth) changeEmail(ctx context.Context, r *Request, in *ChangeEmailInput
 	}
 
 	if atOnce {
-		_, err := a.Users.Update(ctx, user.ID, db.Patch{"email": newEmail})
+		// The old address may have been verified since the session was read, which
+		// says nothing about the new one.
+		_, err := a.Users.Update(ctx, user.ID, db.Patch{"email": newEmail, "emailVerified": false})
 		if errors.Is(err, ErrCancelWrite) {
 			return done, nil
 		}

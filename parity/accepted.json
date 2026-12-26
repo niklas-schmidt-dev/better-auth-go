@@ -22,6 +22,11 @@
 		"endpoint oauth2Token: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
 		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth2Token."
 	},
+	"mcp": {
+		"endpoint oauth2Authorize: body: not in the manifest": "As for oauth-provider.",
+		"endpoint oauth2Token: body: accepts other members is false, want true": "As for oauth-provider.",
+		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth-provider."
+	},
 	"sso": {
 		"endpoint registerSSOProvider: body.samlConfig.idpMetadata.metadata: string, want anything": "Upstream has two alternatives here, and the second one refuses the member. Its description of that is empty."
 	},

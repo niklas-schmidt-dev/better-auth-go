@@ -163,6 +163,15 @@ func (p *Plugin) setEnabled(ctx context.Context, r *betterauth.Request, s *bette
 		if r.IsTransient(&s.Session) {
 			return nil
 		}
+		if !p.auth.Stateless() {
+			// Checking the password takes long enough for the session to be revoked,
+			// and it must not come back under another token.
+			if _, err := p.auth.Sessions.Get(ctx, s.Session.Token); errors.Is(err, db.ErrNotFound) {
+				return errUnauthorized
+			} else if err != nil {
+				return err
+			}
+		}
 		session, err := p.auth.Sessions.Create(ctx, betterauth.CreateSession{UserID: u.ID, Customize: func(v *betterauth.Session) { inherit(v, &s.Session) }})
 		if errors.Is(err, betterauth.ErrCancelWrite) {
 			return betterauth.ErrFailedToCreateSession.With(http.StatusInternalServerError)

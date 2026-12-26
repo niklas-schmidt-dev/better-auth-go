@@ -18,7 +18,10 @@ services:
     healthcheck: { test: ["CMD", "mysqladmin", "ping", "-proot_password"], interval: 2s, retries: 60 }
   mongodb:
     image: mongo:8
-    command: ["--replSet", "rs0", "--bind_ip_all"]
+    # Every collection and index is a file. Those of dropped databases stay open
+    # for ten minutes by default, and one run of all tests opens 64,000.
+    command: ["--replSet", "rs0", "--bind_ip_all", "--wiredTigerEngineConfigString", "file_manager=(close_idle_time=60)"]
+    ulimits: { nofile: 262144 }
     ports: ["127.0.0.1::27017"]
     tmpfs: ["/data/db"]
     healthcheck:

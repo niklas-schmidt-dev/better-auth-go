@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
@@ -143,17 +144,11 @@ func (n *objectNode) decodeFields(d *decoder, m map[string]any, dst reflect.Valu
 }
 
 func unknownIssue(names []string) Issue {
-	message := "Unrecognized key: "
+	label := "Unrecognized key: "
 	if len(names) > 1 {
-		message = "Unrecognized keys: "
+		label = "Unrecognized keys: "
 	}
-	for i, name := range names {
-		if i > 0 {
-			message += ", "
-		}
-		message += `"` + name + `"`
-	}
-	return Issue{Code: CodeUnrecognizedKeys, Message: message, Keys: names}
+	return Issue{Code: CodeUnrecognizedKeys, Message: label + `"` + strings.Join(names, `", "`) + `"`, Keys: names}
 }
 
 // missing reports a required member that is not there.

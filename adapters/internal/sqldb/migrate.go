@@ -209,9 +209,14 @@ func compare(tables []*physicalTable, live map[string]*TableInfo, skip func(*phy
 // those of upstream's migration, so either side finds nothing to do in a
 // database the other one created.
 func (d *Driver) PlanMigration(ctx context.Context) (*db.Migration, error) {
-	m, err := d.plan(ctx, d.conn)
+	var m *db.Migration
+	// The catalog may be locked by another instance that migrates.
+	err := d.retry(ctx, func() (err error) {
+		m, err = d.plan(ctx, d.conn)
+		return err
+	})
 	if err != nil {
-		return nil, d.wrap(ctx, err)
+		return nil, err
 	}
 	m.Apply = func(ctx context.Context) error {
 		if len(m.Unsafe) > 0 {

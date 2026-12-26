@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -54,10 +55,16 @@ var TestUser = Credentials{Name: "test user", Email: "test@test.com", Password: 
 
 // Options changes what New sets up. The zero value is what [New] uses.
 type Options struct {
-	// Database is "sqlite" (in memory), "postgres" or "memory". It defaults to
-	// the environment variable BETTERAUTH_TEST_DB, then to sqlite. Postgres
-	// needs a connection string in BETTERAUTH_TEST_POSTGRES and is given a
-	// schema of its own; the test is skipped without one.
+	// Database is "sqlite" (in memory), "memory", "postgres", "mysql", "mssql" or
+	// "mongodb". It defaults to the environment variable BETTERAUTH_TEST_DB, then
+	// to sqlite. The last four need the address of a server, with the right to
+	// create databases, in BETTERAUTH_TEST_POSTGRES, BETTERAUTH_TEST_MYSQL,
+	// BETTERAUTH_TEST_MSSQL or BETTERAUTH_TEST_MONGODB, and the test is skipped
+	// without one. Every server gets a database or schema of its own that is
+	// dropped after the test. Those of SQL Server are kept and used again.
+	//
+	// A second server shares the database of a first one with
+	// Config{Database: first.Config().Database}.
 	Database string
 	// NoTestUser starts with an empty database. That is also the case if the
 	// configuration does not allow signing up with a password.
@@ -129,6 +136,11 @@ func (o Options) New(tb testing.TB, configure ...func(*betterauth.Config)) *Inst
 		if !o.NoTestUser {
 			srv.addTestUser(tb)
 		}
+	}
+	// Repeating a statement after a deadlock takes a fraction of a millisecond.
+	// Stored times have none, so a bubble starts at a whole one again.
+	if now := time.Now(); now.Nanosecond()%1e6 != 0 {
+		time.Sleep(now.Truncate(time.Millisecond).Add(time.Millisecond).Sub(now))
 	}
 	return srv
 }
@@ -210,11 +222,15 @@ func baseURL(cfg *betterauth.Config) string {
 }
 
 func (o Options) database(tb testing.TB) db.Opener {
-	name := o.Database
-	if name == "" {
-		name = os.Getenv("BETTERAUTH_TEST_DB")
+	if o.Database != "" {
+		return openTestDatabase(tb, o.Database)
 	}
-	return openTestDatabase(tb, name)
+	name := os.Getenv("BETTERAUTH_TEST_DB")
+	database := openTestDatabase(tb, name)
+	if name == "mongodb" {
+		return withoutSerialIDs{database, tb}
+	}
+	return database
 }
 
 // Hasher is a password hasher that takes no time and protects nothing.

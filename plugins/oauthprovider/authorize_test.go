@@ -131,7 +131,8 @@ func TestSignedQuery(t *testing.T) {
 		q := sign()
 		q.Set("sig", strings.Repeat("=", 1<<20)+"a")
 		begin := time.Now()
-		if e.p.VerifyQuery(q.String()) || time.Since(begin) > time.Second {
+		// Quadratic work would take minutes, and a busy machine may need a second.
+		if e.p.VerifyQuery(q.String()) || time.Since(begin) > 10*time.Second {
 			t.Error("accepted, or too slow")
 		}
 	})

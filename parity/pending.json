@@ -1,11 +1,1 @@
-{
-	"cimd": [
-		"not registered in registry_test.go"
-	],
-	"mcp": [
-		"not registered in registry_test.go"
-	],
-	"stripe": [
-		"not registered in registry_test.go"
-	]
-}
+{}

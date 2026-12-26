@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -129,6 +130,20 @@ func TestAuthorizationURL(t *testing.T) {
 		}).Query()
 		if q.Get("a") != "caller" || q.Get("b") != "fixed" || q.Get("c") != "default" {
 			t.Errorf("query = %v", q)
+		}
+	})
+	t.Run("many extra parameters", func(t *testing.T) {
+		// Anybody can send them to the endpoint for sign-in.
+		const n = 200_000
+		req := request
+		req.Extra = url.Values{"a": {"caller"}}
+		for i := range n {
+			req.Extra.Set("p"+strconv.Itoa(i), "x")
+		}
+		begin := time.Now()
+		q := build(t, "", req, &oauth.AuthorizationOptions{Defaults: oauth.NewParams("a", "default")}).RawQuery
+		if took := time.Since(begin); took > 10*time.Second || strings.Count(q, "&p") != n || !strings.Contains(q, "&a=caller&") || strings.Contains(q, "a=default") {
+			t.Errorf("%d parameters after %s", strings.Count(q, "="), took)
 		}
 	})
 

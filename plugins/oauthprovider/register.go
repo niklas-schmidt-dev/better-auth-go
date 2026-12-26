@@ -380,8 +380,11 @@ func (p *Plugin) RegisterDiscovered(ctx context.Context, r *betterauth.Request, 
 		}
 		// Another request has stored it at the same time.
 		current, findErr := p.auth.DB().First[Client](ctx, db.Eq("clientId", doc.ClientID))
-		if findErr != nil || text(current.DiscoveryID) != d.Discovery.ID {
+		switch {
+		case findErr != nil || text(current.DiscoveryID) != d.Discovery.ID:
 			return nil, false, err
+		case current.ClientID != doc.ClientID: // some databases ignore case
+			return nil, false, badRequest(codeInvalidClient, "client_id differs from that of another client only in case")
 		}
 		d.Existing = current
 	}

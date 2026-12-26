@@ -1035,20 +1035,13 @@ func TestSessionsConcurrentCreate(t *testing.T) {
 	}
 }
 
-// sessionSharedDatabase opens the database of another server.
-type sessionSharedDatabase struct{ driver db.Driver }
-
-func (d sessionSharedDatabase) Open(context.Context, db.OpenOptions) (db.Driver, error) {
-	return d.driver, nil
-}
-
 // The lock of one process does not stop another server from revoking a session
 // between the update of the row and that of its copy.
 func TestSessionsRevokedByAnotherServer(t *testing.T) {
 	t.Parallel()
 	srv, kv := sessionStore{kv: true, stored: true}.server(t)
 	other, err := betterauth.New(t.Context(), betterauth.Config{
-		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: sessionSharedDatabase{srv.DB().Driver()},
+		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: srv.Config().Database,
 		SecondaryStorage: kv.MemoryKV, Session: betterauth.SessionConfig{StoreInDatabase: true},
 	})
 	if err != nil {

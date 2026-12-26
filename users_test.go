@@ -27,11 +27,15 @@ func TestUsersCreate(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
 	ctx := t.Context()
+	idLength := 32
+	if srv.DB().Driver().Name() == "mongodb" {
+		idLength = 24
+	}
 	u := &betterauth.User{Name: "Ada", Email: "Ada@Example.COM"}
 	if err := srv.Users.Create(ctx, u, sessionTestSource); err != nil {
 		t.Fatal(err)
 	}
-	if u.Email != "ada@example.com" || len(u.ID) != 32 || u.EmailVerified || u.CreatedAt.IsZero() || u.UpdatedAt.IsZero() {
+	if u.Email != "ada@example.com" || len(u.ID) != idLength || u.EmailVerified || u.CreatedAt.IsZero() || u.UpdatedAt.IsZero() {
 		t.Errorf("user %+v", u)
 	}
 	for _, email := range []string{"ada@example.com", "ADA@example.com"} {
@@ -55,11 +59,23 @@ func TestUsersCreate(t *testing.T) {
 	}
 }
 
+// wrappedDatabase wraps the driver of another database.
+type wrappedDatabase struct {
+	db.Opener
+	wrap func(db.Driver) db.Driver
+}
+
+func (o wrappedDatabase) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, error) {
+	d, err := o.Opener.Open(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return o.wrap(d), nil
+}
+
 // foldingDriver matches addresses that only look alike, like a collation that
 // ignores accents.
 type foldingDriver struct{ db.Driver }
-
-func (d foldingDriver) Open(context.Context, db.OpenOptions) (db.Driver, error) { return d, nil }
 
 func (d foldingDriver) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
 	if len(q.Where) == 1 && q.Where[0].Column != nil && q.Where[0].Column.Name == "email" {
@@ -75,7 +91,8 @@ func TestUsersByEmailLookalikes(t *testing.T) {
 	t.Parallel()
 	srv := betterauthtest.New(t)
 	auth, err := betterauth.New(t.Context(), betterauth.Config{
-		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: foldingDriver{srv.DB().Driver()},
+		BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret,
+		Database: wrappedDatabase{srv.Config().Database, func(d db.Driver) db.Driver { return foldingDriver{d} }},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +313,8 @@ func TestUsersDelete(t *testing.T) {
 		u := sessionUser(t, srv, "policy@test.com")
 		s := newSession(t, srv, u.ID)
 		auth, err := betterauth.New(t.Context(), betterauth.Config{
-			BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: undeletable{srv.DB().Driver()},
+			BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret,
+			Database: wrappedDatabase{srv.Config().Database, func(d db.Driver) db.Driver { return undeletable{d} }},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -355,8 +373,6 @@ func TestUsersDelete(t *testing.T) {
 // undeletable keeps users, like a row-level policy.
 type undeletable struct{ db.Driver }
 
-func (d undeletable) Open(context.Context, db.OpenOptions) (db.Driver, error) { return d, nil }
-
 func (d undeletable) Begin(ctx context.Context) (db.Tx, error) {
 	tx, err := d.Driver.Begin(ctx)
 	return undeletableTx{tx}, err
@@ -385,7 +401,7 @@ func TestUsersClaimEmail(t *testing.T) {
 	t.Run("removes what came before", func(t *testing.T) {
 		t.Parallel()
 		srv, u, s := setup(t)
-		got, err := srv.Users.ClaimEmail(t.Context(), u.ID)
+		got, err := srv.Users.ClaimEmail(t.Context(), u)
 		if err != nil || !got.EmailVerified {
 			t.Fatalf("user %+v, %v", got, err)
 		}
@@ -402,7 +418,7 @@ func TestUsersClaimEmail(t *testing.T) {
 		if _, err := srv.Users.Update(t.Context(), u.ID, db.Patch{"emailVerified": true}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := srv.Users.ClaimEmail(t.Context(), u.ID); err != nil {
+		if _, err := srv.Users.ClaimEmail(t.Context(), u); err != nil {
 			t.Fatal(err)
 		}
 		if accounts, _ := srv.Accounts.ByUser(t.Context(), u.ID); len(accounts) != 1 || sessionGone(t, srv, s.Token) {
@@ -418,7 +434,7 @@ func TestUsersClaimEmail(t *testing.T) {
 				t.Fatal(ok, err)
 			}
 			start := time.Now()
-			got, err := srv.Users.ClaimEmail(t.Context(), u.ID)
+			got, err := srv.Users.ClaimEmail(t.Context(), u)
 			if err != nil || got.EmailVerified || sessionGone(t, srv, s.Token) {
 				t.Errorf("the loser did the work: %+v, %v", got, err)
 			}
@@ -431,7 +447,7 @@ func TestUsersClaimEmail(t *testing.T) {
 		t.Parallel()
 		srv, u, s := setup(t, func(c *betterauth.Config) { c.SecondaryStorage = newSessionKV() })
 		for range 2 {
-			if got, err := srv.Users.ClaimEmail(t.Context(), u.ID); err != nil || !got.EmailVerified || !sessionGone(t, srv, s.Token) {
+			if got, err := srv.Users.ClaimEmail(t.Context(), u); err != nil || !got.EmailVerified || !sessionGone(t, srv, s.Token) {
 				t.Errorf("user %+v, %v", got, err)
 			}
 		}

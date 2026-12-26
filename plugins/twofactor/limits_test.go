@@ -500,6 +500,20 @@ func TestResendDuringGuess(t *testing.T) {
 	}
 }
 
+func TestDefaultAttempts(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, twofactor.Config{})
+	enableOTP(t, srv.SignedIn(t))
+	c := srv.challenged(t)
+	code := srv.sendCode(t, c)
+	for range 5 {
+		verifyOTP(t, c, wrong(code)).WantError(t, 401, twofactor.ErrInvalidCode)
+	}
+	if r := verifyOTP(t, c, code).WantError(t, 400, twofactor.ErrTooManyAttempts); r.Message() != "Too many attempts. Please request a new code." {
+		t.Errorf("message %q", r.Message())
+	}
+}
+
 // Hooks can refuse to store the values a sign-in depends on.
 func TestVetoedChallenge(t *testing.T) {
 	t.Parallel()
@@ -542,6 +556,25 @@ func TestVetoedChallenge(t *testing.T) {
 				t.Errorf("%d values are left, %v", n, err)
 			}
 		})
+	}
+}
+
+func TestVetoedCode(t *testing.T) {
+	t.Parallel()
+	srv := newServer(t, twofactor.Config{}, func(c *betterauth.Config) {
+		c.DatabaseHooks.Verification.BeforeCreate = func(_ context.Context, v *betterauth.Verification) error {
+			if strings.HasPrefix(v.Identifier, "2fa-otp-") {
+				return betterauth.ErrCancelWrite
+			}
+			return nil
+		}
+	})
+	enableOTP(t, srv.SignedIn(t))
+	c := srv.challenged(t)
+	srv.sent.Reset()
+	c.Post(t, "/two-factor/send-otp", object{}).WantError(t, 500, betterauth.ErrFailedToCreateVerification)
+	if srv.sent.Len() != 0 {
+		t.Error("a code that is not stored was sent")
 	}
 }
 

@@ -243,6 +243,7 @@ type Plugin struct {
 	// ownOrigins is false if the base URL can be that of any tenant, see
 	// Config.Origins.
 	ownOrigins bool
+	extra      []*db.Column // of the table, without a field in Passkey
 }
 
 // New returns the plugin, which belongs to one server. Mistakes in the
@@ -282,6 +283,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		ErrAuthenticationFailed, ErrNoSession, ErrUserNotFound, ErrUpdateFailed, ErrSessionRequired, ErrResolveUserRequired,
 		ErrResolvedUserInvalid, ErrPreviouslyRegistered, ErrRegistrationCancelled, ErrAuthenticationCancelled, ErrUnknown)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: p.forgetUser}})
+	reg.OnInit(func(context.Context) (err error) {
+		p.extra, err = p.auth.DB().ExtraColumns[Passkey]()
+		return err
+	})
 	p.addEndpoints(reg)
 	return nil
 }
@@ -362,8 +367,18 @@ func (p *Plugin) passkeysOf(ctx context.Context, userID string) ([]Passkey, erro
 	return p.auth.DB().Find[Passkey](ctx, db.Eq("userId", userID))
 }
 
+// public returns a passkey for a response, without hidden columns.
+func (p *Plugin) public(pk Passkey) Passkey {
+	pk.Extra = db.Visible(p.extra, pk.Extra)
+	return pk
+}
+
 func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]Passkey, error) {
-	return p.passkeysOf(ctx, r.Session().User.ID)
+	passkeys, err := p.passkeysOf(ctx, r.Session().User.ID)
+	for i := range passkeys {
+		passkeys[i] = p.public(passkeys[i])
+	}
+	return passkeys, err
 }
 
 // owned loads a passkey of the signed-in user.
@@ -417,5 +432,8 @@ func (p *Plugin) update(ctx context.Context, r *betterauth.Request, in *UpdateIn
 	if errors.Is(err, db.ErrNotFound) {
 		return UpdateResult{}, ErrUpdateFailed.With(http.StatusInternalServerError)
 	}
-	return UpdateResult{Passkey: pk}, err
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	return UpdateResult{Passkey: new(p.public(*pk))}, nil
 }

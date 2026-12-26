@@ -174,7 +174,7 @@ func TestCustomNames(t *testing.T) {
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.User.Table = db.TableOptions{Name: "people", Columns: map[string]string{"email": "email_address"}}
 		c.Session.Table = db.TableOptions{Name: "logins", Columns: map[string]string{"userId": "person", "token": "secret_token"}}
-		c.Account.Table = db.TableOptions{Name: "identities", Columns: map[string]string{"providerId": "issuer_name"}}
+		c.Account.Table = db.TableOptions{Name: "identities", Columns: map[string]string{"providerId": "provider_alias", "accountId": "provider_subject"}}
 		c.Verification.Table = db.TableOptions{Name: "proofs", Columns: map[string]string{"identifier": "subject"}}
 	})
 	browser := srv.Client()
@@ -185,6 +185,14 @@ func TestCustomNames(t *testing.T) {
 	}
 	if n, err := srv.DB().Count[betterauth.Account](t.Context()); err != nil || n != 2 {
 		t.Errorf("%d accounts, %v", n, err)
+	}
+	account := srv.Schema().Table("account")
+	if account.Column("providerId").Physical() != "provider_alias" || account.Column("accountId").Physical() != "provider_subject" || account.Column("issuer") != nil || len(account.Indexes) != 0 {
+		t.Errorf("table %+v", account)
+	}
+	userID := s.User["id"].(string)
+	if acc, err := srv.Accounts.ByKey(t.Context(), betterauth.AccountKey{ProviderID: "credential", AccountID: userID}); err != nil || acc.UserID != userID {
+		t.Errorf("account %+v, %v", acc, err)
 	}
 	addVerification(t, srv, "custom", "x", time.Minute)
 	v, err := srv.Verifications.Take(t.Context(), "custom")
@@ -226,10 +234,10 @@ func TestAdditionalFields(t *testing.T) {
 			if at, err := time.Parse(time.RFC3339, s.User["dateField"].(string)); err != nil || time.Until(at) < 23*time.Hour {
 				t.Errorf("date %v, %v", s.User["dateField"], err)
 			}
-			body["email"], body["newField"] = "given@test.com", "given"
+			body["email"], body["newField"], body["dateField"] = "given@test.com", "given", "2030-01-02T04:04:05.678+01:00"
 			browser.Post(t, "/sign-up/email", body).Want(t, http.StatusOK)
-			if got := currentSession(t, browser, "").User["newField"]; got != "given" {
-				t.Errorf("given value %v", got)
+			if got := currentSession(t, browser, "").User; got["newField"] != "given" || got["dateField"] != "2030-01-02T03:04:05.678Z" {
+				t.Errorf("given values %v", got)
 			}
 			browser.Post(t, "/update-user", map[string]any{"newField": "updated"}).Want(t, http.StatusOK)
 			if got := currentSession(t, browser, "").User["newField"]; got != "updated" {

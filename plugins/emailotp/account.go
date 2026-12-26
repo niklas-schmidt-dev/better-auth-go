@@ -149,7 +149,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInIn
 	case errors.Is(err, db.ErrNotFound):
 		user, err = p.signUp(ctx, email, in)
 	case err == nil && !user.EmailVerified:
-		user, err = p.auth.Users.ClaimEmail(ctx, user.ID)
+		user, err = p.auth.Users.ClaimEmail(ctx, user)
 		if errors.Is(err, db.ErrNotFound) || errors.Is(err, betterauth.ErrCancelWrite) {
 			err = ErrInvalid.With(http.StatusBadRequest)
 		}
@@ -229,7 +229,9 @@ func (p *Plugin) resetPassword(ctx context.Context, _ *betterauth.Request, in *R
 		if err != nil || user.EmailVerified {
 			return err
 		}
-		updated, err := p.auth.Users.Update(ctx, user.ID, db.Patch{"emailVerified": true})
+		// Hashing takes long enough for the user to change the address, which the
+		// code does not prove then.
+		updated, err := p.auth.Users.Update(ctx, user.ID, db.Patch{"emailVerified": true}, db.Eq("email", user.Email))
 		if err != nil && !errors.Is(err, betterauth.ErrCancelWrite) && !errors.Is(err, db.ErrNotFound) {
 			return err
 		}

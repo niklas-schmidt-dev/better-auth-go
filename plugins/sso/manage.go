@@ -233,7 +233,7 @@ func (p *Plugin) visible(provider *Provider) db.Values {
 // managed returns the provider if the user of the request may manage it: the user
 // who registered it or, if it belongs to an organization, its owners and admins.
 func (p *Plugin) managed(ctx context.Context, r *betterauth.Request, providerID string) (*Provider, error) {
-	provider, err := p.stored(ctx, db.Eq("providerId", providerID))
+	provider, err := p.byID(ctx, providerID)
 	if err != nil {
 		return nil, err
 	}
@@ -689,13 +689,34 @@ func (p *Plugin) change(ctx context.Context, r *betterauth.Request, providerID s
 	})
 }
 
+// deleteAccounts removes the accounts of a provider, each by its own id: the
+// database may take the id of the provider for that of others as well, in MySQL
+// "cređential" for the "credential" of all passwords.
+func (p *Plugin) deleteAccounts(ctx context.Context, providerID string) error {
+	var ids []string
+	for account, err := range p.auth.DB().All[betterauth.Account](ctx, db.Eq("providerId", providerID)) {
+		if err != nil {
+			return err
+		}
+		if account.ProviderID == providerID {
+			ids = append(ids, account.ID)
+		}
+	}
+	for chunk := range slices.Chunk(ids, 500) { // older versions of SQLite bind 999 values
+		if _, err := p.auth.DB().Delete[betterauth.Account](ctx, db.In("id", chunk)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p *Plugin) deleteProvider(ctx context.Context, r *betterauth.Request, in *ProviderInput) (*betterauth.SuccessResult, error) {
 	err := p.change(ctx, r, in.ProviderID, func(ctx context.Context, provider *Provider) error {
 		if err := p.guard(ctx, provider, Mutation{Delete: true}); err != nil {
 			return err
 		}
 		// Another provider could take the id and with it the accounts.
-		if _, err := p.auth.DB().Delete[betterauth.Account](ctx, db.Eq("providerId", in.ProviderID)); err != nil {
+		if err := p.deleteAccounts(ctx, provider.ProviderID); err != nil {
 			return err
 		}
 		_, err := p.auth.DB().Delete[Provider](ctx, db.Eq("id", provider.ID))

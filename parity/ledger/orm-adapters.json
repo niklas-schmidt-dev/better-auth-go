@@ -166,5 +166,7 @@
   {"file": "e2e/adapter/test/drizzle-v2-relations-adapter/adapter.drizzle.schema-check.test.ts", "title": "uses relation tables and preserves renamed model keys", "skip": "runtime-specific: Drizzle"},
   {"file": "e2e/adapter/test/drizzle-v2-relations-adapter/adapter.drizzle.schema-check.test.ts", "title": "keeps explicit validation when runtime validation is disabled", "skip": "runtime-specific: Drizzle"},
   {"file": "e2e/adapter/test/drizzle-v2-relations-adapter/adapter.drizzle.string-dates.test.ts", "title": "writes, filters on, and reads back a Date", "go": "adapters/mysql:TestConformance/defaults/Driver/RandomIDs/Times"},
-  {"file": "e2e/adapter/test/drizzle-v2-relations-adapter/adapter.drizzle.string-dates.test.ts", "title": "reads a date-time without a time zone as UTC", "go": "adapters/internal/sqldb:TestParseTime"}
+  {"file": "e2e/adapter/test/drizzle-v2-relations-adapter/adapter.drizzle.string-dates.test.ts", "title": "reads a date-time without a time zone as UTC", "go": "adapters/internal/sqldb:TestParseTime"},
+  {"file": "packages/drizzle-adapter/src/relations-v2/generate-drizzle-schema.test.ts", "title": "name: string", "skip": "runtime-specific: generates Drizzle source code"},
+  {"file": "packages/drizzle-adapter/src/relations-v2/generate-drizzle-schema.test.ts", "title": "name", "skip": "runtime-specific: generates Drizzle source code"}
 ]

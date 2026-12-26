@@ -805,8 +805,8 @@ func TestMiddleware(t *testing.T) {
 		},
 		"missing scope": {
 			path: "/admin", authorization: "Bearer " + sign(t, rsaKey(), nil), status: 403,
-			challenge: `Bearer error="insufficient_scope", error_description="access token is missing required scope: admin", ` +
-				metadata + `, scope="admin"`,
+			challenge: `Bearer error="insufficient_scope", scope="admin", ` + metadata +
+				`, error_description="access token is missing required scope: admin"`,
 			body: `{"message":"access token is missing required scope: admin","error":"insufficient_scope",` +
 				`"error_description":"access token is missing required scope: admin"}`,
 		},
@@ -839,6 +839,14 @@ func TestMiddleware(t *testing.T) {
 		})
 	}
 
+	t.Run("own error format", func(t *testing.T) {
+		srv := protect(t, func(c *oauth.AccessTokenConfig) {
+			c.ErrorBody = func(status int, message string) any { return []any{status, message} }
+		}, nil)
+		if res, body := send(t, srv, "", ""); res.StatusCode != 401 || body != `[401,"missing authorization header"]` {
+			t.Errorf("status %d, body %s", res.StatusCode, body)
+		}
+	})
 	t.Run("DPoP", func(t *testing.T) {
 		bound := sign(t, rsaKey(), static("cnf", map[string]any{"jkt": thumbprint(t, ecKey())})())
 		proof := func(origin string) string {

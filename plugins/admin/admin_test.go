@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"net/http"
 	"net/url"
@@ -300,6 +301,25 @@ func TestListUsers(t *testing.T) {
 	}
 }
 
+// A user must not be able to store a value that breaks the list for everybody.
+func TestListUsersWithDeepValue(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
+		c.User.Table.Extra = []*db.Column{{Name: "settings", Kind: db.KindJSON, Nullable: true}}
+	})
+	for _, depth := range []int{9_999, 9_899} {
+		nested := strings.Repeat("[", depth) + strings.Repeat("]", depth)
+		s.bob.Post(t, "/update-user", jsontext.Value(`{"settings":`+nested+`}`))
+		s.root.Get(t, "/admin/list-users").Want(t, 200)
+	}
+	if name := s.DB().Driver().Name(); name == "mssql" || name == "mysql" {
+		return // they refuse it: columns of 8000 bytes, JSON with 100 levels
+	}
+	if u, err := s.Users.Get(t.Context(), s.bobID); err != nil || u.Extra["settings"] == nil {
+		t.Errorf("nothing was stored: %v", err)
+	}
+}
+
 func TestSetRole(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, admin.Config{})
@@ -418,6 +438,29 @@ func TestBan(t *testing.T) {
 			s.root.Post(t, path, body{"userId": "unknown"}).WantError(t, 404, betterauth.ErrUserNotFound)
 		}
 	})
+}
+
+// A sign-in lifts a ban that has ended, but not one that was added a moment ago.
+func TestBanDuringSignIn(t *testing.T) {
+	t.Parallel()
+	var again func()
+	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
+		c.DatabaseHooks.User.BeforeUpdate = func(_ context.Context, set db.Patch) error {
+			if f := again; f != nil && set["banned"] == false {
+				again = nil
+				f()
+			}
+			return nil
+		}
+	})
+	if _, err := s.Users.Update(t.Context(), s.bobID, db.Patch{"banned": true, "banExpires": time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	again = func() { s.root.Post(t, "/admin/ban-user", body{"userId": s.bobID}).Want(t, 200) }
+	s.signIn(t, "bob@example.com", password).WantError(t, 403, admin.ErrBannedUser)
+	if u, err := s.Users.Get(t.Context(), s.bobID); err != nil || !admin.Banned(u) || admin.BanExpires(u) != nil {
+		t.Errorf("%+v, %v", u, err)
+	}
 }
 
 func TestBanDefaults(t *testing.T) {
@@ -697,6 +740,23 @@ func TestRemoveUser(t *testing.T) {
 	}
 	s.bob.Get(t, "/list-sessions").Want(t, 401)
 	s.root.Post(t, "/admin/remove-user", body{"userId": s.bobID}).WantError(t, 404, betterauth.ErrUserNotFound)
+}
+
+func TestRemoveUserFromSecondaryStorage(t *testing.T) {
+	t.Parallel()
+	kv := db.NewMemoryKV()
+	s := newSite(t, admin.Config{}, func(c *betterauth.Config) { c.SecondaryStorage = kv })
+	token := s.bob.Get(t, "/get-session").Want(t, 200).Decode[betterauth.GetSessionResult](t).Session.Token
+	if _, ok, err := kv.Get(t.Context(), token); !ok || err != nil {
+		t.Fatal("the session is not in the storage", err)
+	}
+	s.root.Post(t, "/admin/remove-user", body{"userId": s.bobID}).Want(t, 200)
+	if _, ok, err := kv.Get(t.Context(), token); ok || err != nil {
+		t.Error("the session is still in the storage", err)
+	}
+	if r := s.bob.Get(t, "/get-session").Want(t, 200); string(r.Body) != "null" {
+		t.Errorf("session %s", r.Body)
+	}
 }
 
 func TestWithoutPermission(t *testing.T) {

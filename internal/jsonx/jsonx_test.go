@@ -5,8 +5,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"math"
+	"math/rand/v2"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -148,6 +150,21 @@ func TestDepthLimit(t *testing.T) {
 	}
 }
 
+// What one request may bring in, other responses have to be able to carry.
+func TestDeepValueCanBeWritten(t *testing.T) {
+	t.Parallel()
+	v, err := Decode([]byte(strings.Repeat("[", maxDepth) + strings.Repeat("]", maxDepth)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		v = map[string]any{"wrapped": []any{v}}
+	}
+	if _, err := Marshal(v); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestObject(t *testing.T) {
 	t.Parallel()
 	var o Object
@@ -176,6 +193,91 @@ func TestObject(t *testing.T) {
 	}
 	for range o.All() {
 		break
+	}
+}
+
+// TestObjectOrder compares objects of every size around the limit of the linear
+// search with the order JavaScript has.
+func TestObjectOrder(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(1, 2))
+	for size := range 60 {
+		var o Object
+		var indexes []int
+		var others []string
+		want := map[string]int{}
+		for i := range size {
+			n := random.IntN(40)
+			name := strconv.Itoa(n)
+			_, known := want[name]
+			if random.IntN(2) == 0 {
+				name = "k" + name
+				if _, known = want[name]; !known {
+					others = append(others, name)
+				}
+			} else if !known {
+				indexes = append(indexes, n)
+			}
+			o.Set(name, i)
+			want[name] = i
+			if random.IntN(20) == 0 {
+				for range o.All() { // reading in between changes nothing
+				}
+			}
+		}
+		slices.Sort(indexes)
+		var names, got []string
+		for _, n := range indexes {
+			names = append(names, strconv.Itoa(n))
+		}
+		names = append(names, others...)
+		for name, v := range want {
+			if stored, ok := o.Get(name); !ok || stored != v {
+				t.Fatalf("size %d: %s is %v, want %d", size, name, stored, v)
+			}
+		}
+		for name, v := range o.All() {
+			if got = append(got, name); v != want[name] {
+				t.Fatalf("size %d: %s is %v, want %d", size, name, v, want[name])
+			}
+		}
+		if !slices.Equal(got, names) || o.Len() != len(names) {
+			t.Fatalf("size %d: order is %v, want %v", size, got, names)
+		}
+	}
+}
+
+// TestManyMembers covers hostile objects, for which each order of the names once
+// took time in proportion to the square of their number.
+func TestManyMembers(t *testing.T) {
+	t.Parallel()
+	const n = 200_000
+	for name, member := range map[string]func(i int) string{
+		"ascending":  strconv.Itoa,
+		"descending": func(i int) string { return strconv.Itoa(n - i) },
+		"mixed": func(i int) string {
+			if i%2 == 0 {
+				return "k" + strconv.Itoa(i)
+			}
+			return strconv.Itoa(n - i)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			text := []byte{'{'}
+			for i := range n {
+				text = append(strconv.AppendQuote(text, member(i)), ":0,"...)
+			}
+			text[len(text)-1] = '}'
+			begin := time.Now()
+			v, err := Parse(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := v.(*Object); o.Len() != n || time.Since(begin) > 20*time.Second {
+				t.Errorf("%d members after %s", o.Len(), time.Since(begin))
+			}
+		})
 	}
 }
 

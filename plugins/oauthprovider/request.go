@@ -106,8 +106,14 @@ type Prompt string
 // Has reports whether the list contains a value.
 func (p *Prompt) Has(value string) bool { return p != nil && slices.Contains(p.list(), value) }
 
+// list leaves out all white space around the values. A value that Validate
+// accepts must have its effect.
 func (p *Prompt) list() []string {
-	return slices.DeleteFunc(strings.Split(string(*p), " "), func(s string) bool { return js.TrimSpace(s) == "" })
+	list := strings.Split(string(*p), " ")
+	for i := range list {
+		list[i] = js.TrimSpace(list[i])
+	}
+	return slices.DeleteFunc(list, func(s string) bool { return s == "" })
 }
 
 // Validate implements bind.Validator.
@@ -117,9 +123,9 @@ func (p *Prompt) Validate() error {
 		return errors.New("prompt must include at least one value")
 	}
 	var errs []error
-	for i := range list {
-		if list[i] = js.TrimSpace(list[i]); !slices.Contains(promptValues, list[i]) {
-			errs = append(errs, bind.Invalid("unsupported prompt value: "+list[i]))
+	for _, value := range list {
+		if !slices.Contains(promptValues, value) {
+			errs = append(errs, bind.Invalid("unsupported prompt value: "+value))
 		}
 	}
 	if slices.Contains(list, promptNone) && slices.ContainsFunc(list, func(s string) bool {

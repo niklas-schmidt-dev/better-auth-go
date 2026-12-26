@@ -575,8 +575,7 @@ func TestRetriesPerDriver(t *testing.T) {
 	}
 	count["first"]()
 	eventually(t, "first attempt", func() bool { return p.count("createIndexes", "first_email_uidx") == 1 })
-	count["second"]()
-	eventually(t, "index of the second driver", created("second"))
+	eventually(t, "index of the second driver", func() bool { count["second"](); return created("second")() })
 	eventually(t, "index of the first driver", func() bool { count["first"](); return created("first")() })
 	if n := p.count("createIndexes", "first_email_uidx"); n != 2 {
 		t.Errorf("%d attempts", n)

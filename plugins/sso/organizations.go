@@ -166,7 +166,10 @@ func (p *Plugin) byDomain(ctx context.Context, domain string, where ...db.Query)
 	// The column may list several domains, so the database can only narrow down.
 	var candidates []db.Query
 	for rest := domain; ; {
-		candidates = append(candidates, db.Fold(db.Contains("domain", rest)))
+		// Longer names match nothing. Anybody can send one with many labels.
+		if len(rest) <= maxHostname {
+			candidates = append(candidates, db.Fold(db.Contains("domain", rest)))
+		}
 		_, parent, ok := strings.Cut(rest, ".")
 		if !ok {
 			break
@@ -177,6 +180,9 @@ func (p *Plugin) byDomain(ctx context.Context, domain string, where ...db.Query)
 			break
 		}
 		rest = parent
+	}
+	if len(candidates) == 0 {
+		return nil, nil
 	}
 	var found []Provider
 	for provider, err := range p.auth.DB().All[Provider](ctx, append(where, db.Or(candidates...))...) {

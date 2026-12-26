@@ -53,6 +53,9 @@ func (p *Plugin) Client(ctx context.Context, clientID string) (*Client, error) {
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
+	if c != nil && c.ClientID != clientID { // some databases ignore case
+		return nil, nil
+	}
 	r, _ := betterauth.RequestFrom(ctx)
 	if c != nil {
 		if text(c.DiscoveryID) != "" {

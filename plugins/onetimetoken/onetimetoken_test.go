@@ -237,6 +237,15 @@ func TestHeader(t *testing.T) {
 	})
 }
 
+// An application may answer without a token of its own.
+func TestEmptyToken(t *testing.T) {
+	t.Parallel()
+	srv, _ := newServer(t, onetimetoken.Config{NewToken: func(context.Context, *betterauth.SessionUser) (string, error) { return "", nil }})
+	if r := srv.SignedIn(t).Get(t, "/one-time-token/generate").Want(t, 200); string(r.Body) != `{"token":""}` {
+		t.Errorf("reply %s", r.Body)
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
 	hash := func(context.Context, string) (string, error) { return "", errors.New("unused") }

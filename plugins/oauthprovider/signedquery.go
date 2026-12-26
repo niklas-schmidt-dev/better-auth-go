@@ -158,7 +158,7 @@ func withoutPrompt(q netx.Query, prompt string) netx.Query {
 	q = slices.Clone(q)
 	value, _ := q.Get("prompt")
 	list := strings.Split(value, " ")
-	i := slices.Index(list, prompt)
+	i := slices.IndexFunc(list, func(s string) bool { return js.TrimSpace(s) == prompt }) // as in Prompt.Has
 	if i < 0 {
 		return q
 	}

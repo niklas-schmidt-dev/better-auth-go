@@ -310,7 +310,7 @@ func (p *Plugin) redeem(ctx context.Context, token string) (user *betterauth.Use
 	if err != nil || user.EmailVerified {
 		return user, false, err
 	}
-	user, err = p.auth.Users.ClaimEmail(ctx, user.ID)
+	user, err = p.auth.Users.ClaimEmail(ctx, user)
 	if errors.Is(err, db.ErrNotFound) || errors.Is(err, betterauth.ErrCancelWrite) {
 		err = &refused{code: "user_not_found"}
 	}

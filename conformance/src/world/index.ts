@@ -121,7 +121,9 @@ function interesting(headers: Record<string, string>) {
 			if (uninteresting.has(name)) return false;
 			if (name === "accept") return value !== "*/*";
 			// The defaults of the HTTP clients.
-			if (name === "user-agent") return !/^(node|undici|Go-http-client)/.test(value);
+			if (name === "user-agent") return !/^(node|undici|Go-http-client|Stripe\/|better-auth-go$)/.test(value);
+			// The random key both clients of Stripe send, unlike one from the configuration.
+			if (name === "idempotency-key") return !/^(stripe-node-retry|better-auth-go)-/.test(value);
 			return !name.startsWith("x-stripe-client");
 		}),
 	);

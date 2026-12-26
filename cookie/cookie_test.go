@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -386,6 +387,23 @@ func TestGetChunked(t *testing.T) {
 				t.Errorf("GetChunked = %q, want %q", got, v.Value)
 			}
 		})
+	}
+}
+
+// A header may be a megabyte long, and anybody can send one.
+func TestManyCookies(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	for i := range 120_000 {
+		fmt.Fprintf(&b, "%x=;", 1<<16+i)
+	}
+	b.WriteString("data.0=x")
+	start := time.Now()
+	if got := Parse(b.String()).GetChunked("data"); got != "x" {
+		t.Errorf("GetChunked returned %q", got)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("reading %d bytes took %v", b.Len(), took)
 	}
 }
 

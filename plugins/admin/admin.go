@@ -355,11 +355,22 @@ func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error 
 		return nil
 	}
 	if ends := BanExpires(u); ends != nil && ends.Before(time.Now()) {
-		_, err := p.auth.Users.Update(ctx, u.ID, notBanned())
+		// The guard keeps a new ban that arrives at the same time.
+		_, err := p.auth.Users.Update(ctx, u.ID, notBanned(), db.Lt("banExpires", time.Now()))
 		if errors.Is(err, betterauth.ErrCancelWrite) {
 			return nil
 		}
-		return err
+		if !errors.Is(err, db.ErrNotFound) {
+			return err
+		}
+		if u, err = p.auth.Users.Get(ctx, s.UserID); errors.Is(err, db.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !Banned(u) {
+			return nil
+		}
 	}
 	message := p.config.BannedMessage
 	if p.config.BannedMessageFunc != nil {

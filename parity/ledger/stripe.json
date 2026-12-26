@@ -1,0 +1,1011 @@
+[
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should swap line item prices when upgrading immediately",
+  "go": "plugins/stripe:TestLineItems/swap"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should swap line item prices in scheduled phase",
+  "go": "plugins/stripe:TestLineItems/swap"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should add new line items when upgrading to a plan with more items",
+  "go": "plugins/stripe:TestLineItems/add"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should remove extra line items when downgrading to a plan with fewer items",
+  "go": "plugins/stripe:TestLineItems/remove"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should not duplicate line items already present in the subscription (immediate)",
+  "go": "plugins/stripe:TestLineItems/already_there"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should not duplicate line items already present in scheduled phase",
+  "go": "plugins/stripe:TestLineItems/already_there"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should update subscription via checkoutSessionId and redirect",
+  "go": "plugins/stripe:TestSuccess/paid"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should redirect without update when checkoutSessionId is missing",
+  "go": "plugins/stripe:TestSuccessRedirects"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should replace {CHECKOUT_SESSION_ID} placeholder in callbackURL with actual session ID",
+  "go": [
+   "plugins/stripe:TestSuccess/paid",
+   "plugins/stripe:TestSuccessRedirects"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should reject a duplicated %s query parameter",
+  "go": "plugins/stripe:TestSuccessRedirects"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should redirect when checkout session retrieval fails",
+  "go": [
+   "plugins/stripe:TestSuccessRedirects",
+   "plugins/stripe:TestSuccess/missing_at_Stripe"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should not include quantity for metered base price in checkout session",
+  "go": "plugins/stripe:TestPrices/metered"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should still include quantity for licensed base price in checkout session",
+  "go": [
+   "plugins/stripe:TestPrices/annual",
+   "plugins/stripe:TestCheckout"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should not include quantity for metered price during billing portal upgrade",
+  "go": "plugins/stripe:TestChangePlan/to_a_price_by_usage"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should not include quantity for metered price during direct subscription upgrade",
+  "go": "plugins/stripe:TestLineItems/to_a_price_by_usage"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "should not include quantity for metered price during scheduled upgrade",
+  "go": "plugins/stripe:TestLineItems/to_a_price_by_usage"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "preserves plan freeTrial when getCheckoutSessionParams returns custom subscription_data",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "does not let getCheckoutSessionParams override library-owned flow-routing fields",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "passes UX-only params from getCheckoutSessionParams through to Stripe",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "lets getCheckoutSessionParams override customer_update",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "falls back to library default customer_update when getCheckoutSessionParams omits it",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "uses request-time locale over getCheckoutSessionParams locale",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "falls back to getCheckoutSessionParams locale when request omits locale",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/checkout.test.ts",
+  "title": "preserves internal subscription metadata when getCheckoutSessionParams returns custom subscription_data",
+  "go": "plugins/stripe:TestCheckoutParams"
+ },
+ {
+  "file": "packages/stripe/test/customer-id-input.test.ts",
+  "title": "rejects stripeCustomerId on sign-up",
+  "go": "plugins/stripe:TestCustomerIDIsReadOnly"
+ },
+ {
+  "file": "packages/stripe/test/customer-id-input.test.ts",
+  "title": "rejects stripeCustomerId on update-user and leaves Stripe untouched",
+  "go": "plugins/stripe:TestCustomerIDIsReadOnly"
+ },
+ {
+  "file": "packages/stripe/test/customer-id-input.test.ts",
+  "title": "opens the billing portal and checkout on the user's own customer",
+  "go": "plugins/stripe:TestCustomerIDIsReadOnly"
+ },
+ {
+  "file": "packages/stripe/test/customer-id-input.test.ts",
+  "title": "keeps an organization member off the organization's billing portal",
+  "go": [
+   "plugins/stripe:TestMembersAndPortal",
+   "plugins/stripe:TestCustomerIDIsReadOnly"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/customer-id-input.test.ts",
+  "title": "uses the customer type the middleware authorized when it comes from the query",
+  "go": "plugins/stripe:TestReferenceInQuery"
+ },
+ {
+  "file": "packages/stripe/test/customer-id-input.test.ts",
+  "title": "keeps sign-up, profile update, portals, organization upgrade and webhooks working",
+  "go": [
+   "plugins/stripe:TestSignUpCreatesCustomer",
+   "plugins/stripe:TestEmailReachesCustomer",
+   "plugins/stripe:TestMembersAndPortal",
+   "plugins/stripe:TestOrganizationCustomer/new",
+   "plugins/stripe:TestSubscriptionCreated/by_the_month"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should create a customer on sign up",
+  "go": "plugins/stripe:TestSignUpCreatesCustomer"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should only call Stripe customers.create once for signup and upgrade",
+  "go": "plugins/stripe:TestSignUpCreatesCustomer"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should update stripe customer email when user email changes",
+  "go": "plugins/stripe:TestEmailReachesCustomer"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should call getCustomerCreateParams and merge with default params",
+  "go": "plugins/stripe:TestCustomerParams"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should use getCustomerCreateParams to add custom address",
+  "go": "plugins/stripe:TestCustomerParams"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should properly merge nested objects using defu",
+  "go": [
+   "plugins/stripe:TestCustomerParams",
+   "plugins/stripe/stripeapi:TestMerge"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should work without getCustomerCreateParams",
+  "go": "plugins/stripe:TestSignUpCreatesCustomer"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should NOT create duplicate customer when email already exists in Stripe",
+  "go": "plugins/stripe:TestTakeOverCustomer/without_an_owner_at_sign-up"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should CREATE customer only when user has no stripeCustomerId and none exists in Stripe",
+  "go": "plugins/stripe:TestSignUpCreatesCustomer"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should NOT return organization customer when searching for user customer with same email",
+  "go": "plugins/stripe:TestTakeOverCustomer/of_an_organization_at_sign-up"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should find existing user customer even when organization customer with same email exists",
+  "go": "plugins/stripe:TestTakeOverCustomer/without_an_owner_but_with_a_type_at_sign-up"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should create organization customer with customerType metadata",
+  "go": "plugins/stripe:TestOrganizationCustomer/new"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should fall back to customers.list when customers.search is unavailable (user signup)",
+  "go": "plugins/stripe:TestTakeOverCustomer/without_an_owner_but_with_a_type_at_sign-up_without_search"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "should fall back to customers.list when customers.search is unavailable (user upgrade)",
+  "go": "plugins/stripe:TestTakeOverCustomer/without_an_owner_but_with_a_type_at_upgrade_without_search"
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "signup: $when",
+  "go": [
+   "plugins/stripe:TestTakeOverCustomer/of_another_user_at_sign-up",
+   "plugins/stripe:TestTakeOverCustomer/with_an_unverified_address_at_sign-up",
+   "plugins/stripe:TestTakeOverCustomer/without_an_owner_at_sign-up"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/customer.test.ts",
+  "title": "creates a new customer on upgrade when the matched customer belongs to another user",
+  "go": "plugins/stripe:TestTakeOverCustomer/of_another_user_at_upgrade"
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "drops __proto__ from user metadata on customerMetadata.set",
+  "go": "plugins/stripe:TestCustomerMetadata"
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "drops constructor and prototype from user metadata on customerMetadata.set",
+  "go": "plugins/stripe:TestCustomerMetadata"
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "drops __proto__ from user metadata on subscriptionMetadata.set",
+  "go": "plugins/stripe:TestCheckout"
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "internal fields always take precedence over user metadata",
+  "go": [
+   "plugins/stripe:TestCustomerMetadata",
+   "plugins/stripe:TestCustomerParams"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "customerMetadata.set protects internal fields",
+  "go": "plugins/stripe:TestCustomerMetadata"
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "customerMetadata.get extracts typed fields",
+  "go": [
+   "plugins/stripe:TestTakeOverCustomer/of_another_user_at_sign-up",
+   "plugins/stripe:TestOwnerOfSharedCustomer/organization_and_user"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "subscriptionMetadata.set protects internal fields",
+  "go": [
+   "plugins/stripe:TestCheckout",
+   "plugins/stripe:TestCheckoutParams"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/metadata.test.ts",
+  "title": "subscriptionMetadata.get extracts typed fields",
+  "go": "plugins/stripe:TestCheckoutCompleted/by_metadata"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should pass when no explicit referenceId is provided",
+  "go": "plugins/stripe:TestAuthorizeReference/own_by_default"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should pass when referenceId equals user id",
+  "go": "plugins/stripe:TestAuthorizeReference/own_id"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should reject when authorizeReference is not defined but other referenceId is provided",
+  "go": "plugins/stripe:TestAuthorizeReference/other_without_a_function"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should reject another user's referenceId when authorizeReference returns false",
+  "go": "plugins/stripe:TestAuthorizeReference/other_refused"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should allow another user's referenceId when authorizeReference returns true",
+  "go": "plugins/stripe:TestAuthorizeReference/other_allowed"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should reject when authorizeReference is not defined",
+  "go": "plugins/stripe:TestAuthorizeReference/organization_without_a_function"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should reject when no referenceId or activeOrganizationId",
+  "go": "plugins/stripe:TestAuthorizeReference/organization_without_an_id"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should reject when authorizeReference returns false",
+  "go": "plugins/stripe:TestAuthorizeReference/organization_refused"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should reject organization customerType when organization support is disabled",
+  "go": "plugins/stripe:TestAuthorizeReference/organizations_off"
+ },
+ {
+  "file": "packages/stripe/test/middleware.test.ts",
+  "title": "should pass when authorizeReference returns true",
+  "go": [
+   "plugins/stripe:TestReferenceForFunction",
+   "plugins/stripe:TestOrganizationCustomer/new"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/plugin.test.ts",
+  "title": "should api endpoint exists",
+  "go": "plugins/stripe:TestEndpoints"
+ },
+ {
+  "file": "packages/stripe/test/plugin.test.ts",
+  "title": "should have subscription endpoints",
+  "go": "plugins/stripe:TestEndpoints"
+ },
+ {
+  "file": "packages/stripe/test/plugin.test.ts",
+  "title": "should infer plugin schema fields on user type",
+  "skip": "type-level: TypeScript inference"
+ },
+ {
+  "file": "packages/stripe/test/plugin.test.ts",
+  "title": "should infer plugin schema fields alongside additional user fields",
+  "skip": "type-level: TypeScript inference"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should create checkout with both base plan and seat line items",
+  "go": "plugins/stripe:TestSeatsOnPaymentPage/plan_and_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should use actual member count as seat quantity",
+  "go": "plugins/stripe:TestSeatsOnPaymentPage/plan_and_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should include additional line items in checkout",
+  "go": "plugins/stripe:TestSeatsOnPaymentPage/with_line_items"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should not include extra line items when plan has none",
+  "go": "plugins/stripe:TestSeatsOnPaymentPage/plan_and_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should not duplicate base price in line_items",
+  "go": "plugins/stripe:TestSeatsOnPaymentPage/only_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should swap seat item when upgrading to a plan with different seat pricing",
+  "go": "plugins/stripe:TestSeatsWithPlanChange/other_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should use custom prorationBehavior from plan config",
+  "go": "plugins/stripe:TestSeatsWithPlanChange/proration"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should skip seat item swap when seat pricing is unchanged",
+  "go": "plugins/stripe:TestSeatsWithPlanChange/same_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should not duplicate subscription item when upgrading between seat-only plans",
+  "go": "plugins/stripe:TestSeatsWithPlanChange/only_seats"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should select an eligible subscription from history when the replacement is %s",
+  "go": [
+   "plugins/stripe:TestSeatsFollowMembers/active",
+   "plugins/stripe:TestSeatsFollowMembers/trial",
+   "plugins/stripe:TestSeatsThatStay/canceled"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should sync seat quantity when a member accepts an invitation",
+  "go": "plugins/stripe:TestSeatsFollowMembers/active"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should sync seat quantity when a member is removed",
+  "go": "plugins/stripe:TestSeatsFollowMembers/active"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should use custom prorationBehavior on member removal",
+  "go": "plugins/stripe:TestSeatsFollowMembers/proration"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should persist seat count on subscription creation",
+  "go": "plugins/stripe:TestSeatsInWebhook"
+ },
+ {
+  "file": "packages/stripe/test/seat-based-billing.test.ts",
+  "title": "should update seat count on subscription update",
+  "go": "plugins/stripe:TestSeatsInWebhook"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should create a Stripe customer for organization when upgrading subscription",
+  "go": "plugins/stripe:TestOrganizationCustomer/new"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should use existing Stripe customer ID from organization",
+  "go": "plugins/stripe:TestOrganizationCustomer/known"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should call getCustomerCreateParams when creating org customer",
+  "go": "plugins/stripe:TestOrganizationCustomer/new"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should create billing portal for organization",
+  "go": [
+   "plugins/stripe:TestMembersAndPortal",
+   "plugins/stripe:TestBillingPortal"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should cancel subscription for organization",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should act on the resolved reference id, not the active organization",
+  "go": "plugins/stripe:TestReferenceInQuery"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should restore subscription for organization",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should list subscriptions for organization",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should handle webhook for organization subscription created from dashboard",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should not allow cross-organization subscription operations",
+  "go": [
+   "plugins/stripe:TestReferenceInQuery",
+   "plugins/stripe:TestSubscriptionsOfOthers"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should reject organization subscription when authorizeReference is not configured",
+  "go": "plugins/stripe:TestAuthorizeReference/organizations_off_without_a_function"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should keep user and organization subscriptions separate",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should handle customer.subscription.updated webhook for organization",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should handle customer.subscription.updated webhook with cancellation for organization",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should handle customer.subscription.deleted webhook for organization",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should return ORGANIZATION_NOT_FOUND when upgrading for non-existent organization",
+  "go": "plugins/stripe:TestOrganizationCustomer/refused"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should return error when Stripe customer creation fails for organization",
+  "go": "plugins/stripe:TestOrganizationCustomer/refused"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should return error when getCustomerCreateParams callback throws",
+  "go": "plugins/stripe:TestOrganizationCustomer/failed_params"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should call onSubscriptionCreated callback for organization subscription from dashboard",
+  "go": "plugins/stripe:TestOrganizationSubscription"
+ },
+ {
+  "file": "packages/stripe/test/stripe-organization.test.ts",
+  "title": "should not match user customer with organizationId in metadata during org customer lookup",
+  "go": [
+   "plugins/stripe:TestOrganizationCustomer/found",
+   "plugins/stripe:TestOrganizationCustomer/new"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should create a subscription",
+  "go": "plugins/stripe:TestCheckout"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should not allow cross-user subscriptionId operations (upgrade/cancel/restore)",
+  "go": "plugins/stripe:TestSubscriptionsOfOthers"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should pass metadata to subscription when upgrading",
+  "go": "plugins/stripe:TestCheckout"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should list active subscriptions",
+  "go": "plugins/stripe:TestList"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should list only active and trialing subscriptions from the adapter where",
+  "go": "plugins/stripe:TestList"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should find an active subscription beyond the default findMany limit",
+  "go": [
+   "plugins/stripe:TestList",
+   "plugins/stripe:TestChangePlan/another_plan"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should return annualDiscountPriceId when subscription billingInterval is year",
+  "go": "plugins/stripe:TestList"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should return billingInterval in subscription.list() response",
+  "go": "plugins/stripe:TestList"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should allow seat upgrades for the same plan",
+  "go": "plugins/stripe:TestChangePlan/more_seats"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should prevent duplicate subscriptions with same plan and same seats",
+  "go": "plugins/stripe:TestChangePlan/the_same_with_seats"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should allow upgrade from monthly to annual billing for the same plan",
+  "go": "plugins/stripe:TestChangePlan/by_the_year"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should handle re-subscribing when periodEnd is in the $name",
+  "go": [
+   "plugins/stripe:TestChangePlan/the_same",
+   "plugins/stripe:TestChangePlan/the_same_after_the_end"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should create billing portal session",
+  "go": "plugins/stripe:TestBillingPortal"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should create billing portal session for an existing custom referenceId",
+  "go": "plugins/stripe:TestBillingPortal"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should not update personal subscription when upgrading with a custom referenceId",
+  "go": "plugins/stripe:TestUpgradeOtherReference"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should prevent multiple free trials for the same user",
+  "go": "plugins/stripe:TestTrialOnce/after_a_trial_of_the_plan"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should upgrade existing subscription instead of creating new one",
+  "go": "plugins/stripe:TestChangePlan/another_plan"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should prevent multiple free trials across different plans",
+  "go": "plugins/stripe:TestTrialOnce/after_a_trial_of_another"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should support flexible limits types",
+  "go": "plugins/stripe:TestList"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should check all subscriptions for trial history even when processing a specific incomplete subscription",
+  "go": "plugins/stripe:TestTrialOnce/while_going_on_with_another"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should propagate trial data from Stripe event on subscription.deleted",
+  "go": "plugins/stripe:TestSubscriptionDeleted"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should propagate trial data from Stripe event on subscription.updated",
+  "go": "plugins/stripe:TestSubscriptionUpdated/trial_becomes_active"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should prevent trial abuse after subscription canceled during trial",
+  "go": "plugins/stripe:TestTrialOnce/after_the_end_of_a_trial_that_was_reported_late"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should detect past trials beyond the default findMany limit",
+  "go": "plugins/stripe:TestTrialOnce/beyond_the_limit_of_a_query"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should clear cancelAtPeriodEnd when restoring a cancel_at_period_end subscription",
+  "go": "plugins/stripe:TestRestore/at_the_end_of_the_period"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should clear cancelAt when restoring a cancel_at (specific date) subscription",
+  "go": "plugins/stripe:TestRestore/at_a_date"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should release schedule and clear stripeScheduleId when restoring a pending schedule",
+  "go": "plugins/stripe:TestRestoreScheduledChange"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should reject restore when no pending cancel and no pending schedule",
+  "go": "plugins/stripe:TestRestoreRefuses/nothing_to_restore"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should sync from Stripe when cancel request fails because subscription is already canceled",
+  "go": "plugins/stripe:TestCancelLearnsCancellation"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should upgrade existing active subscription even when canceled subscription exists for same referenceId",
+  "go": "plugins/stripe:TestChangePlan/another_plan"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should schedule plan change at period end when scheduleAtPeriodEnd is true",
+  "go": "plugins/stripe:TestSchedule"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should release existing schedule before scheduling a new one",
+  "go": "plugins/stripe:TestSchedule"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should release existing schedule before immediate upgrade",
+  "go": "plugins/stripe:TestSchedule"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "should not release schedules created outside the plugin",
+  "go": "plugins/stripe:TestForeignSchedules"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "cancel removes only the targeted subscription row when its Stripe subscription is gone",
+  "go": "plugins/stripe:TestCancelRefuses/unknown_to_Stripe"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "restore clears cancellation on the requested subscription, not the first active one",
+  "go": "plugins/stripe:TestRestore/at_the_end_of_the_period"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "success does not activate a subscription when the checkout is unpaid",
+  "go": [
+   "plugins/stripe:TestSuccess/unpaid",
+   "plugins/stripe:TestSuccess/open"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "success activates using the checkout session's own subscription",
+  "go": "plugins/stripe:TestSuccess/paid"
+ },
+ {
+  "file": "packages/stripe/test/subscription.test.ts",
+  "title": "upgrade rejects a returnUrl that is not a trusted origin",
+  "go": "plugins/stripe:TestUpgradeRefuses"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should escape double quotes",
+  "go": "plugins/stripe:TestSearchEscapes/quote"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should handle strings without quotes",
+  "go": "plugins/stripe:TestSearchEscapes/plain"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should escape multiple quotes",
+  "go": "plugins/stripe:TestSearchEscapes/quotes"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should escape backslashes before escaping quotes",
+  "go": "plugins/stripe:TestSearchEscapes/backslash"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should return item and plan for single-item subscriptions",
+  "go": "plugins/stripe:TestSubscriptionUpdated/plan"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should return undefined for empty items",
+  "go": "plugins/stripe:TestSubscriptionUpdated/without_any_price"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should return item without plan for unmatched single-item",
+  "go": "plugins/stripe:TestSubscriptionUpdated/unknown_price"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should return matching plan item from multi-item subscription",
+  "go": "plugins/stripe:TestSeatsInWebhook"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should return undefined when no plan matches in multi-item",
+  "go": "plugins/stripe:TestCheckoutCompleted/unknown_price"
+ },
+ {
+  "file": "packages/stripe/test/utils.test.ts",
+  "title": "should match by lookup key",
+  "go": "plugins/stripe:TestSubscriptionUpdated/lookup_key"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle subscription webhook events",
+  "go": "plugins/stripe:TestCheckoutCompleted/by_metadata"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle subscription webhook events with trial",
+  "go": "plugins/stripe:TestCheckoutCompleted/trial"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle subscription deletion webhook",
+  "go": "plugins/stripe:TestSubscriptionDeleted"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle customer.subscription.created webhook event",
+  "go": "plugins/stripe:TestSubscriptionCreated/by_the_month"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "attributes the subscription to the owner named by the customer metadata",
+  "go": "plugins/stripe:TestOwnerOfSharedCustomer/two_users"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "attributes the subscription to the user when an organization shares the customer id",
+  "go": "plugins/stripe:TestOwnerOfSharedCustomer/user_and_organization"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "does not attribute the subscription when the customer names no owner",
+  "go": "plugins/stripe:TestOwnerOfSharedCustomer/no_owner"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "does not attribute a shared customer id when the Stripe customer was deleted",
+  "go": "plugins/stripe:TestOwnerOfSharedCustomer/deleted_customer"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "control: attributes a single stored customer id without calling Stripe",
+  "go": [
+   "plugins/stripe:TestOwnerOfSharedCustomer/one_user",
+   "plugins/stripe:TestOwnerOfSharedCustomer/one_organization"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should store billingInterval as year for annual subscriptions",
+  "go": "plugins/stripe:TestSubscriptionCreated/by_the_year"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should not create duplicate subscription if already exists",
+  "go": "plugins/stripe:TestSubscriptionCreated/by_the_month"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should skip subscription creation when user not found",
+  "go": "plugins/stripe:TestSubscriptionCreated/unknown_customer"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should skip subscription creation when plan not found",
+  "go": "plugins/stripe:TestSubscriptionCreated/unknown_price"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should skip creating subscription when metadata.subscriptionId exists",
+  "go": "plugins/stripe:TestCreatedFromCheckout"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should execute subscription event handlers",
+  "go": [
+   "plugins/stripe:TestCheckoutCompleted/by_metadata",
+   "plugins/stripe:TestSubscriptionUpdated/seats",
+   "plugins/stripe:TestSubscriptionUpdated/cancel_at_the_end",
+   "plugins/stripe:TestSubscriptionDeleted"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should return updated subscription in onSubscriptionUpdate callback",
+  "go": "plugins/stripe:TestSubscriptionUpdated/seats"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should sync stripeScheduleId from webhook when schedule is present",
+  "go": "plugins/stripe:TestSubscriptionUpdated/schedule"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should clear stripeScheduleId from webhook when schedule is removed",
+  "go": "plugins/stripe:TestSubscriptionUpdated/no_schedule"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should clear stripeScheduleId on subscription deleted webhook",
+  "go": "plugins/stripe:TestSubscriptionDeleted"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle invalid webhook signature with constructEventAsync",
+  "go": [
+   "plugins/stripe:TestWebhookRefuses",
+   "plugins/stripe/stripeapi:TestParseEvent/wrong"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should reject webhook request without stripe-signature header",
+  "go": "plugins/stripe:TestWebhookRefuses"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle constructEventAsync returning null/undefined",
+  "go": [
+   "plugins/stripe:TestWebhookRefuses",
+   "plugins/stripe/stripeapi:TestParseEventRefuses"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should handle async errors in webhook event processing",
+  "go": "plugins/stripe:TestWebhookSurvivesFailures"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should successfully process webhook with valid async signature verification",
+  "go": [
+   "plugins/stripe:TestSubscriptionUpdated/seats",
+   "plugins/stripe/stripeapi:TestParseEvent/valid"
+  ]
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should warn and skip a subscription update without a local subscription",
+  "go": "plugins/stripe:TestUpdatedSubscriptionIsFound/none,_and_nobody_has_the_customer"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should call constructEventAsync with exactly 3 required parameters",
+  "skip": "runtime-specific: calls to the JavaScript SDK of Stripe"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should support Stripe v18 with sync constructEvent method",
+  "skip": "runtime-specific: older versions of the JavaScript SDK of Stripe"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should sync cancelAtPeriodEnd and canceledAt when user cancels via Billing Portal (at_period_end mode)",
+  "go": "plugins/stripe:TestSubscriptionUpdated/cancel_at_the_end"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should sync cancelAt when subscription is scheduled to cancel at a specific date",
+  "go": "plugins/stripe:TestSubscriptionUpdated/cancel_at_a_date"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should pass stripeSubscription to onSubscriptionUpdate",
+  "go": "plugins/stripe:TestSubscriptionUpdated/cancel_at_the_end"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should pass the post-update subscription row to onSubscriptionCancel (symmetry with onSubscriptionUpdate)",
+  "go": "plugins/stripe:TestSubscriptionUpdated/cancel_at_the_end"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should set status=canceled and endedAt when subscription is immediately canceled",
+  "go": "plugins/stripe:TestSubscriptionDeleted"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "should set endedAt when cancel_at_period_end subscription reaches period end",
+  "go": "plugins/stripe:TestSubscriptionDeleted"
+ },
+ {
+  "file": "packages/stripe/test/webhook.test.ts",
+  "title": "mode: %s does not call subscriptions.retrieve or onSubscriptionComplete",
+  "go": [
+   "plugins/stripe:TestCheckoutCompleted/payment",
+   "plugins/stripe:TestCheckoutCompleted/setup"
+  ]
+ }
+]

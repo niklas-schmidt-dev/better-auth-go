@@ -1,9 +1,10 @@
 import { cimd } from "@better-auth/cimd";
-import { mcp } from "@better-auth/mcp";
+import { mcp, requireMcpAuth } from "@better-auth/mcp";
 import { oauthDeviceAuthorization, oauthProvider } from "@better-auth/oauth-provider";
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
 import { stripe } from "@better-auth/stripe";
+import { createInsufficientScopeError } from "better-auth/oauth2";
 import { jwt, organization } from "better-auth/plugins";
 import Stripe from "stripe";
 import { egressFetch } from "../environment.ts";
@@ -22,6 +23,25 @@ const subscriptionHooks = (env: Environment) => ({
 	onSubscriptionUpdate: async ({ subscription }: any) => env.send("subscription-update", { plan: subscription.plan, status: subscription.status }),
 	onSubscriptionCancel: async ({ subscription }: any) => env.send("subscription-cancel", { plan: subscription.plan }),
 	onSubscriptionDeleted: async ({ subscription }: any) => env.send("subscription-deleted", { plan: subscription.plan }),
+});
+
+/** An MCP server in the same process, which answers with what it knows about the
+ * token. /mcp/tools needs a scope, and /mcp/admin finds out later that it does. */
+const mcpServer = (resource: string) => ({
+	id: "mcp-server",
+	async onRequest(request: Request, context: any) {
+		const { pathname } = new URL(request.url);
+		if (!["/mcp", "/mcp/tools", "/mcp/admin"].includes(pathname)) return;
+		const protect = requireMcpAuth(
+			{ options: context.options, $context: Promise.resolve(context) } as any,
+			async (_request, claims) => {
+				if (pathname === "/mcp/admin") throw createInsufficientScopeError(["tools:admin"], "this tool is for administrators");
+				return Response.json({ client: claims.azp, scope: claims.scope, user: typeof claims.sub });
+			},
+			{ resource, challengeScopes: ["tools:call"], requiredScopes: pathname === "/mcp/tools" ? ["tools:call"] : undefined },
+		);
+		return { response: await protect(request) };
+	},
 });
 
 export const scimToken = "scim-token-0123456789abcdef0123456789abcdef";
@@ -59,6 +79,22 @@ export const enterprise: Record<string, Configure> = {
 		jwt(),
 		mcp({ ...pages, resource: "https://api.example.com/mcp", scopes: ["openid", "profile", "email", "offline_access", "tools:call"], allowDynamicClientRegistration: true, allowUnauthenticatedClientRegistration: true } as any),
 		cimd({ fetchClientMetadataResource: egressFetch as any, metadataProfile: "mcp-2026-07-28" } as any),
+		mcpServer("https://api.example.com/mcp") as any,
+	]),
+	// Documents are asked for every time, and all hooks are set.
+	cimd: withPlugins((env) => [
+		jwt(),
+		oauthProvider({ ...pages, scopes: ["openid", "profile", "email", "offline_access", "items:read"] } as any),
+		cimd({
+			fetchClientMetadataResource: egressFetch as any,
+			metadataRevalidationInterval: 0,
+			metadataStaleIfError: "1h",
+			metadataFetchPolicy: { minimumFetchInterval: 0, maximumFetchesPerMinute: 1000, maximumFetchesPerOriginPerMinute: 1000 },
+			isMetadataDocumentUrlAllowed: (url: string) => new URL(url).hostname !== "blocked.example.net",
+			isCrossOriginJwksUriAllowed: ({ jwksUri }: any) => new URL(jwksUri).hostname === "keys.example.org",
+			onClientCreated: async ({ client, clientMetadataDocument }: any) => env.send("client-created", { clientId: client.clientId, name: clientMetadataDocument.client_name ?? "" }),
+			onClientRefreshed: async ({ client, previousClient, clientMetadataDocument }: any) => env.send("client-refreshed", { clientId: client.clientId, name: clientMetadataDocument.client_name ?? "", before: previousClient.name ?? "" }),
+		} as any),
 	]),
 
 	sso: withPlugins(

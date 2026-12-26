@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +201,63 @@ func TestGeneratedPrimaryKey(t *testing.T) {
 			t.Errorf("%s: %v, %v", definition, found, err)
 		}
 	}
+}
+
+// TestStoredValues checks how inserts and updates store types that SQLite does
+// not have. Other servers read these rows.
+func TestStoredValues(t *testing.T) {
+	t.Parallel()
+	pool := open(t, ":memory:")
+	columns := []*db.Column{
+		text("id"),
+		{Name: "active", Kind: db.KindBool},
+		{Name: "at", Kind: db.KindTime},
+		{Name: "tags", Kind: db.KindStrings},
+		{Name: "steps", Kind: db.KindInts},
+		{Name: "meta", Kind: db.KindJSON},
+	}
+	table := &db.Table{Key: "item", Name: "item", Columns: columns}
+	d := sqldbtest.Open(t, sqlite.New(pool), db.Schema{table}, db.RandomIDs)
+	at := time.Date(2024, 2, 29, 23, 59, 58, 123_000_000, time.UTC)
+	set := func(active bool, at time.Time, tags []string, steps []int64, meta any) []db.Assign {
+		return []db.Assign{{Column: columns[1], Value: active}, {Column: columns[2], Value: at}, {Column: columns[3], Value: tags}, {Column: columns[4], Value: steps}, {Column: columns[5], Value: meta}}
+	}
+	check := func(step, want string) {
+		t.Helper()
+		var got string
+		if err := pool.QueryRowContext(t.Context(), `SELECT concat_ws('|', active, typeof(active), at, typeof(at), tags, steps, meta, typeof(meta)) FROM item`).Scan(&got); err != nil || got != want {
+			t.Errorf("%s: stored %s, %v, want %s", step, got, err, want)
+		}
+	}
+	if _, err := d.Insert(t.Context(), &db.Insert{Table: table, Values: append(set(true, at, []string{"a", "b"}, []int64{6, 7}, map[string]any{"color": "blue"}), db.Assign{Column: columns[0], Value: "1"})}); err != nil {
+		t.Fatal(err)
+	}
+	check("insert", `1|integer|2024-02-29T23:59:58.123Z|text|["a","b"]|[6,7]|{"color":"blue"}|text`)
+	rows, _, err := d.Update(t.Context(), &db.Update{
+		Table: table, One: true, Returning: columns[1:], Where: []db.Cond{{Column: columns[0], Op: db.OpEq, Value: "1"}},
+		Set: set(false, at.Add(time.Hour), []string{}, []int64{1}, []any{true, nil}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var (
+		active bool
+		later  time.Time
+		tags   []string
+		steps  []int64
+		meta   any
+	)
+	if !rows.Next() {
+		t.Fatal(rows.Err())
+	}
+	if err := rows.Scan(&active, &later, &tags, &steps, &meta); err != nil || active || !later.Equal(at.Add(time.Hour)) || tags == nil || len(steps) != 1 || !reflect.DeepEqual(meta, []any{true, nil}) {
+		t.Errorf("returned %t %v %q %v %v, %v", active, later, tags, steps, meta, err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check("update", `0|integer|2024-03-01T00:59:58.123Z|text|[]|[1]|[true,null]|text`)
 }
 
 // TestForeignValues reads rows in the formats of other writers.

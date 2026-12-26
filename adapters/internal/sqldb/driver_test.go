@@ -71,6 +71,38 @@ func scriptedDriver(errs ...error) (*Driver, *scripted) {
 	return New(d, s, db.OpenOptions{}, Options{}), s
 }
 
+// lockedCatalog cannot be read while another instance migrates.
+type lockedCatalog struct {
+	fakeDialect
+	failures int
+}
+
+func (*lockedCatalog) DefaultSchema(context.Context, Conn) (string, error) { return "", nil }
+func (*lockedCatalog) SearchPath(context.Context, Conn) ([]string, error)  { return []string{""}, nil }
+
+func (d *lockedCatalog) Tables(context.Context, Conn, []string) ([]TableInfo, error) {
+	if d.failures--; d.failures >= 0 {
+		return nil, errConflict
+	}
+	return nil, nil
+}
+
+func (*lockedCatalog) Indexes(context.Context, Conn, []string) ([]IndexInfo, error) { return nil, nil }
+
+func TestPlanRetries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for failures, want := range map[int]error{2: nil, maxAttempts: db.ErrTxConflict} {
+			d := &lockedCatalog{postgresLike, failures}
+			d.classify = classify
+			m, err := New(d, &scripted{}, db.OpenOptions{}, Options{}).PlanMigration(t.Context())
+			if !errors.Is(err, want) || (m == nil) != (want != nil) {
+				t.Errorf("%d failures: %v, %v", failures, m, err)
+			}
+		}
+	})
+}
+
 func TestRetry(t *testing.T) {
 	t.Parallel()
 	deleteAll := &db.Delete{Table: items}

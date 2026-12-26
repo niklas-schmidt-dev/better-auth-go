@@ -356,8 +356,8 @@ func authorized(token string) betterauthtest.RequestOption {
 	return betterauthtest.WithHeader("Authorization", "Bearer "+token)
 }
 
-// epoch is a time at which nothing was written.
-var epoch = time.UnixMilli(0).UTC()
+// epoch is a time at which nothing was written, and the first that MySQL stores.
+var epoch = time.Unix(1, 0).UTC()
 
 // everyoneIs gives members of all Groups one role.
 func everyoneIs(role string) scim.Projection {

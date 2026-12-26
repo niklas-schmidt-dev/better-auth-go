@@ -79,7 +79,7 @@ func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protoc
 		}
 		provider, err = p.fromConfig(configured, issuer)
 	case in.ProviderID != "":
-		provider, err = p.stored(ctx, db.Eq("providerId", in.ProviderID))
+		provider, err = p.byID(ctx, in.ProviderID)
 	case organizationID != "":
 		provider, err = p.stored(ctx, db.Eq("organizationId", organizationID))
 	case domain == "":
