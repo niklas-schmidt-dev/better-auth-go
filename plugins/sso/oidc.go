@@ -185,7 +185,7 @@ func endpointFailure(err error, fallback string) error {
 		out.Description = e.Message
 		return out
 	}
-	if _, ok := errors.AsType[networkError](err); ok {
+	if unanswered(err) {
 		// The cause could tell about the network of this server.
 		out.Description = "fetch failed"
 		return out

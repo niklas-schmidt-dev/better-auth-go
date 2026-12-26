@@ -82,9 +82,21 @@ type Config struct {
 	Table db.TableOptions
 
 	// LookupHost resolves the host of an endpoint before a request, to refuse
-	// internal addresses. It is only used if HTTPClient has a transport of its own,
-	// since then the address of the connection cannot be checked. The default is
-	// net.DefaultResolver.
+	// internal addresses. The default is net.DefaultResolver.
+	//
+	// How much that can do depends on the transport of betterauth.Config.HTTPClient:
+	//   - By default, and with a *http.Transport without a dialer, no lookup is
+	//     needed, since the address is checked when the connection is made.
+	//   - With a dialer the name is looked up first, and the address the dialer has
+	//     connected to is checked as well, before anything is sent.
+	//   - With a proxy, or any other http.RoundTripper, such as one that adds
+	//     tracing, the lookup is the only check. A name that leads to another address
+	//     a moment later is not noticed.
+	//
+	// A name that cannot be looked up is refused in the last case, except with a
+	// proxy, which may know more names than this server. If users can register
+	// providers, prefer a *http.Transport, or keep internal hosts out of reach with
+	// the rules of the network or of the proxy.
 	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 

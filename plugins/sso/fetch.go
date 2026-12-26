@@ -2,6 +2,7 @@ package sso
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -29,11 +30,14 @@ const (
 // before anything else, and of the address when the connection is made, because
 // a public name can point anywhere, and to something else a moment later.
 //
+// If something else than a http.Transport makes the connection, or a proxy, the
+// name is looked up before the request instead.
+//
 // Origins that the application trusts are exempt.
 type fetcher struct {
 	client *http.Client
 	// guarded refuses connections to internal addresses. It is nil if the
-	// transport of the client is not known.
+	// transport of the client is no http.Transport.
 	guarded *http.Transport
 	proxied func(*http.Request) bool
 	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -74,10 +78,10 @@ func newFetcher(client *http.Client, lookup func(context.Context, string) ([]net
 		}}
 		f.guarded.DialContext = dialer.DialContext
 	} else {
-		f.guarded.DialContext = guardDial(connect)
+		f.guarded.DialContext = f.guardDial(connect)
 	}
 	if connectTLS != nil {
-		f.guarded.DialTLSContext = guardDial(connectTLS)
+		f.guarded.DialTLSContext = f.guardDial(connectTLS)
 	}
 	return f
 }
@@ -90,10 +94,18 @@ func (f *fetcher) close() {
 
 type dialFunc = func(ctx context.Context, network, address string) (net.Conn, error)
 
-// guardDial checks the address that a custom dialer has connected to, before
-// anything is sent.
-func guardDial(dial dialFunc) dialFunc {
+// guardDial looks a name up before a custom dialer connects to it. The dialer may
+// know names that the lookup does not, or other addresses, so the one it has
+// connected to is checked as well, before anything is sent.
+func (f *fetcher) guardDial(dial dialFunc) dialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		if err := f.checkHost(ctx, host); err != nil && !unanswered(err) {
+			return nil, err
+		}
 		conn, err := dial(ctx, network, address)
 		if err != nil {
 			return nil, err
@@ -124,6 +136,27 @@ func checkAddress(ctx context.Context, address string) error {
 		"The %s host %q resolves to a non-publicly-routable address (%s). If this is an internal IdP, add its origin to trustedOrigins.", to.name, to.host, host)}
 }
 
+// checkHost looks a name up and refuses it if any of its addresses is internal. It
+// returns a networkError if there is no answer.
+func (f *fetcher) checkHost(ctx context.Context, host string) error {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return checkAddress(ctx, host)
+	}
+	addresses, err := f.lookup(ctx, host)
+	if err != nil {
+		return networkError{err}
+	}
+	if len(addresses) == 0 {
+		return networkError{errors.New("the host has no address")}
+	}
+	for _, a := range addresses {
+		if err := checkAddress(ctx, a.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkEndpoint refuses a URL that no request may be sent to and no user either.
 func checkEndpoint(name, endpoint string, trusts func(string) bool) error {
 	u, err := parseEndpoint(name, endpoint)
@@ -151,6 +184,8 @@ type networkError struct{ error }
 
 func (e networkError) Unwrap() error { return e.error }
 
+func unanswered(err error) bool { _, ok := errors.AsType[networkError](err); return ok }
+
 type endpointTransport struct {
 	f      *fetcher
 	name   string
@@ -163,12 +198,12 @@ func (t *endpointTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err := checkEndpoint(t.name, url, t.trusts); err != nil {
 		return nil, err
 	}
-	transport, err := t.f.transport(req, t.name, t.trusts(url))
+	req = req.WithContext(context.WithValue(req.Context(), targetKey{}, target{t.name, url, req.URL.Hostname()}))
+	transport, err := t.f.transport(req, t.trusts(url))
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.WithValue(req.Context(), targetKey{}, target{t.name, url, req.URL.Hostname()})
-	res, err := transport.RoundTrip(req.WithContext(ctx))
+	res, err := transport.RoundTrip(req)
 	if err != nil {
 		return nil, networkError{err}
 	}
@@ -180,7 +215,7 @@ func (t *endpointTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return res, nil
 }
 
-func (f *fetcher) transport(req *http.Request, name string, trusted bool) (http.RoundTripper, error) {
+func (f *fetcher) transport(req *http.Request, trusted bool) (http.RoundTripper, error) {
 	own := f.client.Transport
 	if own == nil {
 		own = http.DefaultTransport
@@ -192,20 +227,11 @@ func (f *fetcher) transport(req *http.Request, name string, trusted bool) (http.
 		return f.guarded, nil
 	}
 	// Somebody else makes the connection. What the name resolves to here is the
-	// best there is to go by. If it does not resolve, the request will fail.
-	host := req.URL.Hostname()
-	if _, err := netip.ParseAddr(host); err == nil {
-		return own, nil // already checked
-	}
-	addresses, err := f.lookup(req.Context(), host)
-	if err != nil {
-		return own, nil
-	}
-	ctx := context.WithValue(req.Context(), targetKey{}, target{name, req.URL.String(), host})
-	for _, a := range addresses {
-		if err := checkAddress(ctx, a.String()); err != nil {
-			return nil, err
-		}
+	// best there is to go by. A name without an answer is refused, unless there is
+	// a proxy, which often resolves names that this server cannot.
+	proxied := f.guarded != nil
+	if err := f.checkHost(req.Context(), req.URL.Hostname()); err != nil && !(proxied && unanswered(err)) {
+		return nil, err
 	}
 	return own, nil
 }
