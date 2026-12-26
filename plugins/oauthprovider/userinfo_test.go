@@ -174,8 +174,9 @@ func TestUserInfoChallenges(t *testing.T) {
 		"proof without the token hash": {map[string]string{"Authorization": "DPoP " + token, "DPoP": key.proof(t, "GET", at, "")}, nil, "invalid_dpop_proof", ""},
 		"proof for another token":      {map[string]string{"Authorization": "DPoP " + token, "DPoP": key.proof(t, "GET", at, free)}, nil, "invalid_dpop_proof", ""},
 	} {
+		// Not parallel: the proofs are valid for five minutes, and a paused test can
+		// wait longer than that when the whole package runs on a slow machine.
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			opts := []betterauthtest.RequestOption{backend}
 			for k, v := range tc.header {
 				opts = append(opts, betterauthtest.WithHeader(k, v))
