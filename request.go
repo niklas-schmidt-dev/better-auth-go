@@ -119,6 +119,24 @@ func (r *Request) ResponseHeader() http.Header {
 	return r.response
 }
 
+// ResponseCookie returns a cookie as the response sets it so far. If it is deleted
+// in the browser, its MaxAge is negative.
+func (r *Request) ResponseCookie(name string) (cookie.Cookie, bool) {
+	var found cookie.Cookie
+	ok := false
+	for _, line := range r.response["Set-Cookie"] {
+		if !strings.Contains(line, name) {
+			continue // most lines are of other cookies, some of them large
+		}
+		for _, c := range cookie.ParseSetCookie(line) {
+			if c.Name == name {
+				found, ok = c, true
+			}
+		}
+	}
+	return found, ok
+}
+
 // ExposeHeaders lets scripts on other origins read headers of the response, in
 // addition to those already exposed.
 func (r *Request) ExposeHeaders(names ...string) {

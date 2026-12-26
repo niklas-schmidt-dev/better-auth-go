@@ -87,19 +87,8 @@ func (p *Plugin) accept(_ context.Context, r *betterauth.Request) error {
 
 // announce copies the token of a new session to a header that scripts can read.
 func announce(_ context.Context, r *betterauth.Request) error {
-	name, token := sessionCookie(r), ""
-	for _, line := range r.ResponseHeader()["Set-Cookie"] {
-		for _, c := range cookie.ParseSetCookie(line) {
-			if c.Name == name {
-				token = c.Value
-				if c.MaxAge < 0 {
-					token = ""
-				}
-			}
-		}
-	}
-	if token != "" {
-		r.ResponseHeader().Set(header, token)
+	if c, ok := r.ResponseCookie(sessionCookie(r)); ok && c.Value != "" && c.MaxAge >= 0 {
+		r.ResponseHeader().Set(header, c.Value)
 		r.ExposeHeaders(header)
 	}
 	return nil

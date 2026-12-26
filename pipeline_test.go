@@ -489,6 +489,28 @@ func TestExposedHeaders(t *testing.T) {
 	}
 }
 
+func TestResponseCookie(t *testing.T) {
+	srv := pipeNoUser.New(t, pipeWith(func(reg *betterauth.Registry) {
+		reg.Endpoint(pipeEndpoint("/cookies", func(_ context.Context, r *betterauth.Request) (any, error) {
+			errs := []error{
+				r.SetCookie(cookie.Cookie{Name: "a.b", Value: "other"}), r.SetCookie(cookie.Cookie{Name: "a", Value: "first"}),
+				r.SetCookie(cookie.Cookie{Name: "a", Value: "x y;"}), r.SetCookie(cookie.Cookie{Name: "gone"}.Expired()),
+			}
+			a, set := r.ResponseCookie("a")
+			gone, deleted := r.ResponseCookie("gone")
+			if _, ok := r.ResponseCookie("b"); ok || !set || a.Value != "x y;" || a.MaxAge != 0 || !deleted || gone.MaxAge >= 0 {
+				t.Errorf("a: %+v, gone: %+v", a, gone)
+			}
+			return nil, errors.Join(errs...)
+		}))
+	}))
+	srv.Client().Get(t, "/cookies").Want(t, 200)
+	// Plugins ask after every request, so an answer must not create the headers.
+	if n := testing.AllocsPerRun(10, func() { new(betterauth.Request).ResponseCookie("a") }); n > 1 {
+		t.Errorf("%v allocations", n)
+	}
+}
+
 // Headers of a request that a hook copies must not end up in the response.
 func TestRequestHeadersStayOut(t *testing.T) {
 	t.Parallel()
