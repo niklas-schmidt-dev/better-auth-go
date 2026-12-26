@@ -186,13 +186,16 @@ func (t *Transport) dial(ctx context.Context, network, hostPort string) (net.Con
 			attempts <- attempt{conn, err}
 		}()
 	}
+	// more reports whether there is an address left to try, and somebody who waits
+	// for it. The end of the request may reach ctx a moment later.
+	more := func() bool { return next < len(addresses) && to.ctx.Err() == nil && ctx.Err() == nil }
 	start()
 	delay := time.NewTicker(fallbackDelay)
 	defer delay.Stop()
 	for {
 		select {
 		case <-delay.C:
-			if next < len(addresses) {
+			if more() {
 				start()
 			}
 		case a := <-attempts:
@@ -211,7 +214,7 @@ func (t *Transport) dial(ctx context.Context, network, hostPort string) (net.Con
 				err = a.err
 			}
 			switch {
-			case next < len(addresses):
+			case more():
 				start()
 				delay.Reset(fallbackDelay)
 			case pending == 0:
