@@ -574,12 +574,8 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 		out.Total, err = p.Auth().DB().Count[Member](ctx, where...)
 		return err
 	})
-	g.Go(func() error {
-		members, err := p.Auth().DB().Find[Member](ctx, page...)
-		if err != nil {
-			return err
-		}
-		out.Members, err = p.withUsers(ctx, members)
+	g.Go(func() (err error) {
+		out.Members, err = p.membersWithUsers(ctx, page...)
 		return err
 	})
 	err = g.Wait()

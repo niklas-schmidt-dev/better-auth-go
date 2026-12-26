@@ -522,25 +522,25 @@ func (p *Plugin) refuseOutsider(ctx context.Context, r *betterauth.Request) erro
 // selected returns the organization with the slug or id, or the active one, and
 // the membership of the current user. All are nil if there is none to return.
 func (p *Plugin) selected(ctx context.Context, r *betterauth.Request, slug, id string) (*Organization, *Member, error) {
-	where := db.Eq("slug", slug)
-	if slug == "" {
+	where, mine := db.Eq("slug", slug), []db.Query{db.Eq("userId", r.Session().User.ID)}
+	if slug != "" {
+		mine = append(mine, db.Joined(where))
+	} else {
 		if id = orActive(r, id); id == "" {
 			return nil, nil, nil
 		}
 		where = db.Eq("id", id)
+		mine = append(mine, db.Eq("organizationId", id))
 	}
-	o, err := p.organization(ctx, where)
-	if err != nil {
+	m, o, err := p.Auth().DB().FirstJoin[Member, Organization](ctx, db.On{Left: "organizationId", Right: "id"}, mine...)
+	if !errors.Is(err, db.ErrNotFound) {
+		return o, m, err
+	}
+	// The answer depends on whether there is such an organization.
+	if _, err := p.organization(ctx, where); err != nil {
 		return nil, nil, err
 	}
-	m, err := optional(p.Member(ctx, o.ID, r.Session().User.ID))
-	if err != nil {
-		return nil, nil, err
-	}
-	if m == nil {
-		return nil, nil, p.refuseOutsider(ctx, r)
-	}
-	return o, m, nil
+	return nil, nil, p.refuseOutsider(ctx, r)
 }
 
 func (p *Plugin) getOrganization(ctx context.Context, r *betterauth.Request, in *GetInput) (*Organization, error) {
@@ -557,7 +557,7 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 	of := db.Eq("organizationId", o.ID)
 	// Inside a transaction these run one after the other.
 	g, ctx := group.WithContext(ctx)
-	g.Go(func() error {
+	g.Go(func() (err error) {
 		query := []db.Query{of}
 		limit := int(in.MembersLimit)
 		if n := js.ParseInt(r.Query.Get("membersLimit")); limit == 0 && n > 0 && n <= math.MaxInt32 {
@@ -566,11 +566,7 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 		if limit > 0 {
 			query = append(query, db.Limit(limit))
 		}
-		members, err := p.Auth().DB().Find[Member](ctx, query...)
-		if err != nil {
-			return err
-		}
-		out.Members, err = p.withUsers(ctx, members)
+		out.Members, err = p.membersWithUsers(ctx, query...)
 		return err
 	})
 	g.Go(func() error {
@@ -595,27 +591,61 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 	return out, nil
 }
 
-// withUsers loads the users of members with one query. Members whose user is
-// gone are left out.
-func (p *Plugin) withUsers(ctx context.Context, members []Member) ([]MemberWithUser, error) {
-	out := make([]MemberWithUser, 0, len(members))
-	if len(members) == 0 {
-		return out, nil
+// memberUserID is the part of a [Member] that a join with its user needs.
+type memberUserID struct {
+	_      struct{} `db:",partial"`
+	UserID string   `db:"userId"`
+}
+
+func (memberUserID) TableKey() string { return Member{}.TableKey() }
+
+// membersWithUsers returns the members a query selects, with their users. Members
+// whose user is gone are left out.
+//
+// From a database server the users come with a join that runs at the same time, which
+// saves a round trip. The members do not come from it, since it may return them in
+// another order, and members without a user would not count for the limit of the query.
+func (p *Plugin) membersWithUsers(ctx context.Context, query ...db.Query) ([]MemberWithUser, error) {
+	conn := p.Auth().DB()
+	var members []Member
+	var joined []betterauth.User
+	g, queries := group.WithContext(ctx)
+	g.Go(func() (err error) {
+		members, err = conn.Find[Member](queries, query...)
+		return err
+	})
+	switch conn.Driver().Name() {
+	case "postgres", "mysql", "mssql": // MongoDB would look up one user after the other
+		g.Go(func() (err error) {
+			_, joined, err = conn.FindJoin[memberUserID, betterauth.User](queries, db.On{Left: "userId", Right: "id"}, query...)
+			return err
+		})
 	}
-	ids := make([]string, len(members))
-	for i := range members {
-		ids[i] = members[i].UserID
-	}
-	users, err := p.Auth().DB().Find[betterauth.User](ctx, db.In("id", ids), db.NoLimit())
-	if err != nil {
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	byID := make(map[string]*betterauth.User, len(users))
-	for i := range users {
-		byID[users[i].ID] = &users[i]
+	users := make(map[string]*betterauth.User, len(joined))
+	for i := range joined {
+		users[joined[i].ID] = &joined[i]
 	}
+	var missing []string
 	for i := range members {
-		if u := byID[members[i].UserID]; u != nil {
+		if users[members[i].UserID] == nil {
+			missing = append(missing, members[i].UserID)
+		}
+	}
+	if len(missing) > 0 { // without a join, if its result differs, or if the user is gone
+		late, err := conn.Find[betterauth.User](ctx, db.In("id", missing), db.NoLimit())
+		if err != nil {
+			return nil, err
+		}
+		for i := range late {
+			users[late[i].ID] = &late[i]
+		}
+	}
+	out := make([]MemberWithUser, 0, len(members))
+	for i := range members {
+		if u := users[members[i].UserID]; u != nil {
 			out = append(out, MemberWithUser{*p.public(&members[i], memberExtra), memberUser(u)})
 		}
 	}
