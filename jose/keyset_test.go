@@ -380,6 +380,7 @@ func TestRemoteKeySetHTTP(t *testing.T) {
 		}
 		io.WriteString(w, document)
 	})
+	mux.HandleFunc("/mark", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "\ufeff"+document) })
 	mux.Handle("/redirect", http.RedirectHandler("/jwks", http.StatusFound))
 	mux.HandleFunc("/large", func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"keys":[],"x":"`+strings.Repeat("a", 2000)+`"}`)
@@ -389,8 +390,10 @@ func TestRemoteKeySetHTTP(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	options := RemoteOptions{Client: server.Client(), Header: http.Header{"x-key": {"v"}}, MaxBytes: 1000}
-	if _, err := Verify[Claims](t.Context(), i.token("a"), NewRemoteKeySet(server.URL+"/jwks", options), Expect{}); err != nil {
-		t.Errorf("Verify = %v", err)
+	for _, path := range []string{"/jwks", "/mark"} {
+		if _, err := Verify[Claims](t.Context(), i.token("a"), NewRemoteKeySet(server.URL+path, options), Expect{}); err != nil {
+			t.Errorf("%s: Verify = %v", path, err)
+		}
 	}
 	for path, text := range map[string]string{
 		"/redirect": "Expected 200 OK",

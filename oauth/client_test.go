@@ -666,6 +666,19 @@ func TestFetcher(t *testing.T) {
 			t.Errorf("error = %v", err)
 		}
 	})
+	t.Run("byte order mark", func(t *testing.T) {
+		const mark = "\ufeff"
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+		var out map[string]any
+		if err := (oauth.Fetcher{Client: respond(200, mark+`{"a":"`+mark+`"}`).client()}).JSON(req, &out); err != nil || out["a"] != mark {
+			t.Errorf("%v, %v", out, err)
+		}
+		wantError(t, oauth.Fetcher{Client: respond(200, mark+mark+"{}").client()}.JSON(req, &out), "not valid JSON")
+		err := oauth.Fetcher{Client: respond(400, mark+`{"error":"invalid_grant"}`).client()}.JSON(req, &out)
+		if e, ok := errors.AsType[*oauth.ResponseError](err); !ok || e.Code != "invalid_grant" {
+			t.Errorf("error = %v", err)
+		}
+	})
 	t.Run("errors hide the query", func(t *testing.T) {
 		for name, s := range map[string]*server{
 			"status":   respond(500, "{}"),

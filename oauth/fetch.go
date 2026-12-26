@@ -135,14 +135,18 @@ func (f Fetcher) JSON(req *http.Request, out any) error {
 	if !res.OK() {
 		return newResponseError(req.URL, res)
 	}
-	if err := json.Unmarshal(res.Body, out, lenientJSON); err != nil {
+	if err := unmarshal(res.Body, out); err != nil {
 		return fmt.Errorf("oauth: response of %s is not valid JSON: %w", endpointName(req.URL), err)
 	}
 	return nil
 }
 
-// lenientJSON accepts what JavaScript clients accept, since providers are only
-// tested against those.
+// unmarshal accepts what JavaScript clients accept, since providers are only tested
+// against those. That includes one byte order mark at the beginning.
+func unmarshal(body []byte, out any) error {
+	return json.Unmarshal(bytes.TrimPrefix(body, []byte("\ufeff")), out, lenientJSON)
+}
+
 var lenientJSON = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 
 // GetBearer builds a GET request that carries an access token.
@@ -192,7 +196,7 @@ func (e *ResponseError) Error() string {
 func newResponseError(u *url.URL, res *Response) *ResponseError {
 	e := &ResponseError{Endpoint: endpointName(u), StatusCode: res.StatusCode, Body: bytes.Clone(res.Body)}
 	var body map[string]any
-	if json.Unmarshal(res.Body, &body, lenientJSON) == nil {
+	if unmarshal(res.Body, &body) == nil {
 		e.Code, _ = body["error"].(string)
 		e.Description, _ = body["error_description"].(string)
 	}
