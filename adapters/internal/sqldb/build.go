@@ -1,6 +1,7 @@
 package sqldb
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"slices"
@@ -214,7 +215,7 @@ func (b *builder) cond(c *db.Cond) {
 
 // operand binds the right side of a comparison.
 func (b *builder) operand(c *db.Column, v any) *builder {
-	if s, ok := v.(string); ok && b.syntax.CastASCII && c.Kind == db.KindString && len(s) <= 8000 && isASCII(s) {
+	if s, ok := v.(string); ok && b.syntax.CastASCII && c.Kind == db.KindString && FitsVarchar(s) {
 		return b.str("CAST(").bound(v).str(" AS varchar(8000))")
 	}
 	return b.arg(c, v)
@@ -276,6 +277,11 @@ func (b *builder) in(c *db.Cond) {
 		b.str(" NOT")
 	}
 	b.str(" IN (")
+	if b.syntax.JSONRows != nil && len(b.args)+len(list) > b.syntax.MaxArgs-spareArgs {
+		b.jsonList(c, list)
+		b.str(")")
+		return
+	}
 	for i, v := range list {
 		if i > 0 {
 			b.str(", ")
@@ -290,6 +296,36 @@ func (b *builder) in(c *db.Cond) {
 		}
 	}
 	b.str(")")
+}
+
+// spareArgs is the room that a list leaves for the arguments after it.
+const spareArgs = 100
+
+// jsonList writes a subquery that reads the list from a single argument.
+func (b *builder) jsonList(c *db.Cond, list []any) {
+	values := list
+	if !isDocument(c.Column.Kind) { // which are bound already
+		values = make([]any, len(list))
+		for i, v := range list {
+			if values[i], b.err = b.bind(c.Column, v); b.err != nil {
+				return
+			}
+		}
+	}
+	doc, err := json.Marshal(values, jsontext.AllowInvalidUTF8(true))
+	if err != nil {
+		b.err = fmt.Errorf("column %s: %w", c.Column.Physical(), err)
+		return
+	}
+	value := "value"
+	if c.Fold {
+		value = "LOWER(value)"
+	}
+	b.args = append(b.args, string(doc))
+	param := string(b.syntax.Param(nil, len(b.args)))
+	// There is no NULL, but SQL Server has to know that. Otherwise it compares every
+	// row with every value for NOT IN.
+	b.str("SELECT ", value, " FROM ", b.syntax.JSONRows(param, values), " WHERE value IS NOT NULL")
 }
 
 // arrayLiteral formats a list as PostgreSQL array text, which the server

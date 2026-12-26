@@ -206,6 +206,8 @@ auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database,
   for writers.
 - A unique constraint allows only one row with NULL. For optional unique columns
   the migration creates a filtered index instead.
+- A statement takes at most 2,100 parameters. Longer lists of ids are sent as JSON,
+  which needs compatibility level 130 (SQL Server 2016) or higher.
 
 ## MongoDB
 

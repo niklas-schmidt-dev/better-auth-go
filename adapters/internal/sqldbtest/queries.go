@@ -65,6 +65,27 @@ func TestQueries(t *testing.T, o db.Opener) {
 	}
 	insert(t, owner, map[string]any{"id": "o1", "name": "Ada"})
 
+	t.Run("HugeList", func(t *testing.T) { // more than SQLite accepts arguments
+		insert(t, job, map[string]any{"id": "h1", "suite": t.Name(), "note": "Wanted", "status": "open", "used": int64(0)})
+		insert(t, job, map[string]any{"id": "h2", "suite": t.Name(), "note": "other", "status": "open", "used": int64(1)})
+		notes := append(slices.Repeat([]any{"filler"}, 40_000), "Wanted")
+		numbers := append(slices.Repeat([]any{int64(-1)}, 40_000), int64(1))
+		for name, tt := range map[string]struct {
+			cond db.Cond
+			want string
+		}{
+			"in":      {cond("note", db.OpIn, notes), "h1"},
+			"folded":  {fold(cond("note", db.OpIn, notes)), "h1"},
+			"not in":  {cond("note", db.OpNotIn, notes), "h2"},
+			"numbers": {cond("used", db.OpIn, numbers), "h2"},
+		} {
+			rows, err := d.Select(t.Context(), &db.Select{Table: job, Columns: job.Columns[:1], Where: scoped(t, tt.cond)})
+			if got := ids(t, rows, err); got != tt.want {
+				t.Errorf("%s: got %q, want %q", name, got, tt.want)
+			}
+		}
+	})
+
 	t.Run("Join", func(t *testing.T) {
 		for id, note := range map[string]string{"j1": "a_b Report", "j2": "axb report", "j3": "a%c", "j4": "abc"} {
 			insert(t, job, map[string]any{"id": id, "suite": t.Name(), "note": note, "status": "open", "used": int64(0), "ownerId": "o1"})

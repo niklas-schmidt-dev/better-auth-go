@@ -21,6 +21,8 @@ func (dialect) Syntax() sqldb.Syntax {
 		Param:            func(b []byte, _ int) []byte { return append(b, '?') },
 		Returning:        sqldb.ReturningClause,
 		NoLimit:          " LIMIT -1",
+		MaxArgs:          32766,
+		JSONRows:         func(param string, _ []any) string { return "json_each(" + param + ")" },
 		EmptyInsert:      " DEFAULT VALUES",
 		AddColumn:        " add column ",
 		SharedIndexNames: true,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -173,9 +174,40 @@ func TestCodePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for value, want := range map[string]int64{"??@x": 1, "日本@x": 0, "é": 0} {
-		for _, op := range []db.Cond{{Column: table.Columns[1], Op: db.OpEq, Value: value}, {Column: table.Columns[1], Op: db.OpIn, Value: []any{value}}} {
+		for _, op := range []db.Cond{
+			{Column: table.Columns[1], Op: db.OpEq, Value: value},
+			{Column: table.Columns[1], Op: db.OpIn, Value: []any{value}},
+			{Column: table.Columns[1], Op: db.OpIn, Value: longList(value)},
+		} {
 			if n, err := d.Count(t.Context(), table, []db.Cond{op}); err != nil || n != want {
 				t.Errorf("%s: %d, %v", value, n, err)
+			}
+		}
+	}
+}
+
+// longList returns a list with more values than a statement may have arguments.
+func longList(last any) []any { return append(slices.Repeat([]any{"filler"}, 2500), last) }
+
+// TestListCollation compares a list by the collation of the column and not by that
+// of the database.
+func TestListCollation(t *testing.T) {
+	t.Parallel()
+	pool := newDB(t, " COLLATE SQL_Latin1_General_CP1_CI_AS")
+	if _, err := pool.ExecContext(t.Context(), `CREATE TABLE "user" (id varchar(36) PRIMARY KEY, name varchar(255) COLLATE Latin1_General_BIN2, plain varchar(255));
+		INSERT INTO "user" VALUES ('1', 'Ada', 'Ada')`); err != nil {
+		t.Fatal(err)
+	}
+	table := name()
+	table.Columns = append(table.Columns, &db.Column{Name: "plain", Kind: db.KindString})
+	d := sqldbtest.Open(t, mssql.New(pool, mssql.Options{}), db.Schema{table}, db.RandomIDs)
+	for _, tt := range []struct {
+		column, value string
+		want          int64
+	}{{"name", "Ada", 1}, {"name", "ada", 0}, {"plain", "ada", 1}, {"name", "Åda", 0}} {
+		for _, list := range [][]any{{tt.value}, longList(tt.value)} {
+			if n, err := d.Count(t.Context(), table, []db.Cond{{Column: table.Column(tt.column), Op: db.OpIn, Value: list}}); err != nil || n != tt.want {
+				t.Errorf("%s in a list of %d with %s: %d, %v", tt.column, len(list), tt.value, n, err)
 			}
 		}
 	}
