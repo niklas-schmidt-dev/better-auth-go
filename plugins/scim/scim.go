@@ -119,7 +119,7 @@ type Plugin struct {
 
 	config       Config
 	log          *slog.Logger
-	maxBody      int64
+	maxBody      int64        // negative for no limit
 	transactions atomic.Int32 // one of the constants below
 }
 
