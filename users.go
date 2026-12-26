@@ -26,7 +26,7 @@ func newUsers(a *Auth) *Users {
 }
 
 // Validate asks UserConfig.Validate whether a user may be created, linked or
-// signed in. A refusal is an [*Error] with status 403. Create and
+// signed in. A refusal is an [*Error] with status 403. Create, Approve and
 // CreateWithAccount call it themselves.
 func (s *Users) Validate(ctx context.Context, u *User, src ProvisioningSource) error {
 	validate := s.a.config.User.Validate
@@ -76,14 +76,28 @@ func (s *Users) Check(ctx context.Context, u *User) error {
 func (s *Users) HasChecks() bool { return len(s.a.checkUser) > 0 }
 
 // Create checks UserConfig.Validate and stores a user. It gets a new id unless
-// it brings one.
+// it brings one. See [Users.Approve] for a Create in a transaction.
 func (s *Users) Create(ctx context.Context, u *User, src ProvisioningSource) error {
+	if !src.approved {
+		if _, err := s.Approve(ctx, u, src); err != nil {
+			return err
+		}
+	}
+	s.prepare(u)
+	src.Action, src.approved = ActionCreateUser, false
+	return s.insert(withSource(ctx, src), u)
+}
+
+// Approve checks UserConfig.Validate for a new user. [Users.Create] does not
+// check it again if it gets the returned source. Call it before a transaction,
+// because the function may take its time to ask another service, and nobody else
+// should have to wait for the database connection meanwhile.
+func (s *Users) Approve(ctx context.Context, u *User, src ProvisioningSource) (ProvisioningSource, error) {
 	s.prepare(u)
 	src.Action = ActionCreateUser
-	if err := s.Validate(ctx, u, src); err != nil {
-		return err
-	}
-	return s.insert(withSource(ctx, src), u)
+	err := s.Validate(ctx, u, src)
+	src.approved = err == nil
+	return src, err
 }
 
 func (s *Users) prepare(u *User) {
@@ -107,16 +121,14 @@ func (s *Users) insert(ctx context.Context, u *User) error {
 // CreateWithAccount stores a user and its first account together. If a hook
 // cancels one of them, neither is stored and the error is [ErrCancelWrite].
 func (s *Users) CreateWithAccount(ctx context.Context, u *User, acc *Account, src ProvisioningSource) error {
-	s.prepare(u)
-	src.Action = ActionCreateUser
-	if err := s.Validate(ctx, u, src); err != nil {
+	src, err := s.Approve(ctx, u, src)
+	if err != nil {
 		return err
 	}
-	ctx = withSource(ctx, src)
 	user, account := *u, *acc
 	return s.a.conn.InTx(ctx, func(ctx context.Context) error {
 		*u, *acc = user, account // an earlier attempt may have changed them
-		if err := s.insert(ctx, u); err != nil {
+		if err := s.Create(ctx, u, src); err != nil {
 			return err
 		}
 		acc.UserID = u.ID

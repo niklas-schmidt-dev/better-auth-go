@@ -105,10 +105,16 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 			return UserResult{}, err
 		}
 	}
-	var u *betterauth.User
+	u := newUser(id, values)
+	src, err := p.Auth().Users.Approve(ctx, u, betterauth.ProvisioningSource{Method: betterauth.MethodAdmin})
+	if err != nil {
+		return UserResult{}, err
+	}
+	approved := *u
 	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
-		u = newUser(id, values)
-		err := p.Auth().Users.Create(ctx, u, betterauth.ProvisioningSource{Method: betterauth.MethodAdmin})
+		*u = approved // an earlier attempt may have changed it
+		u.Extra = maps.Clone(approved.Extra)
+		err := p.Auth().Users.Create(ctx, u, src)
 		if errors.Is(err, betterauth.ErrCancelWrite) {
 			return betterauth.ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 		}

@@ -211,10 +211,10 @@ func TestCreateUserFails(t *testing.T) {
 func TestCreateUserValidation(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
-		c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
+		c.User.Validate = func(ctx context.Context, src betterauth.Provisioning) error {
 			u := src.User
-			if src.Method == "admin" && src.Action != betterauth.ActionCreateUser {
-				t.Errorf("action %q", src.Action)
+			if src.Method == "admin" && (src.Action != betterauth.ActionCreateUser || db.InTransaction(ctx)) {
+				t.Errorf("action %q, in a transaction: %t", src.Action, db.InTransaction(ctx))
 			}
 			if src.Method == "admin" && strings.HasSuffix(u.Email, "@blocked.com") {
 				return &betterauth.Rejection{Reason: "admin_create_blocked", Description: "This email domain is not allowed"}

@@ -381,6 +381,9 @@ func TestSignUpValidate(t *testing.T) {
 	validate := func(ctx context.Context, src betterauth.Provisioning) error {
 		u := src.User
 		_ = asked.Record(ctx, string(src.Action)+" "+string(src.Method)+" "+u.Email)
+		if db.InTransaction(ctx) {
+			t.Error("the function keeps a transaction open")
+		}
 		if strings.HasSuffix(u.Email, "@blocked.com") {
 			return &betterauth.Rejection{Reason: "email_not_allowed", Description: "Only company emails are allowed"}
 		}
