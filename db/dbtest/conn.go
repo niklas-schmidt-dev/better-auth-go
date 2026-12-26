@@ -148,6 +148,7 @@ func TestConn(t *testing.T, open func(t *testing.T, schema db.Schema, ids db.IDs
 				{"All", connAll},
 				{"Conditions", connConditions},
 				{"Join", connJoin},
+				{"FindJoin", connFindJoin},
 				{"Related", connRelated},
 				{"PartialModels", connPartialModels},
 				{"Update", connUpdate},
@@ -508,6 +509,83 @@ func connJoin(t *testing.T, s *connSuite) {
 	}
 	equal(t, "child", gotL.ID, child.ID)
 	equal(t, "parent", parent, l)
+}
+
+// connFindJoin loads pairs of rows. One of the logins refers to nothing.
+func connFindJoin(t *testing.T, s *connSuite) {
+	ada, bob := s.person(t, "ada"), s.person(t, "bob")
+	first := s.login(t, ada)
+	for i, p := range []*Person{bob, ada, bob} {
+		if err := s.Insert(t.Context(), &Login{Token: newID(), PersonID: p.ID, ParentID: &first.ID, Uses: i + 1, ExpiresAt: base}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	of, uses := db.In("personId", []string{ada.ID, bob.ID}), db.OrderBy("uses")
+	on := db.On{Left: "personId", Right: "id"}
+	for _, tt := range []struct {
+		name string
+		q    []db.Query
+		want string
+	}{
+		{"all", []db.Query{of, uses}, "0ada 1bob 2ada 3bob"},
+		{"no limit", []db.Query{of, uses, db.NoLimit()}, "0ada 1bob 2ada 3bob"},
+		{"descending", []db.Query{of, db.OrderByDesc("uses"), db.Limit(3)}, "3bob 2ada 1bob"},
+		{"limit", []db.Query{of, uses, db.Limit(1)}, "0ada"},
+		{"limit and offset", []db.Query{of, uses, db.Limit(2), db.Offset(1)}, "1bob 2ada"},
+		{"condition", []db.Query{of, uses, db.Gt("uses", 1)}, "2ada 3bob"},
+		{"joined condition", []db.Query{uses, db.Joined(db.Eq("name", "bob"), s.mine())}, "1bob 3bob"},
+		{"joined condition and limit", []db.Query{of, uses, db.Joined(db.Eq("name", "bob")), db.Limit(1)}, "1bob"},
+		{"nothing", []db.Query{of, db.Joined(db.Eq("name", "eve"))}, ""},
+		{"limit of nothing", []db.Query{of, db.Limit(0)}, ""},
+	} {
+		logins, people, err := s.FindJoin[Login, Person](t.Context(), on, tt.q...)
+		if err != nil || logins == nil || people == nil || len(logins) != len(people) {
+			t.Fatalf("%s: %d logins and %d people, %v", tt.name, len(logins), len(people), err)
+		}
+		var got []string
+		for i := range logins {
+			if logins[i].PersonID != people[i].ID {
+				t.Errorf("%s: login of %s joined with %s", tt.name, logins[i].PersonID, people[i].ID)
+			}
+			got = append(got, fmt.Sprint(logins[i].Uses, people[i].Name))
+		}
+		equal(t, tt.name, strings.Join(got, " "), tt.want)
+	}
+
+	// Every column arrives, and no pair shares memory with another one.
+	logins, people, err := s.FindJoin[Login, Person](t.Context(), on, of, uses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "login", &logins[0], first)
+	equal(t, "person", &people[0], ada)
+	equal(t, "person of another pair", &people[2], ada)
+	equal(t, "person by partial model", must(func() ([]Contact, error) {
+		_, contacts, err := s.FindJoin[Ticket, Contact](t.Context(), on, of, uses, db.Limit(2))
+		return contacts, err
+	}())(t), []Contact{{Name: "ada", Email: ada.Email}, {Name: "bob", Email: bob.Email}})
+
+	// A row without a counterpart is left out and takes nobody's place.
+	children, parents, err := s.FindJoin[Login, Login](t.Context(), db.On{Left: "parentId", Right: "id"}, of, uses, db.Limit(2))
+	if err != nil || len(children) != 2 || children[0].Uses != 1 || children[1].Uses != 2 || parents[0].ID != first.ID || parents[1].ID != first.ID {
+		t.Errorf("children %+v of %+v, %v", children, parents, err)
+	}
+	_, _, err = s.FindJoin[Person, Login](t.Context(), db.On{Left: "id", Right: "personId"})
+	wantErr(t, "ambiguous join", err, db.ErrInvalidQuery)
+	err = s.InTx(t.Context(), func(ctx context.Context) error {
+		added := &Login{Token: newID(), PersonID: ada.ID, Uses: 9, ExpiresAt: base}
+		if err := s.Insert(ctx, added); err != nil {
+			return err
+		}
+		logins, _, err := s.FindJoin[Login, Person](ctx, on, of, db.Eq("uses", 9))
+		if err == nil && (len(logins) != 1 || logins[0].ID != added.ID) {
+			t.Errorf("a transaction sees %+v", logins)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // connRelated loads people with their badge and their logins, all of them or a

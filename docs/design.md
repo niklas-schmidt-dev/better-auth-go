@@ -112,6 +112,7 @@ func (c *Conn) Find[T Model](ctx, opts ...Query) ([]T, error)     // default lim
 func (c *Conn) All[T Model](ctx, opts ...Query) iter.Seq2[*T, error]
 func (c *Conn) Count[T Model](ctx, where ...Query) (int, error)
 func (c *Conn) FirstJoin[A, B Model](ctx, on db.On, opts ...Query) (*A, *B, error)
+func (c *Conn) FindJoin[A, B Model](ctx, on db.On, opts ...Query) ([]A, []B, error)
 func (c *Conn) Insert[T Model](ctx, v *T) error                   // fills id, defaults, generated values
 func (c *Conn) InsertWithID[T Model](ctx, v *T) error             // keeps v's id
 func (c *Conn) Update[T Model](ctx, set db.Patch, where ...Query) (*T, error)     // one row, returns it, ErrNotFound
