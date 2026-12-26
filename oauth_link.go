@@ -86,6 +86,17 @@ func (a *Auth) sealedAccount(id *ExternalIdentity, userID string) *Account {
 	return &acc
 }
 
+// newAccount is sealedAccount for an identity that is to be stored for the first
+// time. The caller looks for the account again after db.ErrUnique, unless it is in
+// a transaction.
+func (a *Auth) newAccount(ctx context.Context, id *ExternalIdentity, userID string) (_ *Account, err error) {
+	acc := a.sealedAccount(id, userID)
+	if acc.ID == "" {
+		acc.ID, err = a.Accounts.identityID(ctx, AccountKey{acc.ProviderID, acc.AccountID})
+	}
+	return acc, err
+}
+
 // accountPatch returns the changes to an existing account of the identity. What
 // the provider did not send stays. The scope is left out, since the answer to a
 // sign-in often covers less than the user has granted.
@@ -179,15 +190,22 @@ func (r *Request) linkExternal(ctx context.Context, link *OAuthLink, id *Externa
 	}
 	defer unlock()
 	existing, err := a.Accounts.ByKey(ctx, key)
-	switch {
-	case errors.Is(err, db.ErrNotFound):
-		if err := a.Accounts.Create(withSource(ctx, src), a.sealedAccount(id, link.UserID)); errors.Is(err, ErrCancelWrite) {
-			return &OAuthError{Code: OAuthLinkFailed}
-		} else if err != nil {
+	if errors.Is(err, db.ErrNotFound) {
+		var acc *Account
+		if acc, err = a.newAccount(ctx, id, link.UserID); err != nil {
 			return err
 		}
+		err = a.Accounts.Create(withSource(ctx, src), acc)
+		if errors.Is(err, db.ErrUnique) && !db.InTransaction(ctx) { // another server was faster
+			existing, err = a.Accounts.ByKey(ctx, key)
+		}
+	}
+	switch {
+	case errors.Is(err, ErrCancelWrite):
+		return &OAuthError{Code: OAuthLinkFailed}
 	case err != nil:
 		return err
+	case existing == nil: // created
 	case existing.UserID != link.UserID:
 		return &OAuthError{Code: OAuthLinkedToOtherUser}
 	default:
@@ -335,7 +353,7 @@ func (f OAuthFlow) SignIn(ctx context.Context, in ExternalSignIn) (*ExternalSess
 	defer unlock()
 	s, err := r.signInExternal(ctx, &in)
 	if errors.Is(err, db.ErrUnique) && !db.InTransaction(ctx) {
-		// Another server has just created this user.
+		// Another server has just created this user or linked the account.
 		s, err = r.signInExternal(ctx, &in)
 	}
 	r.auth.logOAuthFailure(ctx, in.Identity, err)
@@ -445,7 +463,10 @@ func (r *Request) createExternalUser(ctx context.Context, in *ExternalSignIn) (*
 		return nil, InputError(err)
 	}
 	user := &User{Name: p.Name, Email: p.Email, EmailVerified: p.EmailVerified, Image: optional(p.Image), Extra: extra}
-	acc := a.sealedAccount(in.Identity, "")
+	acc, err := a.newAccount(ctx, in.Identity, "")
+	if err != nil {
+		return nil, err
+	}
 	if err := a.Users.CreateWithAccount(ctx, user, acc, in.source(ActionCreateUser)); err != nil {
 		return nil, storeFailure(OAuthUserNotCreated, err)
 	}
@@ -489,7 +510,10 @@ func (r *Request) linkExternalUser(ctx context.Context, in *ExternalSignIn, user
 	if err := r.validateExternal(ctx, in, user, ActionLinkAccount); err != nil {
 		return nil, err
 	}
-	acc := a.sealedAccount(id, user.ID)
+	acc, err := a.newAccount(ctx, id, user.ID)
+	if err != nil {
+		return nil, err
+	}
 	if err := a.Accounts.Create(withSource(ctx, in.source(ActionLinkAccount)), acc); err != nil {
 		return nil, storeFailure(OAuthLinkFailed, err)
 	}

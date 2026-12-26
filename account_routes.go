@@ -146,12 +146,19 @@ func (a *Auth) linkIDToken(ctx context.Context, r *Request, p oauth.Provider, in
 		return err
 	}
 	defer unlock()
-	existing, err := a.Accounts.ByKey(ctx, key)
-	if err != nil && !errors.Is(err, db.ErrNotFound) {
-		return err
+	find := func() (*Account, error) {
+		acc, err := a.Accounts.ByKey(ctx, key)
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, nil
+		}
+		if err == nil && acc.UserID != user.ID {
+			return nil, ErrSocialAccountAlreadyLinked.WithStatus(http.StatusConflict)
+		}
+		return acc, err
 	}
-	if existing != nil && existing.UserID != user.ID {
-		return ErrSocialAccountAlreadyLinked.WithStatus(http.StatusConflict)
+	existing, err := find()
+	if err != nil {
+		return err
 	}
 	if existing == nil {
 		if err := a.mayLink(ctx, r, id, user); err != nil {
@@ -161,12 +168,29 @@ func (a *Auth) linkIDToken(ctx context.Context, r *Request, p oauth.Provider, in
 	if id.Account.Extra, err = a.accountFields(ctx, p, tokens, profile); err != nil {
 		return err
 	}
+	if existing == nil {
+		var acc *Account
+		if acc, err = a.newAccount(ctx, id, user.ID); err != nil {
+			return err
+		}
+		err = a.Accounts.Create(ctx, acc)
+		if errors.Is(err, db.ErrUnique) && !db.InTransaction(ctx) { // another server was faster
+			other, lookup := find()
+			if lookup != nil {
+				return lookup
+			}
+			if other != nil {
+				existing, err = other, nil
+			}
+		}
+		if err != nil && !errors.Is(err, ErrCancelWrite) {
+			return &Error{Status: http.StatusExpectationFailed, Code: "LINKING_FAILED", Message: "Account not linked - unable to create account", Err: err}
+		}
+	}
 	if existing != nil {
 		if _, err := a.Accounts.Update(ctx, existing.ID, a.accountPatch(id)); err != nil && !notWritten(err) {
 			return err
 		}
-	} else if err := a.Accounts.Create(ctx, a.sealedAccount(id, user.ID)); err != nil && !errors.Is(err, ErrCancelWrite) {
-		return &Error{Status: http.StatusExpectationFailed, Code: "LINKING_FAILED", Message: "Account not linked - unable to create account", Err: err}
 	}
 	a.copyProfile(ctx, user.ID, profile)
 	return nil
