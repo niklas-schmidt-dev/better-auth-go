@@ -190,9 +190,8 @@ func (s *Users) Update(ctx context.Context, id string, set db.Patch, guard ...db
 	if u == nil {
 		return nil, err
 	}
-	c := *u
 	refresh := s.a.logged("refresh the user in cached sessions", func(ctx context.Context) error {
-		return s.a.Sessions.refreshUser(ctx, &c)
+		return s.a.Sessions.refreshUser(ctx, id)
 	})
 	return u, errors.Join(err, db.AfterCommitAlways(ctx, refresh))
 }
