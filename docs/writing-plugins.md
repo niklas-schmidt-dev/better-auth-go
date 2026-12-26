@@ -277,11 +277,18 @@ reg.Wrap(func(next http.Handler) http.Handler {
 
 ## Other parts
 
+- `reg.OnClaim` runs when the owner of an address takes over a user whose address
+  was not verified. Whoever registered the user may be somebody else, so a plugin
+  that stores credentials, such as keys, removes them there.
+- `reg.CheckUsers` adds a reason to refuse a user, such as a ban. A plugin that lets
+  users act without a session asks `auth.Users.Check`.
 - `reg.Providers` adds identity providers, `reg.TrustedOrigins` origins.
 - `reg.TableOptions` applies the names and columns the application has chosen for
   a table.
 - `auth.Plugin[*loginhistory.Plugin]()` finds the plugin of a server. During
   `Register`, `reg.Plugin` also finds plugins that come later in the configuration.
+  A plugin that contains another one, as mcp contains the OAuth provider, returns it
+  from a method `Unwrap() betterauth.Plugin`, so both are found.
 
 ## Tests
 

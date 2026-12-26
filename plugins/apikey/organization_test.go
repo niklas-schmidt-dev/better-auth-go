@@ -49,7 +49,7 @@ func (tm *team) join(t *testing.T, name, role string) *betterauthtest.Client {
 	return c
 }
 
-var orgConfig = apikey.Config{ID: "user-keys", Prefix: "usr_", Additional: []apikey.Config{
+var orgConfig = apikey.Config{ID: "user-keys", Prefix: "usr_", Additional: []apikey.Kind{
 	{ID: "org-keys", Prefix: "org_", Owner: apikey.OwnerOrganization},
 	{ID: "org-internal", Prefix: "int_", Owner: apikey.OwnerOrganization},
 }}
@@ -71,9 +71,9 @@ func TestOrganizationKeys(t *testing.T) {
 	}
 	tm.post(t, body{"configId": "org-internal", "organizationId": tm.id}).Want(t, 200)
 	tm.post(t, body{"configId": "org-keys"}).WantError(t, 400, apikey.ErrOrganizationIDRequired)
-	_, err := tm.keys.API.CreateKey.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.id})
+	_, err := tm.keys.API.Create.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.id})
 	wantError(t, err, 401, apikey.ErrUnauthorizedSession)
-	if _, err := tm.keys.API.CreateKey.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.found(t, "other"), UserID: tm.userID}); err != nil {
+	if _, err := tm.keys.API.Create.Call(t.Context(), apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.found(t, "other"), UserID: tm.userID}); err != nil {
 		t.Error(err)
 	}
 
@@ -115,12 +115,12 @@ func TestOrganizationKeys(t *testing.T) {
 
 func TestOrganizationPermissions(t *testing.T) {
 	t.Parallel()
-	control := access.New(organization.DefaultControl, apikey.KeyCreate, apikey.KeyRead, apikey.KeyUpdate, apikey.KeyDelete)
+	control := access.New(organization.Statements(), apikey.KeyCreate, apikey.KeyRead, apikey.KeyUpdate, apikey.KeyDelete)
 	roles := access.Roles{
-		"owner":  organization.OwnerRole,
-		"admin":  control.MustRole(organization.AdminRole, apikey.KeyCreate, apikey.KeyRead, apikey.KeyUpdate, apikey.KeyDelete),
-		"member": control.MustRole(organization.MemberRole, apikey.KeyRead),
-		"guest":  control.MustRole(organization.MemberRole),
+		"owner":  organization.OwnerRole(),
+		"admin":  control.MustRole(organization.AdminRole(), apikey.KeyCreate, apikey.KeyRead, apikey.KeyUpdate, apikey.KeyDelete),
+		"member": control.MustRole(organization.MemberRole(), apikey.KeyRead),
+		"guest":  control.MustRole(organization.MemberRole()),
 	}
 	tm := newTeam(t, roles, orgConfig)
 	k := tm.create(t, apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.id})
@@ -158,7 +158,7 @@ func TestOrganizationPermissions(t *testing.T) {
 
 func TestOrganizationSessions(t *testing.T) {
 	t.Parallel()
-	tm := newTeam(t, nil, apikey.Config{ID: "user-keys", EnableSessions: true, Headers: []string{"X-User-Key"}, Additional: []apikey.Config{
+	tm := newTeam(t, nil, apikey.Config{ID: "user-keys", EnableSessions: true, Headers: []string{"X-User-Key"}, Additional: []apikey.Kind{
 		{ID: "org-keys", Owner: apikey.OwnerOrganization, EnableSessions: true},
 	}})
 	shared, own := tm.create(t, apikey.CreateInput{ConfigID: "org-keys", OrganizationID: tm.id}), tm.create(t, apikey.CreateInput{ConfigID: "user-keys"})

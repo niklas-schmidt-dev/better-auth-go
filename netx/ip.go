@@ -125,11 +125,11 @@ func parseIPv6(s string) (ip ipv6, ok bool) {
 	return ip, true
 }
 
-// NormalizeIP returns the text that stands for a client: IPv4 as it is, IPv6
+// normalizeIP returns the text that stands for a client: IPv4 as it is, IPv6
 // masked to its first subnet bits and fully expanded. Networks hand out whole
 // IPv6 prefixes, so single addresses do not identify a client. For subnet see
 // [ClientIP.IPv6Subnet].
-func NormalizeIP(addr netip.Addr, subnet int) string {
+func normalizeIP(addr netip.Addr, subnet int) string {
 	addr = addr.Unmap().WithZone("")
 	if !addr.Is6() {
 		return addr.String()
@@ -188,12 +188,14 @@ func parseCIDR(s string) (netip.Prefix, bool) {
 	return netip.PrefixFrom(addr, n), length != ""
 }
 
-// ClientIP says how to find the address of a client. The zero value trusts an
-// X-Forwarded-For header with a single address, and otherwise uses the address
-// of the connection.
+// ClientIP says how to find the address of a client. The zero value takes it from
+// an X-Forwarded-For header with a single address if the connection comes from a
+// proxy nearby, which has a loopback or private address or uses a Unix socket.
+// Anybody else is the client, whatever the header says.
 type ClientIP struct {
-	// Headers are tried in order. The default is X-Forwarded-For. List only
-	// headers your proxy sets, since clients can send any header themselves.
+	// Headers are tried in order, whoever sends them. List only headers that your
+	// proxy sets, since clients can send any header themselves. The default is
+	// X-Forwarded-For, without TrustedProxies only from a proxy nearby.
 	Headers []string
 	// TrustedProxies are your proxies. With them, a header with several
 	// addresses is read from the right up to the first one that is not
@@ -206,20 +208,19 @@ type ClientIP struct {
 	Disabled bool
 }
 
-var defaultIPHeaders = []string{"X-Forwarded-For"}
-
-// FromHeader resolves the client from the configured headers only.
+// FromHeader resolves the client from the headers of a request whose connection
+// is not known.
 func (c *ClientIP) FromHeader(h http.Header) (string, bool) {
 	if c.Disabled {
 		return "", false
 	}
 	names := c.Headers
 	if len(names) == 0 {
-		names = defaultIPHeaders
+		names = []string{"X-Forwarded-For"}
 	}
 	for _, name := range names {
 		if addr, ok := c.pick(strings.Join(h.Values(name), ",")); ok {
-			return NormalizeIP(addr, c.IPv6Subnet), true
+			return normalizeIP(addr, c.IPv6Subnet), true
 		}
 	}
 	return "", false
@@ -228,18 +229,30 @@ func (c *ClientIP) FromHeader(h http.Header) (string, bool) {
 // FromRequest resolves the client from the configured headers, or from the
 // connection when they do not name one.
 func (c *ClientIP) FromRequest(r *http.Request) (string, bool) {
-	if ip, ok := c.FromHeader(r.Header); ok || c.Disabled {
-		return ip, ok
+	if c.Disabled {
+		return "", false
 	}
+	peer, known := connectionAddr(r)
+	if len(c.Headers) > 0 || len(c.TrustedProxies) > 0 || !known || isLocalPeer(peer) {
+		if ip, ok := c.FromHeader(r.Header); ok {
+			return ip, true
+		}
+	}
+	if !known {
+		return "", false
+	}
+	return normalizeIP(peer, c.IPv6Subnet), true
+}
+
+// connectionAddr returns the address of the other side. It is unknown for a Unix
+// socket.
+func connectionAddr(r *http.Request) (netip.Addr, bool) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return "", false
-	}
-	return NormalizeIP(addr, c.IPv6Subnet), true
+	return addr, err == nil
 }
 
 func (c *ClientIP) pick(value string) (netip.Addr, bool) {

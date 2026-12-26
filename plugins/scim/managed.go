@@ -12,6 +12,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
@@ -101,55 +102,47 @@ const (
 // ManagedConnection is a connection of the catalog.
 type ManagedConnection struct {
 	// CreationRequestID is the value the application has created it with.
-	CreationRequestID     string        `json:"creationRequestId"`
-	ConnectionID          string        `json:"connectionId"`
-	ProvisioningDomainID  string        `json:"provisioningDomainId"`
-	Status                ManagedStatus `json:"status"`
-	CreatedAt             time.Time     `json:"createdAt"`
-	CreatedBy             string        `json:"createdBy"`
-	DecommissionStartedAt *time.Time    `json:"decommissionStartedAt"`
-	DecommissionStartedBy *string       `json:"decommissionStartedBy"`
-	DecommissionedAt      *time.Time    `json:"decommissionedAt"`
-	DecommissionedBy      *string       `json:"decommissionedBy"`
-}
-
-func (c *ManagedConnectionRow) public() ManagedConnection {
-	return ManagedConnection{
-		c.CreationRequestID, c.ConnectionID, c.ProvisioningDomainID, c.Status, c.CreatedAt, c.CreatedBy,
-		c.DecommissionStartedAt, c.DecommissionStartedBy, c.DecommissionedAt, c.DecommissionedBy,
-	}
+	CreationRequestID     string        `db:"creationRequestId,unique" json:"creationRequestId"`
+	ConnectionID          string        `db:"connectionId,unique" json:"connectionId"`
+	ProvisioningDomainID  string        `db:"provisioningDomainId,index" json:"provisioningDomainId"`
+	Status                ManagedStatus `db:"status" json:"status"`
+	CreatedAt             time.Time     `db:"createdAt" json:"createdAt"`
+	CreatedBy             string        `db:"createdBy" json:"createdBy"`
+	DecommissionStartedAt *time.Time    `db:"decommissionStartedAt" json:"decommissionStartedAt"`
+	DecommissionStartedBy *string       `db:"decommissionStartedBy" json:"decommissionStartedBy"`
+	DecommissionedAt      *time.Time    `db:"decommissionedAt" json:"decommissionedAt"`
+	DecommissionedBy      *string       `db:"decommissionedBy" json:"decommissionedBy"`
 }
 
 // ManagedCredential describes a credential of the catalog without its token.
 type ManagedCredential struct {
-	CredentialID string           `json:"credentialId"`
-	Status       CredentialStatus `json:"status"`
-	Scopes       []Scope          `json:"scopes"`
-	ExpiresAt    time.Time        `json:"expiresAt"`
-	CreatedAt    time.Time        `json:"createdAt"`
-	CreatedBy    string           `json:"createdBy"`
-	LastUsedAt   *time.Time       `json:"lastUsedAt"`
-	RevokedAt    *time.Time       `json:"revokedAt"`
-	RevokedBy    *string          `json:"revokedBy"`
+	CredentialID string           `db:"credentialId,unique" json:"credentialId"`
+	Status       CredentialStatus `db:"status" json:"status"`
+	Scopes       []Scope          `db:"-" json:"scopes"`
+	ExpiresAt    time.Time        `db:"expiresAt" json:"expiresAt"`
+	CreatedAt    time.Time        `db:"createdAt" json:"createdAt"`
+	CreatedBy    string           `db:"createdBy" json:"createdBy"`
+	LastUsedAt   *time.Time       `db:"lastUsedAt" json:"lastUsedAt"`
+	RevokedAt    *time.Time       `db:"revokedAt" json:"revokedAt"`
+	RevokedBy    *string          `db:"revokedBy" json:"revokedBy"`
 }
 
-func (c *ManagedCredentialRow) public(at time.Time) (*ManagedCredential, error) {
-	scopes, err := c.scopes()
-	if err != nil {
-		return nil, err
+// public returns the credential as it is at a time.
+func (c *managedCredentialRow) public(at time.Time) (ManagedCredential, error) {
+	out := c.ManagedCredential
+	var err error
+	if out.Scopes, err = c.scopes(); err != nil {
+		return ManagedCredential{}, err
 	}
-	status := c.Status
-	if status == CredentialActive && !c.ExpiresAt.After(at) {
-		status = CredentialExpired
+	if out.Status == CredentialActive && !out.ExpiresAt.After(at) {
+		out.Status = CredentialExpired
 	}
-	return &ManagedCredential{
-		c.CredentialID, status, scopes, c.ExpiresAt, c.CreatedAt, c.CreatedBy, c.LastUsedAt, c.RevokedAt, c.RevokedBy,
-	}, nil
+	return out, nil
 }
 
-func (c *ManagedCredentialRow) scopes() ([]Scope, error) {
+func (c *managedCredentialRow) scopes() ([]Scope, error) {
 	var scopes []Scope
-	if err := jsonx.Unmarshal([]byte(c.Scopes), &scopes); err != nil || !validScopes(scopes) {
+	if err := jsonx.Unmarshal([]byte(c.ScopeText), &scopes); err != nil || !validScopes(scopes) {
 		return nil, betterauth.StatusError(http.StatusInternalServerError, "Managed SCIM credential scope policy is invalid")
 	}
 	return scopes, nil
@@ -157,24 +150,24 @@ func (c *ManagedCredentialRow) scopes() ([]Scope, error) {
 
 // ManagedEvent is an entry in the history of a connection.
 type ManagedEvent struct {
-	Sequence     int       `json:"sequence"`
-	Type         EventType `json:"type"`
-	ActorID      string    `json:"actorId"`
-	CredentialID *string   `json:"credentialId"`
-	CreatedAt    time.Time `json:"createdAt"`
+	Sequence     int       `db:"sequence" json:"sequence"`
+	Type         EventType `db:"type" json:"type"`
+	ActorID      string    `db:"actorId" json:"actorId"`
+	CredentialID *string   `db:"credentialId" json:"credentialId"`
+	CreatedAt    time.Time `db:"createdAt" json:"createdAt"`
 }
 
 // IssuedCredential holds a new token. It cannot be read again.
 type IssuedCredential struct {
-	Connection ManagedConnection  `json:"connection"`
-	Credential *ManagedCredential `json:"credential"`
-	Token      string             `json:"token"`
+	Connection ManagedConnection `json:"connection"`
+	Credential ManagedCredential `json:"credential"`
+	Token      string            `json:"token"`
 }
 
 // ConnectionState is a connection with all credentials it ever had, newest first.
 type ConnectionState struct {
-	Connection  ManagedConnection    `json:"connection"`
-	Credentials []*ManagedCredential `json:"credentials"`
+	Connection  ManagedConnection   `json:"connection"`
+	Credentials []ManagedCredential `json:"credentials"`
 }
 
 // ConnectionList holds connections, newest first.
@@ -194,7 +187,7 @@ type EventList struct {
 // before, Decommission only has a status.
 type RetiredConnection struct {
 	ConnectionState
-	Decommission *DecommissionResult `json:"decommission"`
+	Decommission DecommissionResult `json:"decommission"`
 }
 
 // Policy limits a new credential.
@@ -302,8 +295,8 @@ func managedConflict(message string) error {
 	return betterauth.StatusError(http.StatusConflict, message)
 }
 
-func (p *Plugin) managedRow(ctx context.Context, ref ConnectionRef) (*ManagedConnectionRow, error) {
-	row, err := p.db().First[ManagedConnectionRow](ctx, db.Eq("connectionId", ref.ConnectionID), db.Eq("provisioningDomainId", ref.ProvisioningDomainID))
+func (p *Plugin) managedRow(ctx context.Context, ref ConnectionRef) (*managedConnectionRow, error) {
+	row, err := p.db().First[managedConnectionRow](ctx, db.Eq("connectionId", ref.ConnectionID), db.Eq("provisioningDomainId", ref.ProvisioningDomainID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, errNoManagedConnection
 	}
@@ -312,12 +305,12 @@ func (p *Plugin) managedRow(ctx context.Context, ref ConnectionRef) (*ManagedCon
 
 // changeManaged changes the row of a connection as long as nobody else has since
 // it was read. It fails with errManagedChanged otherwise.
-func (p *Plugin) changeManaged(ctx context.Context, c *ManagedConnectionRow, set db.Patch) (*ManagedConnectionRow, error) {
+func (p *Plugin) changeManaged(ctx context.Context, c *managedConnectionRow, set db.Patch) (*managedConnectionRow, error) {
 	if set == nil {
 		set = db.Patch{}
 	}
 	set["revision"] = db.Add(1)
-	row, err := p.db().Update[ManagedConnectionRow](ctx, set, db.Eq("id", c.ID), db.Eq("status", c.Status), db.Eq("revision", c.Revision))
+	row, err := p.db().Update[managedConnectionRow](ctx, set, db.Eq("id", c.ID), db.Eq("status", c.Status), db.Eq("revision", c.Revision))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, errManagedChanged
 	}
@@ -338,7 +331,7 @@ func (p *Plugin) retryManaged(ctx context.Context, doing string, tx func(ctx con
 
 // logEvent adds to the history. Its sequence is the revision of the connection.
 func (p *Plugin) logEvent(ctx context.Context, connection string, sequence int, typ EventType, actor, credential string, at time.Time) error {
-	return p.db().Insert(ctx, &ManagedEventRow{
+	return p.db().Insert(ctx, &managedEventRow{
 		ConnectionRowID: connection, Key: connection + ":" + strconv.Itoa(sequence), Sequence: sequence,
 		Type: typ, ActorID: actor, CredentialID: pointer(credential), CreatedAt: at,
 	})
@@ -347,7 +340,7 @@ func (p *Plugin) logEvent(ctx context.Context, connection string, sequence int, 
 // issued is a token with the row that stores its digest.
 type issued struct {
 	token string
-	row   ManagedCredentialRow
+	row   managedCredentialRow
 }
 
 func (p *Plugin) issue(policy Policy, actor string, at time.Time) (*issued, error) {
@@ -357,9 +350,9 @@ func (p *Plugin) issue(policy Policy, actor string, at time.Time) (*issued, erro
 	}
 	id := managedCredentialPrefix + secret.RandomString(32)
 	token := id + "." + secret.RandomString(48)
-	return &issued{token, ManagedCredentialRow{
+	return &issued{token, managedCredentialRow{
 		CredentialID: id, TokenDigest: p.digest(token), HashVersion: hashVersion, Status: CredentialActive,
-		Scopes: string(scopes), ExpiresAt: policy.ExpiresAt, CreatedAt: at, CreatedBy: actor,
+		ScopeText: string(scopes), ExpiresAt: policy.ExpiresAt, CreatedAt: at, CreatedBy: actor,
 	}}, nil
 }
 
@@ -367,12 +360,12 @@ func (p *Plugin) digest(token string) string {
 	return base64.RawURLEncoding.EncodeToString(secret.MAC([]byte(p.config.Managed.Secret), []byte(token)))
 }
 
-func (i *issued) result(c *ManagedConnectionRow) (*IssuedCredential, error) {
+func (i *issued) result(c *managedConnectionRow) (IssuedCredential, error) {
 	credential, err := i.row.public(i.row.CreatedAt)
 	if err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
-	return &IssuedCredential{Connection: c.public(), Credential: credential, Token: i.token}, nil
+	return IssuedCredential{Connection: c.ManagedConnection, Credential: credential, Token: i.token}, nil
 }
 
 // A credential that is active holds one of the slots of its connection. Since a
@@ -383,23 +376,23 @@ func activeSlot(connection string, slot int) string {
 
 func inactiveSlot(credential string) string { return credential + ":inactive" }
 
-func (p *Plugin) createConnection(ctx context.Context, in *CreateConnectionInput) (*IssuedCredential, error) {
+func (p *Plugin) createConnection(ctx context.Context, in *CreateConnectionInput) (IssuedCredential, error) {
 	if err := in.check(); err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
-	at := now()
+	at := js.Now()
 	credential, err := p.issue(in.Policy, in.ActorID, at)
 	if err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
-	connection := &ManagedConnectionRow{
+	connection := &managedConnectionRow{
 		CreationRequestID: in.CreationRequestID, ConnectionID: managedConnectionPrefix + secret.RandomString(32),
 		ProvisioningDomainID: in.ProvisioningDomainID, Status: ManagedActive, Revision: 2, CreatedAt: at, CreatedBy: in.ActorID,
 	}
 	used := ErrCreationRequestUsed.WithStatus(http.StatusConflict)
 	requested := db.Eq("creationRequestId", in.CreationRequestID)
 	err = p.db().InTx(ctx, func(ctx context.Context) error {
-		if n, err := p.db().Count[ManagedConnectionRow](ctx, requested); err != nil {
+		if n, err := p.db().Count[managedConnectionRow](ctx, requested); err != nil {
 			return err
 		} else if n > 0 {
 			return used
@@ -417,62 +410,62 @@ func (p *Plugin) createConnection(ctx context.Context, in *CreateConnectionInput
 		return p.logEvent(ctx, connection.ID, 2, CredentialIssued, in.ActorID, credential.row.CredentialID, at)
 	})
 	if errors.Is(err, db.ErrUnique) && !db.InTransaction(ctx) {
-		if n, countErr := p.db().Count[ManagedConnectionRow](ctx, requested); countErr == nil && n > 0 {
-			return nil, used
+		if n, countErr := p.db().Count[managedConnectionRow](ctx, requested); countErr == nil && n > 0 {
+			return IssuedCredential{}, used
 		}
 	}
 	if err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
 	return credential.result(connection)
 }
 
-func (p *Plugin) listConnections(ctx context.Context, in *ListConnectionsInput) (*ConnectionList, error) {
-	rows, err := p.db().Find[ManagedConnectionRow](ctx,
+func (p *Plugin) listConnections(ctx context.Context, in *ListConnectionsInput) (ConnectionList, error) {
+	rows, err := p.db().Find[managedConnectionRow](ctx,
 		db.Eq("provisioningDomainId", in.ProvisioningDomainID), db.OrderByDesc("createdAt"), db.NoLimit())
 	if err != nil {
-		return nil, err
+		return ConnectionList{}, err
 	}
-	out := &ConnectionList{Connections: make([]ManagedConnection, len(rows))}
+	out := ConnectionList{Connections: make([]ManagedConnection, len(rows))}
 	for i := range rows {
-		out.Connections[i] = rows[i].public()
+		out.Connections[i] = rows[i].ManagedConnection
 	}
 	return out, nil
 }
 
-func (p *Plugin) getConnection(ctx context.Context, in *ConnectionRef) (*ConnectionState, error) {
+func (p *Plugin) getConnection(ctx context.Context, in *ConnectionRef) (ConnectionState, error) {
 	row, err := p.managedRow(ctx, *in)
 	if err != nil {
-		return nil, err
+		return ConnectionState{}, err
 	}
 	return p.connectionState(ctx, row)
 }
 
-func (p *Plugin) connectionState(ctx context.Context, c *ManagedConnectionRow) (*ConnectionState, error) {
-	rows, err := p.db().Find[ManagedCredentialRow](ctx, db.Eq("connectionRecordId", c.ID), db.OrderByDesc("createdAt"), db.NoLimit())
+func (p *Plugin) connectionState(ctx context.Context, c *managedConnectionRow) (ConnectionState, error) {
+	rows, err := p.db().Find[managedCredentialRow](ctx, db.Eq("connectionRecordId", c.ID), db.OrderByDesc("createdAt"), db.NoLimit())
 	if err != nil {
-		return nil, err
+		return ConnectionState{}, err
 	}
-	out := &ConnectionState{Connection: c.public(), Credentials: make([]*ManagedCredential, len(rows))}
+	out := ConnectionState{Connection: c.ManagedConnection, Credentials: make([]ManagedCredential, len(rows))}
 	at := time.Now()
 	for i := range rows {
 		if out.Credentials[i], err = rows[i].public(at); err != nil {
-			return nil, err
+			return ConnectionState{}, err
 		}
 	}
 	return out, nil
 }
 
-func (p *Plugin) rotateCredential(ctx context.Context, in *RotateCredentialInput) (*IssuedCredential, error) {
+func (p *Plugin) rotateCredential(ctx context.Context, in *RotateCredentialInput) (IssuedCredential, error) {
 	if err := in.check(); err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
-	at := now()
+	at := js.Now()
 	credential, err := p.issue(in.Policy, in.ActorID, at)
 	if err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
-	var connection *ManagedConnectionRow
+	var connection *managedConnectionRow
 	err = p.retryManaged(ctx, "during credential rotation", func(ctx context.Context) error {
 		row, err := p.managedRow(ctx, in.ConnectionRef)
 		if err != nil {
@@ -495,7 +488,7 @@ func (p *Plugin) rotateCredential(ctx context.Context, in *RotateCredentialInput
 		return p.logEvent(ctx, row.ID, connection.Revision, CredentialRotated, in.ActorID, credential.row.CredentialID, at)
 	})
 	if err != nil {
-		return nil, err
+		return IssuedCredential{}, err
 	}
 	return credential.result(connection)
 }
@@ -528,27 +521,27 @@ func (p *Plugin) freeSlot(ctx context.Context, connection string, at time.Time) 
 	return "", managedConflict("Managed SCIM connection has the maximum number of active credentials")
 }
 
-func (p *Plugin) activeCredentials(ctx context.Context, connection string) ([]ManagedCredentialRow, error) {
-	return p.db().Find[ManagedCredentialRow](ctx, db.Eq("connectionRecordId", connection), db.Eq("status", CredentialActive), db.NoLimit())
+func (p *Plugin) activeCredentials(ctx context.Context, connection string) ([]managedCredentialRow, error) {
+	return p.db().Find[managedCredentialRow](ctx, db.Eq("connectionRecordId", connection), db.Eq("status", CredentialActive), db.NoLimit())
 }
 
 // endCredential makes a credential unusable and frees its slot.
-func (p *Plugin) endCredential(ctx context.Context, c *ManagedCredentialRow, set db.Patch) error {
+func (p *Plugin) endCredential(ctx context.Context, c *managedCredentialRow, set db.Patch) error {
 	set["activeSlotKey"] = inactiveSlot(c.CredentialID)
-	_, err := p.db().Update[ManagedCredentialRow](ctx, set, db.Eq("id", c.ID), db.Eq("status", CredentialActive), db.Eq("activeSlotKey", c.SlotKey))
+	_, err := p.db().Update[managedCredentialRow](ctx, set, db.Eq("id", c.ID), db.Eq("status", CredentialActive), db.Eq("activeSlotKey", c.SlotKey))
 	if errors.Is(err, db.ErrNotFound) {
 		return errManagedChanged
 	}
 	return err
 }
 
-func (p *Plugin) revokeCredential(ctx context.Context, in *RevokeCredentialInput) (*ConnectionState, error) {
-	var connection *ManagedConnectionRow
+func (p *Plugin) revokeCredential(ctx context.Context, in *RevokeCredentialInput) (ConnectionState, error) {
+	var connection *managedConnectionRow
 	err := p.retryManaged(ctx, "during credential revocation", func(ctx context.Context) (err error) {
 		if connection, err = p.managedRow(ctx, in.ConnectionRef); err != nil {
 			return err
 		}
-		credential, err := p.db().First[ManagedCredentialRow](ctx, db.Eq("credentialId", in.CredentialID), db.Eq("connectionRecordId", connection.ID))
+		credential, err := p.db().First[managedCredentialRow](ctx, db.Eq("credentialId", in.CredentialID), db.Eq("connectionRecordId", connection.ID))
 		if errors.Is(err, db.ErrNotFound) {
 			return errNoManagedConnection
 		}
@@ -561,77 +554,77 @@ func (p *Plugin) revokeCredential(ctx context.Context, in *RevokeCredentialInput
 		if connection, err = p.changeManaged(ctx, connection, nil); err != nil {
 			return err
 		}
-		at := now()
+		at := js.Now()
 		if err := p.endCredential(ctx, credential, db.Patch{"status": CredentialRevoked, "revokedAt": at, "revokedBy": in.ActorID}); err != nil {
 			return err
 		}
 		return p.logEvent(ctx, connection.ID, connection.Revision, CredentialWasRevoked, in.ActorID, credential.CredentialID, at)
 	})
 	if err != nil {
-		return nil, err
+		return ConnectionState{}, err
 	}
 	return p.connectionState(ctx, connection)
 }
 
-func (p *Plugin) listEvents(ctx context.Context, in *ListEventsInput) (*EventList, error) {
+func (p *Plugin) listEvents(ctx context.Context, in *ListEventsInput) (EventList, error) {
 	connection, err := p.managedRow(ctx, in.ConnectionRef)
 	if err != nil {
-		return nil, err
+		return EventList{}, err
 	}
 	where := db.Eq("connectionRecordId", connection.ID)
 	order := db.OrderByDesc("sequence")
 	if in.SortDirection == "asc" {
 		order = db.OrderBy("sequence")
 	}
-	rows, err := p.db().Find[ManagedEventRow](ctx, where, order, db.Limit(in.Limit), db.Offset(in.Offset))
+	rows, err := p.db().Find[managedEventRow](ctx, where, order, db.Limit(in.Limit), db.Offset(in.Offset))
 	if err != nil {
-		return nil, err
+		return EventList{}, err
 	}
 	if in.SortDirection == "" {
 		slices.Reverse(rows)
 	}
-	out := &EventList{Events: make([]ManagedEvent, len(rows)), Limit: in.Limit, Offset: in.Offset}
+	out := EventList{Events: make([]ManagedEvent, len(rows)), Limit: in.Limit, Offset: in.Offset}
 	for i, e := range rows {
 		out.Events[i] = ManagedEvent{e.Sequence, e.Type, e.ActorID, e.CredentialID, e.CreatedAt}
 	}
-	out.Total, err = p.db().Count[ManagedEventRow](ctx, where)
+	out.Total, err = p.db().Count[managedEventRow](ctx, where)
 	return out, err
 }
 
 // retireConnection disables the credentials first. The connection stays in the
 // status "decommissioning" until its users are reconciled, whatever happens.
-func (p *Plugin) retireConnection(ctx context.Context, in *RetireConnectionInput) (*RetiredConnection, error) {
+func (p *Plugin) retireConnection(ctx context.Context, in *RetireConnectionInput) (RetiredConnection, error) {
 	connection, err := p.moveManaged(ctx, in, ManagedActive, "while decommissioning began")
 	if err != nil {
-		return nil, err
+		return RetiredConnection{}, err
 	}
-	progress := &DecommissionResult{Status: Complete}
+	progress := DecommissionResult{Status: Complete}
 	if connection.Status != ManagedDecommissioned {
 		if progress, err = p.decommission(ctx, connection.ConnectionID, connection.ProvisioningDomainID); err != nil {
-			return nil, err
+			return RetiredConnection{}, err
 		}
 		if progress.Status == Complete {
 			if connection, err = p.moveManaged(ctx, in, ManagedDecommissioning, "while decommissioning completed"); err != nil {
-				return nil, err
+				return RetiredConnection{}, err
 			}
 		}
 	}
 	state, err := p.connectionState(ctx, connection)
 	if err != nil {
-		return nil, err
+		return RetiredConnection{}, err
 	}
-	return &RetiredConnection{ConnectionState: *state, Decommission: progress}, nil
+	return RetiredConnection{ConnectionState: state, Decommission: progress}, nil
 }
 
 // moveManaged moves a connection from a status to the next one. If it is already
 // further, nothing changes.
-func (p *Plugin) moveManaged(ctx context.Context, in *RetireConnectionInput, from ManagedStatus, doing string) (*ManagedConnectionRow, error) {
-	var connection *ManagedConnectionRow
+func (p *Plugin) moveManaged(ctx context.Context, in *RetireConnectionInput, from ManagedStatus, doing string) (*managedConnectionRow, error) {
+	var connection *managedConnectionRow
 	err := p.retryManaged(ctx, doing, func(ctx context.Context) (err error) {
 		if connection, err = p.managedRow(ctx, in.ConnectionRef); err != nil || connection.Status != from {
 			return err
 		}
-		at := now()
+		at := js.Now()
 		if from == ManagedDecommissioning {
 			connection, err = p.changeManaged(ctx, connection, db.Patch{"status": ManagedDecommissioned, "decommissionedAt": at, "decommissionedBy": in.ActorID})
 			if err != nil {
@@ -664,7 +657,7 @@ func (p *Plugin) verifyManaged(ctx context.Context, token string) (*Principal, e
 	if !ok || random == "" {
 		return nil, nil
 	}
-	credential, err := p.db().First[ManagedCredentialRow](ctx, db.Eq("credentialId", id))
+	credential, err := p.db().First[managedCredentialRow](ctx, db.Eq("credentialId", id))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -675,7 +668,7 @@ func (p *Plugin) verifyManaged(ctx context.Context, token string) (*Principal, e
 		credential.Status != CredentialActive || expired(credential.ExpiresAt) {
 		return nil, nil
 	}
-	connection, err := p.db().First[ManagedConnectionRow](ctx, db.Eq("id", credential.ConnectionRowID), db.Eq("status", ManagedActive))
+	connection, err := p.db().First[managedConnectionRow](ctx, db.Eq("id", credential.ConnectionRowID), db.Eq("status", ManagedActive))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -692,12 +685,12 @@ func (p *Plugin) verifyManaged(ctx context.Context, token string) (*Principal, e
 
 // recordUse updates LastUsedAt from time to time. A failure must not keep a
 // directory out.
-func (p *Plugin) recordUse(ctx context.Context, c *ManagedCredentialRow) {
-	at := now()
+func (p *Plugin) recordUse(ctx context.Context, c *managedCredentialRow) {
+	at := js.Now()
 	if c.LastUsedAt != nil && c.LastUsedAt.Add(p.config.Managed.LastUsedInterval).After(at) {
 		return
 	}
-	_, err := p.db().UpdateAll[ManagedCredentialRow](ctx, db.Patch{"lastUsedAt": at},
+	_, err := p.db().UpdateAll[managedCredentialRow](ctx, db.Patch{"lastUsedAt": at},
 		db.Eq("id", c.ID), db.Eq("status", CredentialActive), db.Eq("lastUsedAt", c.LastUsedAt))
 	if err != nil {
 		p.log.WarnContext(ctx, "failed to record the use of a SCIM credential", "credential", c.CredentialID, "error", err)

@@ -127,7 +127,7 @@ func TestCreateUser(t *testing.T) {
 	if u := userOf(t, create(t, body{"email": "data@example.com", "data": body{"emailVerified": true, "banned": true, "banReason": "why", "unknown": 1}})); !u.EmailVerified || !u.Banned || *u.BanReason != "why" {
 		t.Errorf("%+v", u)
 	}
-	create(t, body{"email": "first@example.com"}).WantError(t, 400, admin.ErrUserAlreadyExistsUseOtherEmail)
+	create(t, body{"email": "first@example.com"}).WantError(t, 400, betterauth.ErrUserAlreadyExistsUseAnotherEmail)
 	create(t, body{"email": "nonsense"}).WantError(t, 400, betterauth.ErrInvalidEmail)
 	create(t, body{"data": body{"role": 5}}).WantError(t, 400, admin.ErrInvalidRoleType)
 	create(t, body{"data": body{"emailVerified": "maybe"}}).WantError(t, 400, betterauth.ErrValidationError)
@@ -302,6 +302,34 @@ func TestListUsers(t *testing.T) {
 	}
 }
 
+// What is in a hidden column shows neither in the answer nor in which users it has.
+func TestListUsersByHiddenColumn(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, admin.Config{}, func(c *betterauth.Config) {
+		c.User.Table.Extra = []*db.Column{
+			{Name: "note", Kind: db.KindString, Nullable: true, Hidden: true, DBName: "internal_note"},
+			{Name: "city", Kind: db.KindString, Nullable: true},
+		}
+	})
+	if _, err := s.Users.Update(t.Context(), s.bobID, db.Patch{"note": "vip", "city": "Bern"}); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{
+		"filterField=city&filterValue=Bern":                         1,
+		"sortBy=city":                                               2,
+		"filterField=note&filterValue=vip":                          0,
+		"filterField=internal_note&filterValue=vip":                 0,
+		"filterField=note&filterOperator=starts_with&filterValue=v": 0,
+		"filterField=note&filterOperator=ne&filterValue=other":      0,
+		"sortBy=note":          0,
+		"sortBy=internal_note": 0,
+	} {
+		if got := s.root.Get(t, "/admin/list-users?"+query).Want(t, 200).Decode[page](t); got.Total != want || len(got.Users) != want {
+			t.Errorf("%s: %q of %d, want %d", query, got.names(), got.Total, want)
+		}
+	}
+}
+
 // A user must not be able to store a value that breaks the list for everybody.
 func TestListUsersWithDeepValue(t *testing.T) {
 	t.Parallel()
@@ -356,7 +384,7 @@ func TestUpdateUser(t *testing.T) {
 	}
 	// Setting the address a user already has is not a conflict.
 	update(s.bobID, body{"email": "bob2@example.com"}).Want(t, 200)
-	update(s.bobID, body{"email": betterauthtest.TestUser().Email}).WantError(t, 400, admin.ErrUserAlreadyExistsUseOtherEmail)
+	update(s.bobID, body{"email": betterauthtest.TestUser().Email}).WantError(t, 400, betterauth.ErrUserAlreadyExistsUseAnotherEmail)
 	update(s.bobID, body{"email": "nonsense"}).WantError(t, 400, betterauth.ErrInvalidEmail)
 	update(s.bobID, body{}).WantError(t, 400, admin.ErrNoDataToUpdate)
 	update(s.bobID, body{"password": "x"}).WantError(t, 400, admin.ErrPasswordCannotBeUpdated)
@@ -468,7 +496,7 @@ func TestBanDuringSignIn(t *testing.T) {
 
 func TestBanDefaults(t *testing.T) {
 	t.Parallel()
-	s := newSite(t, admin.Config{DefaultBanReason: "Spam", DefaultBanDuration: time.Hour, BannedMessage: "Go away"})
+	s := newSite(t, admin.Config{DefaultBanReason: "Spam", DefaultBanExpiresIn: time.Hour, BannedMessage: "Go away"})
 	u := userOf(t, s.root.Post(t, "/admin/ban-user", body{"userId": s.bobID}))
 	if *u.BanReason != "Spam" || u.BanExpires == nil {
 		t.Errorf("%+v", u)
@@ -580,9 +608,9 @@ func TestImpersonate(t *testing.T) {
 	forged.Post(t, "/admin/stop-impersonating", nil).Want(t, 500)
 }
 
-func TestImpersonationDuration(t *testing.T) {
+func TestImpersonationExpiresIn(t *testing.T) {
 	t.Parallel()
-	for want, c := range map[time.Duration]admin.Config{time.Hour: {}, 30 * 24 * time.Hour: {ImpersonationDuration: 30 * 24 * time.Hour}} {
+	for want, c := range map[time.Duration]admin.Config{time.Hour: {}, 30 * 24 * time.Hour: {ImpersonationExpiresIn: 30 * 24 * time.Hour}} {
 		synctest.Test(t, func(t *testing.T) {
 			s := newSite(t, c, func(c *betterauth.Config) { c.SecondaryStorage = db.NewMemoryKV() })
 			s.root.Post(t, "/admin/impersonate-user", body{"userId": s.bobID}).Want(t, 200)
@@ -860,9 +888,6 @@ func TestCustomRoles(t *testing.T) {
 func TestHasPermission(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, admin.Config{Roles: customRoles()})
-	all := func(sets ...access.Set) admin.Requested {
-		return admin.Requested{Permissions: &admin.Permissions{Permissions: access.Of(sets...)}}
-	}
 	if _, err := s.Users.Update(t.Context(), s.bobID, db.Patch{"banned": true}); err != nil {
 		t.Fatal(err)
 	}
@@ -871,17 +896,17 @@ func TestHasPermission(t *testing.T) {
 		in   admin.HasPermissionInput
 		want bool
 	}{
-		{"user", admin.HasPermissionInput{UserID: s.rootID, Requested: all(admin.UserCreate)}, true},
-		{"user, several", admin.HasPermissionInput{UserID: s.rootID, Requested: all(admin.UserCreate, orderCreate)}, true},
-		{"user, not granted", admin.HasPermissionInput{UserID: s.rootID, Requested: all(orderUpdateMany)}, false},
-		{"user, one not granted", admin.HasPermissionInput{UserID: s.rootID, Requested: all(admin.UserCreate, orderUpdateMany)}, false},
-		{"role", admin.HasPermissionInput{Role: "admin", Requested: all(admin.UserCreate, orderCreate)}, true},
-		{"other role", admin.HasPermissionInput{Role: "user", Requested: all(orderCreate)}, false},
-		{"several roles", admin.HasPermissionInput{Role: "user,admin", Requested: all(orderCreate)}, true},
-		{"role before user", admin.HasPermissionInput{UserID: s.bobID, Role: "admin", Requested: all(admin.UserCreate)}, true},
-		{"lesser role before user", admin.HasPermissionInput{UserID: s.rootID, Role: "user", Requested: all(admin.UserCreate)}, false},
-		{"banned user", admin.HasPermissionInput{UserID: s.bobID, Requested: all(admin.UserCreate)}, false},
-		{"nothing", admin.HasPermissionInput{Role: "admin", Requested: all()}, false},
+		{"user", admin.HasPermissionInput{UserID: s.rootID, Requested: access.Request(admin.UserCreate)}, true},
+		{"user, several", admin.HasPermissionInput{UserID: s.rootID, Requested: access.Request(admin.UserCreate, orderCreate)}, true},
+		{"user, not granted", admin.HasPermissionInput{UserID: s.rootID, Requested: access.Request(orderUpdateMany)}, false},
+		{"user, one not granted", admin.HasPermissionInput{UserID: s.rootID, Requested: access.Request(admin.UserCreate, orderUpdateMany)}, false},
+		{"role", admin.HasPermissionInput{Role: "admin", Requested: access.Request(admin.UserCreate, orderCreate)}, true},
+		{"other role", admin.HasPermissionInput{Role: "user", Requested: access.Request(orderCreate)}, false},
+		{"several roles", admin.HasPermissionInput{Role: "user,admin", Requested: access.Request(orderCreate)}, true},
+		{"role before user", admin.HasPermissionInput{UserID: s.bobID, Role: "admin", Requested: access.Request(admin.UserCreate)}, true},
+		{"lesser role before user", admin.HasPermissionInput{UserID: s.rootID, Role: "user", Requested: access.Request(admin.UserCreate)}, false},
+		{"banned user", admin.HasPermissionInput{UserID: s.bobID, Requested: access.Request(admin.UserCreate)}, false},
+		{"nothing", admin.HasPermissionInput{Role: "admin", Requested: access.Request()}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -914,7 +939,7 @@ func TestHasPermissionWithSerialIDs(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, admin.Config{}, func(c *betterauth.Config) { c.Advanced.IDs = db.SerialIDs })
 	s.root.Post(t, "/admin/has-permission", body{"role": "admin", "permissions": body{"user": []string{"create"}}}).Want(t, 200)
-	in := admin.HasPermissionInput{Requested: admin.Requested{Permissions: &admin.Permissions{Permissions: access.Of(admin.UserList)}}}
+	in := admin.HasPermissionInput{Requested: access.Request(admin.UserList)}
 	for id, want := range map[string]string{"": "user id or role is required", "NaN": "user not found"} {
 		in.UserID = id
 		if _, err := s.admins.API.HasPermission.Call(t.Context(), in); err == nil || err.Error() != want {
@@ -961,7 +986,7 @@ func TestConfig(t *testing.T) {
 	t.Parallel()
 	for want, c := range map[string]admin.Config{
 		"invalid admin roles: other": {AdminRoles: []string{"Admin", "other"}},
-		"must not be negative":       {ImpersonationDuration: -1},
+		"must not be negative":       {ImpersonationExpiresIn: -1},
 	} {
 		_, err := betterauth.New(t.Context(), betterauth.Config{Secret: betterauthtest.Secret, BaseURL: betterauthtest.BaseURL, Plugins: []betterauth.Plugin{admin.New(c)}})
 		if err == nil || !strings.Contains(err.Error(), want) {

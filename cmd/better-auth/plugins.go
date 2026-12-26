@@ -41,7 +41,7 @@ var plugins = map[string]func() betterauth.Plugin{
 	"passkey":        func() betterauth.Plugin { return passkey.New(passkey.Config{}) },
 	"phone-number":   func() betterauth.Plugin { return phonenumber.New(phonenumber.Config{}) },
 	"scim": func() betterauth.Plugin {
-		return scim.New(scim.Config{VerifyToken: func(context.Context, *betterauth.Request, string) (*scim.Verification, error) { return nil, nil }})
+		return scim.New(scim.Config{VerifyToken: func(context.Context, string) (*scim.Verification, error) { return nil, nil }})
 	},
 	"siwe": func() betterauth.Plugin {
 		return siwe.New(siwe.Config{Domain: "localhost", VerifyMessage: func(context.Context, siwe.SignedMessage) (bool, error) { return false, nil }})

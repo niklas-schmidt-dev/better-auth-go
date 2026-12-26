@@ -14,7 +14,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// TokenInput is the input of API.Token. Which members are needed depends on the
+// TokenInput is a token request. Which members are needed depends on the
 // grant type.
 type TokenInput struct {
 	GrantType string `json:"grant_type" check:"trim,min=1" doc:"OAuth2 grant type"`
@@ -34,7 +34,7 @@ var tokenErrors = fieldCodes{fields: map[string]fieldCode{
 	"resource":   {unsupported: codeInvalidTarget},
 }}
 
-func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInput) (*TokenResponse, error) {
+func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInput) (TokenResponse, error) {
 	// The decoded form holds only the last of several resources.
 	if form, ok := rawForm(r); ok {
 		given := slices.DeleteFunc(values(form, "resource"), func(s string) bool { return s == "" })
@@ -56,63 +56,63 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 		}
 	}
 	if h := p.grantHandler(in.GrantType); h != nil {
-		return h(ctx, &Grant{Type: in.GrantType, Request: r, Input: in, p: p})
+		return h(ctx, &Grant{Type: in.GrantType, Input: in, r: r, p: p})
 	}
-	return nil, badRequest(codeUnsupportedGrant, "unsupported grant_type "+in.GrantType)
+	return TokenResponse{}, badRequest(codeUnsupportedGrant, "unsupported grant_type "+in.GrantType)
 }
 
 // codeGrant exchanges an authorization code. The code is taken only after every
 // check has passed, so that a client can repeat a request that was wrong.
-func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *TokenInput) (*TokenResponse, error) {
+func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *TokenInput) (TokenResponse, error) {
 	c, err := p.credentials(ctx, r, in.ClientCredentials, endpointURL(r, pathToken))
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	code, verifier := text(in.Code), text(in.CodeVerifier)
 	switch {
 	case c.clientID == "":
-		return nil, badRequest(codeInvalidRequest, "client_id is required")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "client_id is required")
 	case code == "":
-		return nil, badRequest(codeInvalidRequest, "code is required")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "code is required")
 	case c.secret == "" && verifier == "" && !c.proven:
-		return nil, badRequest(codeInvalidRequest, "Either code_verifier or client_secret is required")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "Either code_verifier or client_secret is required")
 	}
 	client, err := p.authenticate(ctx, c, oauth.GrantAuthorizationCode)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	found, err := p.findCode(ctx, code)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	grant, codeID := found.grant, found.id
 	resources, err := grant.check(client, text(in.RedirectURI), in.Resource.list())
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	scope := text(grant.Request.Scope)
 	if grant.Request.Scope == nil {
-		return nil, Error(http.StatusInternalServerError, codeInvalidScope, "verification scope unset")
+		return TokenResponse{}, Error(http.StatusInternalServerError, codeInvalidScope, "verification scope unset")
 	}
 	scopes := splitScopes(scope)
 	if err := client.allowScopes(scopes); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if err := grant.checkVerifier(client, scopes, verifier); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 
 	user, err := p.Auth().Users.Get(ctx, grant.UserID)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, badRequest("invalid_user", "missing user, user may have been deleted")
+		return TokenResponse{}, badRequest("invalid_user", "missing user, user may have been deleted")
 	} else if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	session, err := p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", grant.SessionID))
 	if errors.Is(err, db.ErrNotFound) || err == nil && session.ExpiresAt.Before(time.Now()) {
-		return nil, badRequest(codeInvalidRequest, "session no longer exists")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "session no longer exists")
 	} else if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 
 	issue := &Issue{
@@ -126,11 +126,11 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 	}
 	policy, err := p.policy(ctx, r, client.ClientID, resources, scopes)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	proof, err := p.bind(ctx, r, bindingRequest{client: client, required: policy.dpopRequired, code: text(grant.Request.DPoPThumbprint)})
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	take := func(ctx context.Context) error {
 		v, err := p.Auth().Verifications.Take(ctx, codeID)
@@ -144,18 +144,18 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 		issue.Confirmation = proof.confirmation
 		if err = take(ctx); err == nil {
 			if err := proof.claim(ctx); err != nil {
-				return nil, err
+				return TokenResponse{}, err
 			}
 		}
 	} else {
 		issue.claim = take
 	}
-	var res *TokenResponse
+	var res TokenResponse
 	if err == nil {
 		res, err = p.issue(ctx, r, issue)
 	}
 	if errors.Is(err, errCodeTaken) {
-		return nil, p.refuseCode(ctx, codeID)
+		return TokenResponse{}, p.refuseCode(ctx, codeID)
 	}
 	return res, err
 }
@@ -169,7 +169,7 @@ type foundCode struct {
 }
 
 func (p *Plugin) findCode(ctx context.Context, code string) (*foundCode, error) {
-	id, err := p.StoredToken(ctx, code, KindCode)
+	id, err := p.StoredToken(ctx, Token{KindCode, code})
 	if err != nil {
 		return nil, err
 	}
@@ -267,23 +267,23 @@ func pkceReason(c *Client, scopes []string, nonce string) string {
 }
 
 // machineGrant issues tokens to a client that acts for itself.
-func (p *Plugin) machineGrant(ctx context.Context, r *betterauth.Request, in *TokenInput) (*TokenResponse, error) {
+func (p *Plugin) machineGrant(ctx context.Context, r *betterauth.Request, in *TokenInput) (TokenResponse, error) {
 	c, err := p.credentials(ctx, r, in.ClientCredentials, endpointURL(r, pathToken))
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if c.clientID == "" {
-		return nil, badRequest(codeInvalidRequest, "Missing required client_id")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "Missing required client_id")
 	}
 	client, err := p.authenticate(ctx, c, oauth.GrantClientCredentials)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	switch {
 	case client.Public():
-		return nil, badRequest(codeUnauthorizedClient, "public clients cannot use the client_credentials grant")
+		return TokenResponse{}, badRequest(codeUnauthorizedClient, "public clients cannot use the client_credentials grant")
 	case len(client.MachineScopes) == 0:
-		return nil, badRequest(codeUnauthorizedClient, "client has no authorized client_credentials scopes")
+		return TokenResponse{}, badRequest(codeUnauthorizedClient, "client has no authorized client_credentials scopes")
 	}
 	scopes := slices.Clone([]string(client.MachineScopes))
 	if in.Scope != nil {
@@ -292,7 +292,7 @@ func (p *Plugin) machineGrant(ctx context.Context, r *betterauth.Request, in *To
 			return slices.Contains(client.MachineScopes, s) && !isUserScope(s)
 		})
 		if len(invalid) > 0 {
-			return nil, badRequest(codeInvalidScope, "The following scopes are invalid: "+strings.Join(invalid, ", "))
+			return TokenResponse{}, badRequest(codeInvalidScope, "The following scopes are invalid: "+strings.Join(invalid, ", "))
 		}
 	}
 	return p.issue(ctx, r, &Issue{Client: client, Scopes: scopes, Resources: in.Resource.list(), grantType: oauth.GrantClientCredentials})
@@ -303,28 +303,28 @@ func isUserScope(s string) bool { return slices.Contains(DefaultScopes(), s) }
 
 // Grant is a token request for a grant type of an extension.
 type Grant struct {
-	Type    string
-	Request *betterauth.Request
-	Input   *TokenInput
-	p       *Plugin
+	Type  string
+	Input *TokenInput
+	p     *Plugin
+	r     *betterauth.Request
 }
 
 // AuthenticateClient is [Plugin.AuthenticateClient] for this grant. It also
 // checks that the client may use the grant type.
 func (g *Grant) AuthenticateClient(ctx context.Context, o ClientAuthOptions) (*AuthenticatedClient, error) {
 	o.GrantType = g.Type
-	return g.p.AuthenticateClient(ctx, g.Request, g.Input.ClientCredentials, o)
+	return g.p.AuthenticateClient(ctx, g.r, g.Input.ClientCredentials, o)
 }
 
 // Issue issues the tokens.
-func (g *Grant) Issue(ctx context.Context, in Issue) (*TokenResponse, error) {
-	return g.p.IssueTokens(ctx, g.Request, g.Type, in)
+func (g *Grant) Issue(ctx context.Context, in Issue) (TokenResponse, error) {
+	return g.p.IssueTokens(ctx, g.r, g.Type, in)
 }
 
 // Policy checks what issuing tokens for the resources would check, before a
 // grant is used up. The error is an answer for the client.
 func (g *Grant) Policy(ctx context.Context, clientID string, resources, scopes []string) error {
-	_, err := g.p.policy(ctx, g.Request, clientID, resources, scopes)
+	_, err := g.p.policy(ctx, g.r, clientID, resources, scopes)
 	return err
 }
 
@@ -381,9 +381,9 @@ func (p *Plugin) AuthenticateClient(ctx context.Context, r *betterauth.Request, 
 // IssueTokens creates tokens and stores them. It is the last step of a grant,
 // after everything has been checked: client, user, scopes and resources are taken
 // as they are, except that the policy of the resources applies.
-func (p *Plugin) IssueTokens(ctx context.Context, r *betterauth.Request, grantType string, in Issue) (*TokenResponse, error) {
+func (p *Plugin) IssueTokens(ctx context.Context, r *betterauth.Request, grantType string, in Issue) (TokenResponse, error) {
 	if grantType == "" || in.Client == nil {
-		return nil, errors.New("oauthprovider: IssueTokens needs a grant type and a client")
+		return TokenResponse{}, errors.New("oauthprovider: IssueTokens needs a grant type and a client")
 	}
 	in.grantType = grantType
 	return p.issue(ctx, r, &in)

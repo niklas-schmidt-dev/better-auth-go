@@ -15,40 +15,40 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 )
 
-// Info is what the info command shows. It holds no secrets.
-type Info struct {
-	System     SystemInfo     `json:"system"`
-	BetterAuth BetterAuthInfo `json:"betterAuth"`
+// report is what the info command shows. It holds no secrets.
+type report struct {
+	System     systemInfo  `json:"system"`
+	BetterAuth versionInfo `json:"betterAuth"`
 	// Modules are the database drivers and similar dependencies in the program.
-	Modules []ModuleInfo `json:"modules"`
+	Modules []moduleInfo `json:"modules"`
 	// Server is nil if there is none or it could not be opened.
-	Server *ServerInfo `json:"server,omitzero"`
+	Server *serverInfo `json:"server,omitzero"`
 	Error  string      `json:"error,omitzero"`
 }
 
-// SystemInfo describes the machine.
-type SystemInfo struct {
+// systemInfo describes the machine.
+type systemInfo struct {
 	OS   string `json:"os"`
 	Arch string `json:"arch"`
 	CPUs int    `json:"cpus"`
 	Go   string `json:"go"`
 }
 
-// BetterAuthInfo holds versions.
-type BetterAuthInfo struct {
+// versionInfo holds versions.
+type versionInfo struct {
 	Version string `json:"version"`
 	// CompatibleWith is the version of the TypeScript server.
 	CompatibleWith string `json:"compatibleWith"`
 }
 
-// ModuleInfo is a dependency.
-type ModuleInfo struct {
+// moduleInfo is a dependency.
+type moduleInfo struct {
 	Path    string `json:"path"`
 	Version string `json:"version"`
 }
 
-// ServerInfo describes a configuration without its secrets.
-type ServerInfo struct {
+// serverInfo describes a configuration without its secrets.
+type serverInfo struct {
 	BaseURL          string   `json:"baseURL"` // empty if it follows the request
 	Database         string   `json:"database"`
 	IDs              string   `json:"ids"`
@@ -98,16 +98,16 @@ var interesting = []string{
 	"github.com/microsoft/go-mssqldb", "go.mongodb.org/mongo-driver/v2", "github.com/redis/go-redis/v9", "github.com/go-webauthn/webauthn",
 }
 
-func (r *run) info(ctx context.Context) (*Info, error) {
-	info := &Info{
-		System:     SystemInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Go: runtime.Version()},
-		BetterAuth: BetterAuthInfo{Version: version(), CompatibleWith: betterauth.UpstreamVersion},
+func (r *run) info(ctx context.Context) (*report, error) {
+	info := &report{
+		System:     systemInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Go: runtime.Version()},
+		BetterAuth: versionInfo{Version: version(), CompatibleWith: betterauth.UpstreamVersion},
 	}
 	if build, ok := debug.ReadBuildInfo(); ok {
 		for _, path := range interesting {
 			for _, m := range build.Deps {
 				if m.Path == path {
-					info.Modules = append(info.Modules, ModuleInfo{m.Path, m.Version})
+					info.Modules = append(info.Modules, moduleInfo{m.Path, m.Version})
 				}
 			}
 		}
@@ -128,9 +128,9 @@ func (r *run) info(ctx context.Context) (*Info, error) {
 	return info, nil
 }
 
-func describe(auth *betterauth.Auth) *ServerInfo {
+func describe(auth *betterauth.Auth) *serverInfo {
 	c := auth.Config()
-	s := &ServerInfo{
+	s := &serverInfo{
 		BaseURL: auth.BaseURL(), Database: auth.DB().Driver().Name(), IDs: "random", SecondaryStorage: auth.KV() != nil,
 		Password: c.EmailPassword.Enabled, SessionLifetime: c.Session.ExpiresIn.String(), CookieCache: c.Session.CookieCache.Enabled,
 		SecretVersions: len(c.Secrets),
@@ -157,7 +157,7 @@ func describe(auth *betterauth.Auth) *ServerInfo {
 	return s
 }
 
-func (r *run) printInfo(info *Info) {
+func (r *run) printInfo(info *report) {
 	w := tabwriter.NewWriter(r.Stdout, 0, 0, 2, ' ', 0)
 	section := func(title string, rows ...[2]string) {
 		fmt.Fprintf(w, "%s\n", r.paint(r.Stdout, bold, title))

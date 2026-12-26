@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso/internal/saml"
 )
 
@@ -67,63 +71,84 @@ func parseConfig[T any](text *string) (*T, error) {
 
 // OIDCConfig is the OpenID Connect side of a provider.
 type OIDCConfig struct {
-	Issuer string `json:"issuer,omitzero"`
+	Issuer string
 	// DisablePKCE does not send a code challenge, for providers that refuse it.
-	DisablePKCE  bool   `json:"-"`
-	ClientID     string `json:"clientId"`
-	ClientSecret string `json:"clientSecret,omitzero"`
-	// DiscoveryEndpoint is where endpoints come from that are not set here. The
-	// default is below the issuer.
-	DiscoveryEndpoint     string `json:"discoveryEndpoint,omitzero"`
-	AuthorizationEndpoint string `json:"authorizationEndpoint,omitzero"`
-	TokenEndpoint         string `json:"tokenEndpoint,omitzero"`
-	UserInfoEndpoint      string `json:"userInfoEndpoint,omitzero"`
-	JWKSEndpoint          string `json:"jwksEndpoint,omitzero"`
-	// TokenEndpointAuth is AuthBasic (the default), AuthPost or AuthPrivateKeyJWT.
-	TokenEndpointAuth string `json:"tokenEndpointAuthentication,omitzero"`
-	// PrivateKeyID and PrivateKeyAlgorithm are for AuthPrivateKeyJWT.
-	PrivateKeyID        string `json:"privateKeyId,omitzero"`
-	PrivateKeyAlgorithm string `json:"privateKeyAlgorithm,omitzero"`
+	DisablePKCE  bool
+	ClientID     string
+	ClientSecret string
+	// DiscoveryURL is where endpoints come from that are not set here. The default
+	// is below the issuer.
+	DiscoveryURL string
+	// Endpoints has the URLs of the provider. EndSessionURL has no effect.
+	oauth.Endpoints
+	// TokenEndpointAuth is oauth.AuthBasic (the default), oauth.AuthPost or
+	// oauth.AuthPrivateKeyJWT.
+	TokenEndpointAuth oauth.AuthMethod
+	// PrivateKeyID and PrivateKeyAlgorithm replace the id and the algorithm of the
+	// key for oauth.AuthPrivateKeyJWT.
+	PrivateKeyID        string
+	PrivateKeyAlgorithm jose.Algorithm
 	// Scopes default to openid, email, profile and offline_access.
-	Scopes  []string     `json:"scopes,omitzero"`
-	Mapping *OIDCMapping `json:"mapping,omitzero"`
-	// OverrideUserInfo overwrites existing users with the profile.
-	OverrideUserInfo bool `json:"overrideUserInfo,omitzero"`
+	Scopes  []string
+	Mapping *OIDCMapping
+	// UpdateUserInfo overwrites existing users with the profile at every sign-in.
+	UpdateUserInfo bool
 	// AllowIDPInitiated starts a new flow when the provider sends a user back that
 	// this server did not send there.
-	AllowIDPInitiated bool `json:"allowIdpInitiated,omitzero"`
+	AllowIDPInitiated bool
 	// Extra holds members this version does not know.
-	Extra map[string]any `json:",embed"`
+	Extra map[string]any
 }
 
-// Values of OIDCConfig.TokenEndpointAuth.
-const (
-	AuthBasic         = "client_secret_basic"
-	AuthPost          = "client_secret_post"
-	AuthPrivateKeyJWT = "private_key_jwt"
-)
-
-type (
-	plainOIDC OIDCConfig
-	oidcJSON  struct {
-		plainOIDC
-		PKCE bool `json:"pkce"`
-	}
-)
+// oidcJSON is the stored form of an OIDCConfig.
+type oidcJSON struct {
+	Issuer                string           `json:"issuer,omitzero"`
+	ClientID              string           `json:"clientId"`
+	ClientSecret          string           `json:"clientSecret,omitzero"`
+	DiscoveryEndpoint     string           `json:"discoveryEndpoint,omitzero"`
+	AuthorizationEndpoint string           `json:"authorizationEndpoint,omitzero"`
+	TokenEndpoint         string           `json:"tokenEndpoint,omitzero"`
+	UserInfoEndpoint      string           `json:"userInfoEndpoint,omitzero"`
+	JWKSEndpoint          string           `json:"jwksEndpoint,omitzero"`
+	TokenEndpointAuth     oauth.AuthMethod `json:"tokenEndpointAuthentication,omitzero"`
+	PrivateKeyID          string           `json:"privateKeyId,omitzero"`
+	PrivateKeyAlgorithm   jose.Algorithm   `json:"privateKeyAlgorithm,omitzero"`
+	Scopes                []string         `json:"scopes,omitzero"`
+	Mapping               *OIDCMapping     `json:"mapping,omitzero"`
+	OverrideUserInfo      bool             `json:"overrideUserInfo,omitzero"`
+	AllowIDPInitiated     bool             `json:"allowIdpInitiated,omitzero"`
+	Extra                 map[string]any   `json:",embed"`
+	PKCE                  bool             `json:"pkce"`
+}
 
 // MarshalJSON implements json.Marshaler.
 func (c OIDCConfig) MarshalJSON() ([]byte, error) {
-	return jsonx.Marshal(oidcJSON{plainOIDC(c), !c.DisablePKCE})
+	return jsonx.Marshal(oidcJSON{
+		Issuer: c.Issuer, ClientID: c.ClientID, ClientSecret: c.ClientSecret, DiscoveryEndpoint: c.DiscoveryURL,
+		AuthorizationEndpoint: c.AuthorizationURL, TokenEndpoint: c.TokenURL, UserInfoEndpoint: c.UserInfoURL, JWKSEndpoint: c.KeysURL,
+		TokenEndpointAuth: c.TokenEndpointAuth, PrivateKeyID: c.PrivateKeyID, PrivateKeyAlgorithm: c.PrivateKeyAlgorithm,
+		Scopes: c.Scopes, Mapping: c.Mapping, OverrideUserInfo: c.UpdateUserInfo, AllowIDPInitiated: c.AllowIDPInitiated,
+		Extra: c.Extra, PKCE: !c.DisablePKCE,
+	})
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (c *OIDCConfig) UnmarshalJSON(b []byte) error {
 	var v oidcJSON
 	err := jsonx.Unmarshal(b, &v)
-	*c = OIDCConfig(v.plainOIDC)
-	c.DisablePKCE = !v.PKCE
+	*c = OIDCConfig{
+		Issuer: v.Issuer, DisablePKCE: !v.PKCE, ClientID: v.ClientID, ClientSecret: v.ClientSecret, DiscoveryURL: v.DiscoveryEndpoint,
+		Endpoints: oauth.Endpoints{
+			AuthorizationURL: v.AuthorizationEndpoint, TokenURL: v.TokenEndpoint, UserInfoURL: v.UserInfoEndpoint, KeysURL: v.JWKSEndpoint,
+		},
+		TokenEndpointAuth: v.TokenEndpointAuth, PrivateKeyID: v.PrivateKeyID, PrivateKeyAlgorithm: v.PrivateKeyAlgorithm,
+		Scopes: v.Scopes, Mapping: v.Mapping, UpdateUserInfo: v.OverrideUserInfo, AllowIDPInitiated: v.AllowIDPInitiated, Extra: v.Extra,
+	}
 	return err
 }
+
+// JSONSchema implements bind.Schemaer.
+func (OIDCConfig) JSONSchema() *bind.Schema { return bind.SchemaOf(reflect.TypeFor[oidcJSON]()) }
 
 // OIDCMapping names the claims to read. The defaults are email, email_verified,
 // name and picture.
@@ -178,9 +203,9 @@ type SAMLConfig struct {
 	// response is not enough then.
 	WantAssertionsSigned bool `json:"wantAssertionsSigned,omitzero"`
 	// AuthnRequestsSigned signs requests with PrivateKey or SP.PrivateKey.
-	AuthnRequestsSigned bool   `json:"authnRequestsSigned,omitzero"`
-	SignatureAlgorithm  string `json:"signatureAlgorithm,omitzero"`
-	DigestAlgorithm     string `json:"digestAlgorithm,omitzero"`
+	AuthnRequestsSigned bool      `json:"authnRequestsSigned,omitzero"`
+	SignatureAlgorithm  Algorithm `json:"signatureAlgorithm,omitzero"`
+	DigestAlgorithm     Algorithm `json:"digestAlgorithm,omitzero"`
 	// IdentifierFormat is the NameID format to ask for.
 	IdentifierFormat string       `json:"identifierFormat,omitzero"`
 	PrivateKey       string       `json:"privateKey,omitzero"`
@@ -295,7 +320,7 @@ func (c *SAMLConfig) RequiresSignedAssertions() (bool, error) {
 		err = errors.New("no AssertionConsumerService with the POST binding")
 	}
 	if err != nil {
-		return false, errInvalidSPMetadata.Because(err)
+		return false, ErrInvalidSPMetadata.Because(err)
 	}
 	return m.WantAssertionsSigned, nil
 }
@@ -358,23 +383,23 @@ func (p *Plugin) fromConfig(c *ConfiguredProvider, issuer string) (*Provider, er
 	return out, nil
 }
 
-// protocol selects the configuration that a flow needs.
-type protocol uint8
+// Protocol is how a provider authenticates users.
+type Protocol string
 
 const (
-	protocolOIDC protocol = iota
-	protocolSAML
+	ProtocolOIDC Protocol = "oidc"
+	ProtocolSAML Protocol = "saml"
 )
 
 // find returns the provider with the id, or nil. One that is configured in code
 // hides one in the database.
-func (p *Plugin) find(ctx context.Context, id string, use protocol) (*Provider, error) {
+func (p *Plugin) find(ctx context.Context, id string, use Protocol) (*Provider, error) {
 	if c := p.config.configured(id); c != nil {
 		issuer := ""
 		switch {
-		case use == protocolOIDC && c.OIDC != nil:
+		case use == ProtocolOIDC && c.OIDC != nil:
 			issuer = c.OIDC.Issuer
-		case use == protocolSAML && c.SAML != nil:
+		case use == ProtocolSAML && c.SAML != nil:
 			issuer = c.SAML.Issuer
 		}
 		return p.fromConfig(c, issuer)

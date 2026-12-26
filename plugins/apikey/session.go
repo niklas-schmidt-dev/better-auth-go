@@ -47,20 +47,16 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request) error {
 			return ErrInvalidKey.WithStatus(http.StatusForbidden)
 		}
 	}
-	k, _, err := p.use(ctx, key, c, demand{configID: c.ID, scoped: !c.only})
+	k, _, u, err := p.use(ctx, key, c, demand{configID: c.ID, scoped: !c.only, owner: true})
 	if err != nil {
 		return err
 	}
 	p.clean(ctx)
-	if c.Owner != OwnerUser {
+	if u == nil { // the key of an organization
 		return unauthorized(ErrInvalidReference)
 	}
-	u, err := p.Auth().Users.Get(ctx, k.ReferenceID)
-	if err != nil {
-		return orNotFound(err, ErrInvalidReference.WithStatus(http.StatusUnauthorized))
-	}
 
-	t := now()
+	t := js.Now()
 	s := &betterauth.SessionUser{User: *u, Session: betterauth.Session{
 		ID: k.ID, Token: key, UserID: u.ID, CreatedAt: t, UpdatedAt: t, ExpiresAt: t.Add(p.Auth().Config().Session.ExpiresIn),
 	}}
@@ -77,7 +73,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request) error {
 	}
 	r.SetTransientSession(s)
 	if r.Path == "/get-session" {
-		r.Respond(&betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)})
+		r.Respond(new(p.Auth().PublicSessionUser(s)))
 	}
 	return nil
 }

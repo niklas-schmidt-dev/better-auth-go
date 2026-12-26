@@ -20,14 +20,6 @@ func isDangerous(scheme string) bool {
 	return scheme == "javascript" || scheme == "data" || scheme == "vbscript"
 }
 
-// IsSafeScheme reports whether navigating to target cannot run code. Relative
-// URLs and custom app schemes are safe; javascript:, data: and vbscript: are
-// not.
-func IsSafeScheme(target string) bool {
-	u, err := ParseURL(target)
-	return err != nil || !isDangerous(u.Scheme)
-}
-
 // CheckRedirectURI checks the shape of an OAuth redirect URI: an absolute URL
 // without fragment (RFC 6749 §3.1.2) whose scheme cannot run code. It leaves the
 // transport to the caller.

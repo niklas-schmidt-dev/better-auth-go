@@ -25,9 +25,7 @@ func (c ProviderConfig) complete(d ProviderConfig) ProviderConfig {
 	set(&c.ID, d.ID)
 	set(&c.Name, d.Name)
 	set(&c.DiscoveryURL, d.DiscoveryURL)
-	set(&c.AuthorizationURL, d.AuthorizationURL)
-	set(&c.TokenURL, d.TokenURL)
-	set(&c.UserInfoURL, d.UserInfoURL)
+	c.Endpoints = c.Endpoints.Or(d.Endpoints)
 	if c.Scopes == nil {
 		c.Scopes = d.Scopes
 	}
@@ -295,7 +293,7 @@ func entraProfile(ctx context.Context, client *http.Client, t *oauth.Tokens) (ma
 		raw["emailVerified"] = flag(first("email_verified"))
 		return raw, nil
 	}
-	placeholder, err := oauth.PlaceholderEmail(oid, "microsoft-entra-id")
+	placeholder, err := netx.PlaceholderEmail(oid, "microsoft-entra-id")
 	if err != nil {
 		return nil, noProfile(err)
 	}

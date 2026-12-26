@@ -24,7 +24,7 @@ func init() {
 	register("sso", ssoConfig(func(env *Environment) []betterauth.Plugin {
 		return []betterauth.Plugin{organization.New(organization.Config{}), sso.New(sso.Config{
 			MaxProviders: 3,
-			ProvisionUser: func(_ context.Context, p *sso.Provisioning) error {
+			ProvisionUser: func(_ context.Context, p sso.Provisioning) error {
 				env.Send("sso-provision", Message{"email": p.User.Email, "provider": p.Provider.ProviderID})
 				return nil
 			},
@@ -39,13 +39,13 @@ func init() {
 	register("sso-saml", one(func(env *Environment) sso.Config {
 		return sso.Config{
 			SAML: sso.SAMLOptions{SingleLogout: true, AllowIDPInitiated: true, IDPInitiatedCallbackURL: "/from-idp"},
-			ProvisionUser: func(_ context.Context, p *sso.Provisioning) error {
+			ProvisionUser: func(_ context.Context, p sso.Provisioning) error {
 				env.Send("sso-provision", Message{"email": p.User.Email})
 				return nil
 			},
 		}
 	}))
 	register("sso-saml-strict", one(func(*Environment) sso.Config {
-		return sso.Config{SAML: sso.SAMLOptions{RequireTimestamps: true, ClockSkew: time.Second}}
+		return sso.Config{SAML: sso.SAMLOptions{RequireTimestamps: true, Leeway: time.Second}}
 	}))
 }

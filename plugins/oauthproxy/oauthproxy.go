@@ -14,7 +14,8 @@
 // sign-in that begins on a preview leads to the production server, which trades
 // the code for the profile of the user, creates nothing, and sends the browser
 // back with the encrypted profile. The preview then signs the user in. It
-// accepts a profile only for a flow it has started itself, and once.
+// accepts a profile only for a flow it has started itself in the same browser,
+// and once.
 //
 // The production server must trust the origins of the previews.
 package oauthproxy
@@ -44,10 +45,13 @@ type Config struct {
 	ProductionURL string
 	// CurrentURL is the origin of this server. By default it is that of the
 	// request if it is trusted, then that of the hosting platform (VERCEL_URL,
-	// NETLIFY_URL, RENDER_URL), then the URL of this server.
+	// NETLIFY_URL, RENDER_URL), then the URL of this server. If it has another host
+	// than the one a sign-in begins on, nothing can tell whether the browser that
+	// comes back is the one that left.
 	CurrentURL string
 	// MaxAge is how old a profile from the production server may be. The default
-	// is one minute.
+	// is one minute. A negative value turns the limit off; the flow still has to
+	// end within ten minutes.
 	MaxAge time.Duration
 	// Secret encrypts what the servers send each other. Without it they need the
 	// same server secret, which a preview should not have. Secrets are for a
@@ -62,9 +66,9 @@ const maxSkew = 10 * time.Second
 // API holds the endpoints of the plugin.
 type API struct {
 	// Complete finishes a sign-in with the profile the production server has
-	// sent along. CompleteOlder is its former path.
-	Complete      *betterauth.Endpoint[CompleteInput, betterauth.None]
-	CompleteOlder *betterauth.Endpoint[CompleteOlderInput, betterauth.None]
+	// sent along. CompleteLegacy is its former path.
+	Complete       *betterauth.Endpoint[CompleteInput, betterauth.None]
+	CompleteLegacy *betterauth.Endpoint[CompleteLegacyInput, betterauth.None]
 }
 
 // Plugin is the oauth-proxy plugin. Create it with [New].
@@ -88,7 +92,7 @@ func New(c Config) *Plugin {
 		switch in := r.Input().(type) {
 		case *CompleteInput:
 			return []string{in.CallbackURL}
-		case *CompleteOlderInput:
+		case *CompleteLegacyInput:
 			return []string{in.CallbackURL}
 		}
 		return nil
@@ -100,11 +104,11 @@ func New(c Config) *Plugin {
 	}, func(ctx context.Context, r *betterauth.Request, in *CompleteInput) (betterauth.None, error) {
 		return betterauth.None{}, p.complete(ctx, r, in.Profile, in.Provider)
 	})
-	p.API.CompleteOlder = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CompleteLegacy = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "oAuthProxy", Methods: []string{http.MethodGet}, Path: "/oauth-proxy-callback",
 		Use: []betterauth.Middleware{trusted},
 		Doc: betterauth.Doc{OperationID: "oauthProxyCallback", Description: "OAuth Proxy Callback"},
-	}, func(ctx context.Context, r *betterauth.Request, in *CompleteOlderInput) (betterauth.None, error) {
+	}, func(ctx context.Context, r *betterauth.Request, in *CompleteLegacyInput) (betterauth.None, error) {
 		return betterauth.None{}, p.complete(ctx, r, in.Profile, "")
 	})
 	return p
@@ -113,14 +117,14 @@ func New(c Config) *Plugin {
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "oauth-proxy" }
 
-// CompleteInput is the input of the completion.
+// CompleteInput is what the server with the registered callback URL sends along.
 type CompleteInput struct {
 	Provider string `path:"id"`
-	CompleteOlderInput
+	CompleteLegacyInput
 }
 
-// CompleteOlderInput is the input of the completion without the provider.
-type CompleteOlderInput struct {
+// CompleteLegacyInput is the same without the provider, which then is in the profile.
+type CompleteLegacyInput struct {
 	CallbackURL string `query:"callbackURL" doc:"The URL to redirect to after the proxy"`
 	Profile     string `query:"profile" check:"optional" doc:"Encrypted OAuth profile data"`
 }
@@ -128,9 +132,6 @@ type CompleteOlderInput struct {
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
 	c := &p.config
-	if c.MaxAge < 0 {
-		return errors.New("MaxAge must not be negative")
-	}
 	for name, raw := range map[string]string{"ProductionURL": c.ProductionURL, "CurrentURL": c.CurrentURL} {
 		if raw != "" && origin(raw) == "" {
 			return errors.New(name + " must be an absolute URL")
@@ -225,6 +226,32 @@ func (p *Plugin) current(r *betterauth.Request) string {
 	return cmp.Or(origin(p.platform), origin(r.BaseURL()))
 }
 
+// otherHost is set in the server data of a flow that ends on another host than it
+// begins on, so that the browser cannot send the cookie of the state.
+const otherHost = "oauthProxyOtherHost"
+
+// leavesHost reports whether the flow that r starts comes back to another host.
+// Only the configuration or the hosting platform can cause that. A request that
+// names some other host does not.
+func (p *Plugin) leavesHost(r *betterauth.Request) bool {
+	from := p.requestOrigin(r)
+	if from == "" || hostname(from) == hostname(p.current(r)) {
+		return false
+	}
+	if p.config.CurrentURL != "" {
+		return r.TrustsURL(from)
+	}
+	return origin(p.platform) != ""
+}
+
+func hostname(raw string) string {
+	u, err := netx.ParseURL(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname
+}
+
 // redirectToProduction makes the provider send the user to the production server
 // and that server send the user back here.
 func (p *Plugin) redirectToProduction(_ context.Context, r *betterauth.Request) error {
@@ -237,6 +264,9 @@ func (p *Plugin) redirectToProduction(_ context.Context, r *betterauth.Request) 
 	target = cmp.Or(target, r.BaseURL())
 	basePath := strings.TrimSuffix(p.Auth().Config().BasePath, "/")
 	body["callbackURL"] = p.current(r) + basePath + "/callback/" + provider + "/oauth-proxy?callbackURL=" + netx.EscapeComponent(target)
+	if p.leavesHost(r) {
+		r.OAuth().AddData(otherHost, true)
+	}
 	if p.config.ProductionURL != "" {
 		r.SetBaseURL(strings.TrimRight(p.config.ProductionURL, "/") + basePath)
 	}
@@ -328,6 +358,32 @@ func (p *Plugin) openPackage(ctx context.Context, state string) (*statePackage, 
 	return pack, st
 }
 
+// FlowState returns the state of the flow whose state parameter this plugin has
+// replaced, for plugins that remember it in another browser. ok is false for any
+// other parameter.
+func (p *Plugin) FlowState(parameter string) (state string, ok bool) {
+	plain, err := p.pack.Decrypt(parameter)
+	if err != nil {
+		return "", false
+	}
+	var pack statePackage
+	err = jsonx.Unmarshal([]byte(plain), &pack)
+	return pack.State, err == nil && pack.Proxy && pack.State != ""
+}
+
+// sameBrowser reports whether the flow began in the browser of r.
+func (p *Plugin) sameBrowser(r *betterauth.Request, st *betterauth.OAuthState, state string) bool {
+	account := &p.Auth().Config().Account
+	if account.StoreStateInCookie || account.DisableStateCookieCheck {
+		return true // the state itself comes from the browser, or nobody wants to know
+	}
+	if other, _ := st.ServerData[otherHost].(bool); other {
+		return true // which cannot be checked
+	}
+	own, ok := r.SignedCookie(r.NewCookie("state", 0).Name)
+	return ok && secret.Equal(own, state)
+}
+
 // callbackParams returns the parameters of a callback, which arrive in the query
 // or in a form. ok is false if one of them is not a text.
 func callbackParams(r *betterauth.Request) (params map[string]string, ok bool) {
@@ -413,6 +469,9 @@ func (p *Plugin) handOver(ctx context.Context, r *betterauth.Request) error {
 func (p *Plugin) complete(ctx context.Context, r *betterauth.Request, sealed, provider string) error {
 	log := p.Auth().Logger()
 	fail := func(errorURL string, code betterauth.OAuthCode) error {
+		if errorURL != "" && !r.TrustsRedirect(errorURL) {
+			errorURL = ""
+		}
 		return r.OAuth().RedirectError(errorURL, &betterauth.OAuthError{Code: code})
 	}
 	if sealed == "" {
@@ -433,33 +492,41 @@ func (p *Plugin) complete(ctx context.Context, r *betterauth.Request, sealed, pr
 		log.WarnContext(ctx, "the profile of a proxied sign-in belongs to another provider")
 		return fail(h.ErrorURL, "provider_mismatch")
 	}
-	if age := time.Since(time.UnixMilli(int64(h.Timestamp))); age > p.config.MaxAge || age < -maxSkew {
+	if age := time.Since(time.UnixMilli(int64(h.Timestamp))); p.config.MaxAge > 0 && age > p.config.MaxAge || age < -maxSkew {
 		log.ErrorContext(ctx, "the profile of a proxied sign-in is too old", "age", age)
 		return fail(h.ErrorURL, "payload_expired")
 	}
-	// The state proves that the flow began here, and it can be used once. The
-	// cookie may be missing, since this can be another domain than the one the
-	// sign-in began on.
-	st, err := r.OAuth().Load(ctx, h.State, betterauth.OAuthStateOptions{DisableCookieCheck: true})
+	// The profile went through the browser. Its target is the one that the request
+	// names, which has been checked, unless somebody has put them together.
+	if !r.TrustsRedirect(h.CallbackURL) {
+		log.WarnContext(ctx, "the profile of a proxied sign-in leads to an untrusted URL")
+		return betterauth.ErrInvalidCallbackURL.WithStatus(http.StatusForbidden)
+	}
+	// The state proves that the flow began here, and it can be used once.
+	st, err := r.OAuth().Load(ctx, h.State, betterauth.OAuthStateOptions{Provider: h.Account.ProviderID, DisableCookieCheck: true})
 	if err != nil {
+		return fail(h.ErrorURL, betterauth.OAuthStateMismatch)
+	}
+	if !p.sameBrowser(r, st, h.State) {
+		log.WarnContext(ctx, "a proxied sign-in has come back to another browser than it began in")
 		return fail(h.ErrorURL, betterauth.OAuthStateMismatch)
 	}
 	id := h.identity()
 	if st.Link != nil {
 		if err := r.OAuth().Link(ctx, st.Link, id); err != nil {
-			return r.OAuth().RedirectError(h.ErrorURL, err)
+			return r.OAuth().RedirectError(st.ErrorURL, err)
 		}
 		return betterauth.Redirect(h.CallbackURL)
 	}
 	s, err := r.OAuth().SignIn(ctx, betterauth.ExternalSignIn{Identity: id, CallbackURL: h.CallbackURL, DisableSignUp: h.DisableSignUp})
 	if err != nil {
-		return r.OAuth().RedirectError(h.ErrorURL, err)
+		return r.OAuth().RedirectError(st.ErrorURL, err)
 	}
 	if err := r.StartSession(ctx, &s.SessionUser); err != nil {
 		return err
 	}
 	if s.Created {
-		return betterauth.Redirect(cmp.Or(h.NewUserURL, h.CallbackURL))
+		return betterauth.Redirect(cmp.Or(st.NewUserURL, h.CallbackURL))
 	}
 	return betterauth.Redirect(h.CallbackURL)
 }
@@ -480,7 +547,8 @@ func (p *Plugin) unwrapCallback(ctx context.Context, r *betterauth.Request) erro
 		p.Auth().Logger().DebugContext(ctx, "the callback of a proxied sign-in leads to another server")
 		return nil
 	}
-	if target := u.Query().Get("callbackURL"); target != "" && u.Query().Get("profile") == "" {
+	// The completion checks a target itself, so one that is not trusted stays there.
+	if target := u.Query().Get("callbackURL"); target != "" && u.Query().Get("profile") == "" && r.TrustsRedirect(target) {
 		r.ResponseHeader().Set("Location", target)
 	}
 	return nil

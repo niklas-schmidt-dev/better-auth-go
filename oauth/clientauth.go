@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // Grant types of the token requests this package sends.
@@ -20,11 +22,11 @@ const ClientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bea
 // TokenRequest is a token request before it is sent. A [ClientAuth] adds the
 // client's credentials to Body or Header.
 type TokenRequest struct {
-	Endpoint     string
+	URL          string
 	GrantType    string
 	ClientID     string
 	ClientSecret string
-	Body         *Params
+	Body         *netx.Query
 	Header       http.Header
 }
 
@@ -48,6 +50,9 @@ const (
 	AuthBasic AuthMethod = "client_secret_basic"
 	// AuthPost sends id and secret in the request body.
 	AuthPost AuthMethod = "client_secret_post"
+	// AuthPrivateKeyJWT is the name of [PrivateKeyJWT] for configurations. It
+	// cannot authenticate by itself, since it has no key.
+	AuthPrivateKeyJWT AuthMethod = "private_key_jwt"
 )
 
 // Method returns the method name.
@@ -70,6 +75,8 @@ func (m AuthMethod) Authenticate(_ context.Context, r *TokenRequest) error {
 		if r.ClientSecret == "" {
 			return fmt.Errorf("oauth: %s token endpoint authentication requires a client secret", m)
 		}
+	case AuthPrivateKeyJWT:
+		return errors.New("oauth: AuthPrivateKeyJWT is only a name; use a PrivateKeyJWT, for example from SignedAssertion")
 	default:
 		return fmt.Errorf("oauth: unknown token endpoint authentication method %q", string(m))
 	}
@@ -94,13 +101,13 @@ type PrivateKeyJWT func(ctx context.Context, r AssertionRequest) (string, error)
 
 // AssertionRequest describes the token request an assertion is for.
 type AssertionRequest struct {
-	ClientID      string
-	TokenEndpoint string
-	GrantType     string
+	ClientID  string
+	TokenURL  string
+	GrantType string
 }
 
 // Method returns "private_key_jwt".
-func (PrivateKeyJWT) Method() string { return "private_key_jwt" }
+func (PrivateKeyJWT) Method() string { return string(AuthPrivateKeyJWT) }
 
 // Authenticate implements [ClientAuth].
 func (f PrivateKeyJWT) Authenticate(ctx context.Context, r *TokenRequest) error {
@@ -110,10 +117,10 @@ func (f PrivateKeyJWT) Authenticate(ctx context.Context, r *TokenRequest) error 
 	if r.ClientID == "" {
 		return errors.New("oauth: private_key_jwt token endpoint authentication requires a client id")
 	}
-	if r.Endpoint == "" {
+	if r.URL == "" {
 		return errors.New("oauth: private_key_jwt token endpoint authentication requires a token endpoint")
 	}
-	assertion, err := f(ctx, AssertionRequest{ClientID: r.ClientID, TokenEndpoint: r.Endpoint, GrantType: r.GrantType})
+	assertion, err := f(ctx, AssertionRequest{ClientID: r.ClientID, TokenURL: r.URL, GrantType: r.GrantType})
 	if err != nil {
 		return fmt.Errorf("oauth: client assertion: %w", err)
 	}
@@ -159,7 +166,7 @@ func rejectSecret(auth ClientAuth, r *TokenRequest) error {
 	return nil
 }
 
-func checkAssertionPair(body *Params) error {
+func checkAssertionPair(body *netx.Query) error {
 	if body.Has("client_assertion") != body.Has("client_assertion_type") {
 		return errors.New("oauth: client_assertion and client_assertion_type must both be provided")
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 type body = map[string]any
@@ -50,11 +51,11 @@ func (s *site) create(t *testing.T, in apikey.CreateInput) *apikey.CreatedKey {
 	if in.UserID == "" {
 		in.UserID = s.userID
 	}
-	k, err := s.keys.API.CreateKey.Call(t.Context(), in)
+	k, err := s.keys.API.Create.Call(t.Context(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return k
+	return &k
 }
 
 // post creates a key like a client does.
@@ -131,7 +132,7 @@ func TestCreateFromGo(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, apikey.Config{EnableMetadata: true, Permissions: access.Statements{"files": {"read"}}})
 	call := func(in apikey.CreateInput, opts ...betterauth.CallOption) error {
-		_, err := s.keys.API.CreateKey.Call(t.Context(), in, opts...)
+		_, err := s.keys.API.Create.Call(t.Context(), in, opts...)
 		return err
 	}
 	wantError(t, call(apikey.CreateInput{}), 401, apikey.ErrUnauthorizedSession)
@@ -215,13 +216,13 @@ func TestCreateRules(t *testing.T) {
 func TestCreateDefaults(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, apikey.Config{
-		Prefix: "app_", KeyLength: 20, StartLength: 3, ExpiresIn: time.Hour, RateLimit: apikey.RateLimit{Disabled: true, Max: 3, Window: time.Second},
+		Prefix: "app_", KeyLength: 20, StartLength: 3, ExpiresIn: time.Hour, RateLimit: betterauth.RateLimitRule{Max: -1, Window: time.Second},
 		PermissionsFunc: func(_ context.Context, owner string) (access.Statements, error) {
 			return access.Statements{"user": {owner}}, nil
 		},
 	})
 	k := s.create(t, apikey.CreateInput{})
-	if len(k.Secret) != 24 || *k.Prefix != "app_" || *k.Start != "app" || k.RateLimitEnabled || *k.RateLimitMax != 3 || *k.RateLimitTimeWindow != 1000 ||
+	if len(k.Secret) != 24 || *k.Prefix != "app_" || *k.Start != "app" || k.RateLimitEnabled || *k.RateLimitMax != 10 || *k.RateLimitTimeWindow != 1000 ||
 		time.Until(*k.ExpiresAt) > time.Hour || !k.Allows(access.Statements{"user": {s.userID}}) {
 		t.Errorf("%+v", k)
 	}
@@ -229,8 +230,8 @@ func TestCreateDefaults(t *testing.T) {
 		t.Errorf("%+v", k)
 	}
 
-	s = newSite(t, apikey.Config{DisableStart: true, DisableHashing: true, Generate: func(_ context.Context, length int, prefix string) (string, error) {
-		return prefix + "generated-" + strings.Repeat("x", length), nil
+	s = newSite(t, apikey.Config{StartLength: -1, Storage: secret.Plain, GenerateKey: func(_ context.Context, prefix string) (string, error) {
+		return prefix + "generated-" + strings.Repeat("x", 64), nil
 	}})
 	k = s.create(t, apikey.CreateInput{Prefix: "p_"})
 	if k.Start != nil || k.Secret != "p_generated-"+strings.Repeat("x", 64) {
@@ -299,9 +300,9 @@ func TestUpdateFromGo(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, apikey.Config{})
 	k := s.create(t, apikey.CreateInput{Remaining: new(int64(100))})
-	update := func(in apikey.UpdateInput) (*apikey.Key, error) {
+	update := func(in apikey.UpdateInput) (apikey.Key, error) {
 		in.KeyID, in.UserID = k.ID, s.userID
-		return s.keys.API.UpdateKey.Call(t.Context(), in)
+		return s.keys.API.Update.Call(t.Context(), in)
 	}
 	must := func(in apikey.UpdateInput) *apikey.Key {
 		t.Helper()
@@ -309,7 +310,7 @@ func TestUpdateFromGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return k
+		return &k
 	}
 	if got := must(apikey.UpdateInput{Name: new("renamed")}); *got.Remaining != 100 || got.LastRequest != nil || *got.Name != "renamed" {
 		t.Errorf("a rename counts as a use: %+v", got)
@@ -326,7 +327,7 @@ func TestUpdateFromGo(t *testing.T) {
 	wantError(t, err, 400, apikey.ErrRefillAmountRequired)
 	_, err = update(apikey.UpdateInput{RefillAmount: new(int64(1000))})
 	wantError(t, err, 400, apikey.ErrRefillIntervalRequired)
-	_, err = s.keys.API.UpdateKey.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, Name: new("x")})
+	_, err = s.keys.API.Update.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, Name: new("x")})
 	wantError(t, err, 401, apikey.ErrUnauthorizedSession)
 
 	s = newSite(t, apikey.Config{DisableCustomExpiry: true})
@@ -359,7 +360,7 @@ func TestGetAndDelete(t *testing.T) {
 	s.user.Get(t, "/api-key/get?id=unknown").WantError(t, 404, apikey.ErrKeyNotFound)
 
 	s.Client().Post(t, "/api-key/delete", body{"keyId": k.ID}).Want(t, 401)
-	if _, err := s.keys.API.DeleteKey.Call(t.Context(), apikey.DeleteInput{KeyID: k.ID}); err == nil {
+	if _, err := s.keys.API.Delete.Call(t.Context(), apikey.DeleteInput{KeyID: k.ID}); err == nil {
 		t.Error("deleted without a session")
 	}
 	if r := s.user.Post(t, "/api-key/delete", body{"keyId": k.ID}).Want(t, 200); string(r.Body) != `{"success":true}` {
@@ -384,7 +385,7 @@ func TestDeleteBannedUser(t *testing.T) {
 
 func TestList(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]apikey.Config{"database": {}, "secondary storage": {Storage: apikey.SecondaryStorage, Store: db.NewMemoryKV()}} {
+	for name, c := range map[string]apikey.Config{"database": {}, "secondary storage": {Location: apikey.InSecondaryStorage, SecondaryStorage: db.NewMemoryKV()}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -426,10 +427,10 @@ func TestList(t *testing.T) {
 				s.user.Get(t, "/api-key/list?limit=x").WantError(t, 400, betterauth.ErrValidationError)
 				s.user.Get(t, "/api-key/list?limit=-1").WantError(t, 400, betterauth.ErrValidationError)
 				s.Client().Get(t, "/api-key/list").Want(t, 401)
-				if _, err := s.keys.API.ListKeys.Call(t.Context(), apikey.ListInput{}); err == nil {
+				if _, err := s.keys.API.List.Call(t.Context(), apikey.ListInput{}); err == nil {
 					t.Error("listed without a session")
 				}
-				if res, err := s.keys.API.ListKeys.Call(t.Context(), apikey.ListInput{Limit: new(1)}, betterauth.WithHeader(s.user.Header())); err != nil || len(res.Keys) != 1 {
+				if res, err := s.keys.API.List.Call(t.Context(), apikey.ListInput{Limit: new(1)}, betterauth.WithHeader(s.user.Header())); err != nil || len(res.Keys) != 1 {
 					t.Errorf("%+v, %v", res, err)
 				}
 			})
@@ -459,11 +460,11 @@ func TestLegacyMetadata(t *testing.T) {
 		},
 		"verify": func(t *testing.T, s *site, k *apikey.CreatedKey) any { return s.mustVerify(t, k.Secret).Metadata },
 	} {
-		for _, storage := range []apikey.Storage{apikey.Database, apikey.DatabaseAndSecondaryStorage} {
+		for _, storage := range []apikey.Location{apikey.InDatabase, apikey.InBoth} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				kv := db.NewMemoryKV()
-				s := newSite(t, apikey.Config{EnableMetadata: true, Storage: storage, Store: kv})
+				s := newSite(t, apikey.Config{EnableMetadata: true, Location: storage, SecondaryStorage: kv})
 				k := s.create(t, apikey.CreateInput{Metadata: body{"scope": "read"}})
 				if err := kv.Delete(t.Context(), "api-key:"+hashOf(k.Secret)); err != nil {
 					t.Fatal(err)
@@ -517,7 +518,7 @@ func TestDeleteExpired(t *testing.T) {
 		if n := count(); n != 1 {
 			t.Errorf("%d keys are left", n)
 		}
-		if res, err := s.keys.API.DeleteExpiredKeys.Call(t.Context(), betterauth.None{}); err != nil || !res.Success || res.Error != nil {
+		if res, err := s.keys.API.DeleteExpired.Call(t.Context(), betterauth.None{}); err != nil || !res.Success || res.Error != nil {
 			t.Errorf("%+v, %v", res, err)
 		}
 	})
@@ -526,9 +527,9 @@ func TestDeleteExpired(t *testing.T) {
 func TestConfigurations(t *testing.T) {
 	t.Parallel()
 	refuse := func(context.Context, string) (bool, error) { return false, nil }
-	s := newSite(t, apikey.Config{Prefix: "def_", RateLimit: apikey.RateLimit{Disabled: true}, Additional: []apikey.Config{
-		{ID: "public", Prefix: "pub_", RateLimit: apikey.RateLimit{Max: 1, Window: time.Minute}},
-		{ID: "internal", Prefix: "int_", RateLimit: apikey.RateLimit{Max: 1000, Window: time.Minute}},
+	s := newSite(t, apikey.Config{Prefix: "def_", RateLimit: betterauth.RateLimitRule{Max: -1}, Additional: []apikey.Kind{
+		{ID: "public", Prefix: "pub_", RateLimit: betterauth.RateLimitRule{Max: 1, Window: time.Minute}},
+		{ID: "internal", Prefix: "int_", RateLimit: betterauth.RateLimitRule{Max: 1000, Window: time.Minute}},
 		{ID: "guarded", Validate: refuse},
 	}})
 	public, internal, standard, guarded := s.create(t, apikey.CreateInput{ConfigID: "public"}), s.create(t, apikey.CreateInput{ConfigID: "internal"}),
@@ -594,7 +595,7 @@ func TestDefaultValidatorDoesNotApply(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, apikey.Config{
 		Validate:   func(context.Context, string) (bool, error) { return false, nil },
-		Additional: []apikey.Config{{ID: "open"}},
+		Additional: []apikey.Kind{{ID: "open"}},
 	})
 	s.mustVerify(t, s.create(t, apikey.CreateInput{ConfigID: "open"}).Secret)
 	_, err := s.verify(t, s.create(t, apikey.CreateInput{}).Secret)
@@ -604,13 +605,14 @@ func TestDefaultValidatorDoesNotApply(t *testing.T) {
 func TestConfigErrors(t *testing.T) {
 	t.Parallel()
 	for want, c := range map[string]apikey.Config{
-		"needs an ID":               {ID: "a", Additional: []apikey.Config{{}}},
-		`"a" is used twice`:         {ID: "a", Additional: []apikey.Config{{ID: "a"}}},
-		`"default" is used twice`:   {Additional: []apikey.Config{{ID: "default"}}},
-		"belong to the first":       {Additional: []apikey.Config{{ID: "a", Table: db.TableOptions{Name: "x"}}}},
+		"needs an ID":               {ID: "a", Additional: []apikey.Kind{{}}},
+		`"a" is used twice`:         {ID: "a", Additional: []apikey.Kind{{ID: "a"}}},
+		`"default" is used twice`:   {Additional: []apikey.Kind{{ID: "default"}}},
 		"greater than its maximum":  {MinNameLength: 40},
-		"a value is negative":       {ExpiresIn: -1},
-		"keeps keys in secondary s": {Storage: apikey.SecondaryStorage},
+		"must not be negative":      {ExpiresIn: -1},
+		"Func is not supported":     {RateLimit: betterauth.RateLimitRule{Func: func(_ context.Context, r betterauth.RateLimitRule) (betterauth.RateLimitRule, error) { return r, nil }}},
+		"keys are looked up":        {Storage: secret.Encrypted},
+		"keeps keys in secondary s": {Location: apikey.InSecondaryStorage},
 	} {
 		_, err := betterauth.New(t.Context(), betterauth.Config{Secret: betterauthtest.Secret, BaseURL: betterauthtest.BaseURL, Plugins: []betterauth.Plugin{apikey.New(c)}})
 		if err == nil || !strings.Contains(err.Error(), want) {

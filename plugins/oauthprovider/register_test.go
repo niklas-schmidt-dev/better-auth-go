@@ -421,7 +421,7 @@ func TestInitialAccessToken(t *testing.T) {
 		c["token_endpoint_auth_method"] != "client_secret_basic" || c["client_credentials_scopes"] != nil || c["clientCredentialsScopes"] != nil || r.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("client is %v", c)
 	}
-	if got := asked.Last(t); *got.Metadata.Name != "Machine Client" || !slices.Equal(got.Metadata.GrantTypes, []string{"client_credentials"}) || got.Request == nil {
+	if got := asked.Last(t); *got.Metadata.Name != "Machine Client" || !slices.Equal(got.Metadata.GrantTypes, []string{"client_credentials"}) {
 		t.Errorf("asked about %+v", got.Metadata)
 	}
 	// Nobody has given it scopes yet.
@@ -578,8 +578,8 @@ func TestAllowHTTPRedirect(t *testing.T) {
 	const private = "http://rp.internal.example.com/callback"
 	e := start(t, func(c *config) {
 		opened(c)
-		c.AllowHTTPRedirect = func(u *netURL) bool {
-			return u.Hostname == "rp.internal.example.com" || u.Hostname == "localhost"
+		c.AllowHTTPRedirect = func(_ context.Context, u *netURL) (bool, error) {
+			return u.Hostname == "rp.internal.example.com" || u.Hostname == "localhost", nil
 		}
 	})
 	strict := start(t, opened)
@@ -603,7 +603,7 @@ func TestAllowHTTPRedirect(t *testing.T) {
 
 	t.Run("ports have to match", func(t *testing.T) {
 		c := e.client(t, func(in *clientInput) {
-			in.RedirectURIs, in.ApplicationType = []string{"http://localhost:3000/callback"}, ptr("web")
+			in.RedirectURIs, in.ApplicationType = []string{"http://localhost:3000/callback"}, ptr(oauthprovider.ApplicationWeb)
 		})
 		wantPage(t, e.open(t, e.user, c, params{"redirect_uri": "http://localhost:3000/callback"}), "http://localhost:3000/callback")
 		wantPage(t, e.open(t, e.user, c, params{"redirect_uri": "http://localhost:4000/callback"}), e.BaseURL+"/error")
@@ -611,7 +611,7 @@ func TestAllowHTTPRedirect(t *testing.T) {
 	// A client that was stored by a more liberal server.
 	t.Run("stored", func(t *testing.T) {
 		for _, uri := range []string{private, "http://localhost:3000/callback"} {
-			c := strict.client(t, func(in *clientInput) { in.ApplicationType = ptr("web") })
+			c := strict.client(t, func(in *clientInput) { in.ApplicationType = ptr(oauthprovider.ApplicationWeb) })
 			patch[oauthprovider.Client](t, strict, db.Patch{"redirectUris": []string{uri}}, db.Eq("clientId", c.ClientID))
 			wantPage(t, strict.open(t, strict.user, c, params{"redirect_uri": uri}), strict.BaseURL+"/error")
 		}
@@ -629,7 +629,7 @@ func TestHTTPIssuer(t *testing.T) {
 	t.Parallel()
 	const issuer = "http://auth.internal.example.com/api/auth"
 	e := start(t, nil, options{server: func(c *betterauth.Config) { c.BaseURL = "http://auth.internal.example.com" }})
-	doc, err := e.p.API.GetOpenIDConfig.Call(t.Context(), betterauth.None{})
+	doc, err := e.p.API.OpenIDMetadata.Call(t.Context(), betterauth.None{})
 	if err != nil || doc.Issuer != issuer {
 		t.Errorf("issuer is %q, %v", doc.Issuer, err)
 	}
@@ -657,7 +657,7 @@ func TestClientMetadataColumn(t *testing.T) {
 	in := maps.Clone(reserved)
 	in["custom"], in["nested"] = "preserved", object{"key": "value"}
 	c := e.client(t, func(c *clientInput) {
-		c.Metadata, c.RedirectURIs, c.ApplicationType = in, []string{"com.example.app:/callback"}, ptr("native")
+		c.Metadata, c.RedirectURIs, c.ApplicationType = in, []string{"com.example.app:/callback"}, ptr(oauthprovider.ApplicationNative)
 	})
 	row := only[oauthprovider.Client](t, e)
 	if !reflect.DeepEqual(map[string]any(row.Metadata), object{"custom": "preserved", "nested": object{"key": "value"}}) || *row.ApplicationType != "native" {

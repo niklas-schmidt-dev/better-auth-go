@@ -8,3 +8,6 @@ func MemoryLimiterLen(m *MemoryLimiter) int {
 	}
 	return n
 }
+
+// RoutePath returns the path of a request below the base path in baseURL.
+func RoutePath(path, baseURL string) string { return routePath(path, basePath(baseURL)) }

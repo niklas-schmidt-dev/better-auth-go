@@ -14,6 +14,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/social"
 )
@@ -256,7 +257,7 @@ func TestSignInSocial(t *testing.T) {
 		srv := betterauthtest.New(t, oauthGoogle(func(c *social.GoogleConfig) {
 			c.MapProfile = func(_ context.Context, p *oauth.Profile) (err error) {
 				p.Subject = "mapped-profile-id" // Not the mapper's to decide.
-				p.Email, err = oauth.PlaceholderEmail(p.Raw["sub"].(string), "google")
+				p.Email, err = netx.PlaceholderEmail(p.Raw["sub"].(string), "google")
 				return err
 			}
 		}))
@@ -542,7 +543,7 @@ func TestSignInWithIDToken(t *testing.T) {
 					c.Account.Linking.TrustedProviders = []string{"kakao"}
 				}
 			})
-			idp.Endpoints.Keys = "https://kauth.kakao.com/.well-known/jwks.json"
+			idp.Endpoints.KeysURL = "https://kauth.kakao.com/.well-known/jwks.json"
 			srv.Network.Add(idp)
 			signIn := func(email string) *betterauthtest.Reply {
 				token, err := idp.IDToken(map[string]any{"aud": "native", "sub": "4012345678", "nickname": "Kakao User", "name": nil, "email": email, "email_verified": nil})
@@ -575,8 +576,8 @@ func TestSignInWithIDToken(t *testing.T) {
 func TestSignInWithApple(t *testing.T) {
 	t.Parallel()
 	idp := betterauthtest.NewIdentityProvider("https://appleid.apple.com")
-	idp.Endpoints = social.Endpoints{
-		Authorization: "https://appleid.apple.com/auth/authorize", Token: "https://appleid.apple.com/auth/token", Keys: "https://appleid.apple.com/auth/keys",
+	idp.Endpoints = oauth.Endpoints{
+		AuthorizationURL: "https://appleid.apple.com/auth/authorize", TokenURL: "https://appleid.apple.com/auth/token", KeysURL: "https://appleid.apple.com/auth/keys",
 	}
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.Social = []oauth.Provider{social.Apple(social.AppleConfig{ClientID: "test", ClientSecret: "test", HTTPClient: c.HTTPClient})}

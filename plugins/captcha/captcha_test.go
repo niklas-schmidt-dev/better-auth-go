@@ -108,12 +108,12 @@ func TestTimeout(t *testing.T) {
 	t.Parallel()
 	hang := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 	cases := map[string]captcha.Provider{
-		"detection": captcha.BotID{Detect: func(ctx context.Context, _ *http.Request) (captcha.BotVerdict, error) {
+		"detection": captcha.BotID{Detect: func(ctx context.Context) (captcha.BotVerdict, error) {
 			return captcha.BotVerdict{}, hang(ctx)
 		}},
 		"decision": captcha.BotID{
-			Detect: func(context.Context, *http.Request) (captcha.BotVerdict, error) { return captcha.BotVerdict{}, nil },
-			Allow: func(ctx context.Context, _ *http.Request, _ captcha.BotVerdict) (bool, error) {
+			Detect: func(context.Context) (captcha.BotVerdict, error) { return captcha.BotVerdict{}, nil },
+			Allow: func(ctx context.Context, _ captcha.BotVerdict) (bool, error) {
 				_ = hang(ctx)
 				return true, nil // too late
 			},
@@ -312,8 +312,8 @@ func TestRateLimitComesFirst(t *testing.T) {
 func TestBotID(t *testing.T) {
 	t.Parallel()
 	helper := captcha.BotVerdict{IsBot: true, IsVerifiedBot: true, Name: "trusted-agent"}
-	detect := func(v captcha.BotVerdict, err error) func(context.Context, *http.Request) (captcha.BotVerdict, error) {
-		return func(context.Context, *http.Request) (captcha.BotVerdict, error) { return v, err }
+	detect := func(v captcha.BotVerdict, err error) func(context.Context) (captcha.BotVerdict, error) {
+		return func(context.Context) (captcha.BotVerdict, error) { return v, err }
 	}
 	for _, tt := range []struct {
 		name     string
@@ -323,12 +323,12 @@ func TestBotID(t *testing.T) {
 		{"human", captcha.BotID{Detect: detect(captcha.BotVerdict{}, nil)}, 200},
 		{"bot", captcha.BotID{Detect: detect(captcha.BotVerdict{IsBot: true}, nil)}, 403},
 		{"verified bot", captcha.BotID{Detect: detect(helper, nil)}, 403},
-		{"allowed bot", captcha.BotID{Detect: detect(helper, nil), Allow: func(_ context.Context, _ *http.Request, v captcha.BotVerdict) (bool, error) {
+		{"allowed bot", captcha.BotID{Detect: detect(helper, nil), Allow: func(_ context.Context, v captcha.BotVerdict) (bool, error) {
 			return v.IsVerifiedBot && v.Name == "trusted-agent", nil
 		}}, 200},
-		{"refused human", captcha.BotID{Detect: detect(captcha.BotVerdict{}, nil), Allow: func(context.Context, *http.Request, captcha.BotVerdict) (bool, error) { return false, nil }}, 403},
+		{"refused human", captcha.BotID{Detect: detect(captcha.BotVerdict{}, nil), Allow: func(context.Context, captcha.BotVerdict) (bool, error) { return false, nil }}, 403},
 		{"failed detection", captcha.BotID{Detect: detect(captcha.BotVerdict{}, errors.New("private failure"))}, 500},
-		{"failed decision", captcha.BotID{Detect: detect(captcha.BotVerdict{}, nil), Allow: func(context.Context, *http.Request, captcha.BotVerdict) (bool, error) {
+		{"failed decision", captcha.BotID{Detect: detect(captcha.BotVerdict{}, nil), Allow: func(context.Context, captcha.BotVerdict) (bool, error) {
 			return true, errors.New("private failure")
 		}}, 500},
 	} {
@@ -336,12 +336,12 @@ func TestBotID(t *testing.T) {
 			t.Parallel()
 			calls := 0
 			inner := tt.provider.Detect
-			tt.provider.Detect = func(ctx context.Context, r *http.Request) (captcha.BotVerdict, error) {
+			tt.provider.Detect = func(ctx context.Context) (captcha.BotVerdict, error) {
 				calls++
-				if r.Method != http.MethodPost {
-					t.Errorf("method %s", r.Method)
+				if r, ok := betterauth.RequestFrom(ctx); !ok || r.HTTP.Method != http.MethodPost {
+					t.Errorf("request %+v", r)
 				}
-				return inner(ctx, r)
+				return inner(ctx)
 			}
 			srv := newServer(t, captcha.Config{Provider: tt.provider})
 			c := srv.Client()
@@ -368,7 +368,7 @@ func TestBotID(t *testing.T) {
 // Provider is open for other services.
 type puzzle struct{}
 
-func (puzzle) Check(_ context.Context, a *captcha.Attempt) error {
+func (puzzle) Check(_ context.Context, a captcha.Attempt) error {
 	switch a.Token {
 	case "":
 		return captcha.ErrMissingResponse

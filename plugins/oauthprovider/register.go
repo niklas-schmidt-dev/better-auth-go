@@ -34,24 +34,24 @@ var registerErrors = fieldCodes{other: codeInvalidMetadata, fields: map[string]f
 }}
 
 // register is dynamic client registration.
-func (p *Plugin) register(ctx context.Context, r *betterauth.Request, in *RegisterInput) (*ClientInfo, error) {
+func (p *Plugin) register(ctx context.Context, r *betterauth.Request, in *RegisterInput) (ClientInfo, error) {
 	c := &p.config.Registration
 	if !c.Enabled {
-		return nil, Error(http.StatusForbidden, codeAccessDenied, "Client registration is disabled")
+		return ClientInfo{}, Error(http.StatusForbidden, codeAccessDenied, "Client registration is disabled")
 	}
 	// First, since the bearer plugin turns some Authorization headers into a
 	// session.
 	s, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	var grant *InitialGrant
 	if s == nil {
 		if grant, err = p.initialGrant(ctx, r, in); err != nil {
-			return nil, err
+			return ClientInfo{}, err
 		}
 		if grant == nil && !c.Anonymous {
-			return nil, challenged(Error(http.StatusUnauthorized, "", "Authentication required for client registration"), oauth.SchemeBearer)
+			return ClientInfo{}, challenged(Error(http.StatusUnauthorized, "", "Authentication required for client registration"), oauth.SchemeBearer)
 		}
 	}
 
@@ -60,22 +60,22 @@ func (p *Plugin) register(ctx context.Context, r *betterauth.Request, in *Regist
 		// Clients send the same list to every server, so grants this one does not
 		// have are left out (RFC 7591 §3.2.1).
 		if spec.GrantTypes, err = p.commonGrants(in.GrantTypes); err != nil {
-			return nil, err
+			return ClientInfo{}, err
 		}
 		if slices.Contains(in.GrantTypes, oauth.GrantAuthorizationCode) && !slices.Contains(spec.GrantTypes, oauth.GrantAuthorizationCode) {
 			spec.ResponseTypes = nil
 		}
 	}
 	if s == nil && grant == nil && slices.Contains(spec.GrantTypes, oauth.GrantClientCredentials) {
-		return nil, badRequest(codeInvalidMetadata, "client_credentials grant requires authenticated registration")
+		return ClientInfo{}, badRequest(codeInvalidMetadata, "client_credentials grant requires authenticated registration")
 	}
 	n := newClient{source: dynamic, spec: spec, resources: Resources(in.Resources).list()}
 	if s != nil {
-		if err := p.authorizeClient(ctx, r, s, "create", ""); err != nil {
-			return nil, err
+		if err := p.authorizeClient(ctx, r, s, ActionCreate, ""); err != nil {
+			return ClientInfo{}, err
 		}
 		if err := p.setOwner(ctx, &n, s); err != nil {
-			return nil, err
+			return ClientInfo{}, err
 		}
 	} else if grant != nil {
 		n.referenceID = grant.ReferenceID
@@ -100,7 +100,7 @@ func (p *Plugin) initialGrant(ctx context.Context, r *betterauth.Request, in *Re
 	if verify == nil {
 		return nil, invalid // rather than to go on as if there were no token
 	}
-	grant, err := verify(ctx, InitialToken{Request: r, Token: fields[1], Metadata: in})
+	grant, err := verify(ctx, InitialToken{Token: fields[1], Metadata: in})
 	if err != nil {
 		if isAnswer(err) {
 			return nil, err
@@ -149,10 +149,10 @@ type newClient struct {
 }
 
 // create stores a client and returns it with its new secret.
-func (p *Plugin) create(ctx context.Context, r *betterauth.Request, n newClient) (*ClientInfo, error) {
+func (p *Plugin) create(ctx context.Context, r *betterauth.Request, n newClient) (ClientInfo, error) {
 	stored, err := p.persist(ctx, r, &n)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	i := stored.client.info()
 	if n.source == managed && n.machineScopes != nil {
@@ -240,7 +240,7 @@ func (p *Plugin) row(ctx context.Context, n *newClient, out *storedClient) (*Cli
 	}
 	var err error
 	if row.ClientID = n.clientID; row.ClientID == "" {
-		if row.ClientID, err = generated(ctx, p.config.Generate.ClientID); err != nil {
+		if row.ClientID, err = generated(ctx, p.config.GenerateClientID); err != nil {
 			return nil, err
 		}
 	}
@@ -255,7 +255,7 @@ func (p *Plugin) row(ctx context.Context, n *newClient, out *storedClient) (*Cli
 	if method == authNone || method == authPrivateKeyJWT || p.extendedAuthMethod(method) {
 		return row, nil
 	}
-	if out.secret, err = generated(ctx, p.config.Generate.ClientSecret); err != nil {
+	if out.secret, err = generated(ctx, p.config.GenerateClientSecret); err != nil {
 		return nil, err
 	}
 	stored, err := p.storeSecret(ctx, out.secret)
@@ -353,7 +353,8 @@ type DiscoveredClient struct {
 // RegisterDiscovered stores a discovered client or brings it up to date. It
 // reports whether the client is new. Concurrent calls for a new client all
 // succeed.
-func (p *Plugin) RegisterDiscovered(ctx context.Context, r *betterauth.Request, d DiscoveredClient) (c *Client, created bool, err error) {
+func (p *Plugin) RegisterDiscovered(ctx context.Context, d DiscoveredClient) (c *Client, created bool, err error) {
+	r, _ := betterauth.RequestFrom(ctx)
 	doc := d.Document
 	if d.Existing != nil && text(d.Existing.DiscoveryID) != d.Discovery.ID {
 		return nil, false, badRequest(codeInvalidClient, "client_id is already owned by a different registration source")
@@ -393,23 +394,23 @@ func (p *Plugin) RegisterDiscovered(ctx context.Context, r *betterauth.Request, 
 
 // defaultApplicationType is what a client is that does not say so. A discovered
 // one stays without.
-func (p *Plugin) defaultApplicationType(src source, s *clientSpec) string {
+func (p *Plugin) defaultApplicationType(src source, s *clientSpec) ApplicationType {
 	configured := p.config.Registration.ApplicationType
 	switch {
 	case src == discovered:
 		return ""
-	case src == managed || configured == "":
-		return appWeb
-	case configured != appInfer:
+	case src == managed:
+		return ApplicationWeb
+	case configured != ApplicationInferred:
 		return configured
 	}
 	for _, uri := range s.RedirectURIs {
 		u, err := netx.ParseURL(uri)
 		if err == nil && u.Scheme != "https" && (u.Scheme != "http" || isExactLoopback(uri)) {
-			return appNative // a web client can register neither
+			return ApplicationNative // a web client can register neither
 		}
 	}
-	return appWeb
+	return ApplicationWeb
 }
 
 var httpHost = regexp.MustCompile(`(?i)^http://(?:[^/?#]*@)?(\[[^\]/?#]*\]|[^:/?#]*)`)
@@ -425,7 +426,7 @@ var dottedLocalhost = regexp.MustCompile(`(?i)^localhost\.+$`)
 
 // checkRedirectURI applies the rules of OpenID Connect Registration §2 and RFC
 // 8252 to a redirect URI that a client registers.
-func (p *Plugin) checkRedirectURI(uri, applicationType string) error {
+func (p *Plugin) checkRedirectURI(ctx context.Context, uri string, applicationType ApplicationType) error {
 	refuse := func(why string) error { return badRequest(codeInvalidRedirectURI, why+": "+uri) }
 	u, err := netx.ParseURL(uri)
 	switch {
@@ -437,8 +438,8 @@ func (p *Plugin) checkRedirectURI(uri, applicationType string) error {
 		return refuse("redirect URI localhost must not include trailing dots")
 	}
 	loopback := u.Hostname == "localhost" || netx.IsLoopbackIP(u.Hostname)
-	if applicationType == appWeb {
-		if u.Scheme == "http" && p.allowsHTTP(u) || u.Scheme == "https" && !loopback {
+	if applicationType == ApplicationWeb {
+		if u.Scheme == "http" && p.allowsHTTP(ctx, u) || u.Scheme == "https" && !loopback {
 			return nil
 		}
 		return refuse("web clients require https redirect URIs on non-loopback hosts")
@@ -449,7 +450,7 @@ func (p *Plugin) checkRedirectURI(uri, applicationType string) error {
 			return refuse("native clients must not use https loopback redirect URIs")
 		}
 	case "http":
-		if !isExactLoopback(uri) && (netx.IsLoopbackHost(u.Host()) || !p.allowsHTTP(u)) {
+		if !isExactLoopback(uri) && (netx.IsLoopbackHost(u.Host()) || !p.allowsHTTP(ctx, u)) {
 			return refuse("native clients may use http only on the exact loopback hosts localhost, 127.0.0.1, or [::1]")
 		}
 	default:
@@ -460,6 +461,15 @@ func (p *Plugin) checkRedirectURI(uri, applicationType string) error {
 	return nil
 }
 
+// safeLink reports whether a page may link to a URI that a client gives, or show it
+// as a picture. A logo may be the picture itself.
+func safeLink(name, uri string) bool {
+	if !errors.Is(netx.CheckRedirectURI(uri), netx.ErrDangerousScheme) {
+		return true
+	}
+	return name == "logo_uri" && strings.HasPrefix(strings.ToLower(uri), "data:image/")
+}
+
 // checkClient validates complete metadata.
 func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clientSpec, src source, d *ClientDiscovery) error {
 	refuse := func(description string) error { return badRequest(codeInvalidMetadata, description) }
@@ -467,15 +477,23 @@ func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clie
 	if method != authNone && !slices.Contains(p.authMethods(), method) {
 		return refuse("unsupported token_endpoint_auth_method " + method)
 	}
+	for _, link := range []struct {
+		name string
+		uri  *string
+	}{{"client_uri", s.URI}, {"logo_uri", s.LogoURI}, {"tos_uri", s.TermsURI}, {"policy_uri", s.PolicyURI}} {
+		if !safeLink(link.name, text(link.uri)) {
+			return refuse(link.name + " cannot use a scheme that runs code")
+		}
+	}
 	usesCode := slices.Contains(s.GrantTypes, oauth.GrantAuthorizationCode)
 	if usesCode && len(s.RedirectURIs) == 0 {
 		return badRequest(codeInvalidRedirectURI, "Redirect URIs are required for authorization_code and implicit grant types")
 	}
 	if appType == "" { // allows everything that web or native clients may use
-		appType = appNative
+		appType = ApplicationNative
 	}
 	for _, uri := range s.RedirectURIs {
-		if err := p.checkRedirectURI(uri, appType); err != nil {
+		if err := p.checkRedirectURI(ctx, uri, appType); err != nil {
 			return err
 		}
 	}
@@ -483,7 +501,7 @@ func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clie
 		if u, err := netx.ParseURL(uri); err != nil || u.Username != "" || u.Password != "" {
 			return badRequest(codeInvalidRedirectURI, "post-logout redirect URI must be an absolute URI without credentials: "+uri)
 		}
-		if !p.allowsTransport(uri, false) {
+		if !p.allowsTransport(ctx, uri, false) {
 			return badRequest(codeInvalidRedirectURI, netx.ErrInsecureRedirect.Error()+": "+uri)
 		}
 	}

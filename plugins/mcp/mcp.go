@@ -29,6 +29,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -79,12 +80,7 @@ func New(c Config) *Plugin {
 		p.metadataPath = pathMetadata + strings.TrimSuffix(u.Path, "/")
 	}
 	o := c.Provider
-	switch {
-	case o.ReuseInterval == 0:
-		o.ReuseInterval = defaultReuseInterval
-	case o.ReuseInterval < 0:
-		o.ReuseInterval = 0
-	}
+	o.ReuseInterval = cmp.Or(o.ReuseInterval, defaultReuseInterval)
 	if !slices.ContainsFunc(o.Resources, func(r oauthprovider.ResourceConfig) bool { return r.Identifier == c.Resource }) {
 		o.Resources = append(slices.Clip(o.Resources), oauthprovider.ResourceConfig{Identifier: c.Resource})
 	}
@@ -94,6 +90,9 @@ func New(c Config) *Plugin {
 	p.Plugin = oauthprovider.New(o)
 	return p
 }
+
+// Unwrap returns the provider, so that betterauth.Auth.Plugin finds it as well.
+func (p *Plugin) Unwrap() betterauth.Plugin { return p.Plugin }
 
 // Resource returns Config.Resource, the audience of tokens for the MCP server.
 func (p *Plugin) Resource() string { return p.resource }
@@ -187,7 +186,7 @@ func (p *Plugin) Protect(next http.Handler, scopes ...string) (http.Handler, err
 	if err != nil {
 		return nil, err
 	}
-	return v.Middleware(next), nil
+	return v.RequireToken(next), nil
 }
 
 // AccessTokenVerifier returns what [Plugin.Protect] uses. The audience is
@@ -230,7 +229,7 @@ func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTo
 //			Type:      "at+jwt",
 //		},
 //	})
-//	mux.Handle("/mcp", verifier.Middleware(handler))
+//	mux.Handle("/mcp", verifier.RequireToken(handler))
 //
 // Set Expect.Type as above if the server also issues other tokens with the same
 // keys, such as the session tokens of the jwt plugin.

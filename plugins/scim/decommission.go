@@ -12,6 +12,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
@@ -74,8 +75,8 @@ func (r *DecommissionResult) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return json.MarshalEncode(enc, (*plainResult)(r))
 }
 
-func (c *ConnectionRow) result() *DecommissionResult {
-	out := &DecommissionResult{
+func (c *connectionRow) result() DecommissionResult {
+	out := DecommissionResult{
 		ConnectionID: c.ConnectionID, ProvisioningDomainID: c.ProvisioningDomainID, Status: c.Status,
 		DecommissionedAt: c.RetiredAt, CompletedAt: c.CompletedAt, ReconciledUsers: c.ReconciledUsers, Batches: c.Batches,
 	}
@@ -85,12 +86,12 @@ func (c *ConnectionRow) result() *DecommissionResult {
 	return out
 }
 
-func newDecommission(p *Plugin) *betterauth.Endpoint[DecommissionInput, *DecommissionResult] {
+func newDecommission(p *Plugin) *betterauth.Endpoint[DecommissionInput, DecommissionResult] {
 	return betterauth.NewEndpoint(betterauth.Spec{
 		Name: "decommissionSCIMConnection", Methods: []string{http.MethodPost},
-	}, func(ctx context.Context, _ *betterauth.Request, in *DecommissionInput) (*DecommissionResult, error) {
+	}, func(ctx context.Context, _ *betterauth.Request, in *DecommissionInput) (DecommissionResult, error) {
 		if err := p.checkTransactions(ctx); err != nil {
-			return nil, err
+			return DecommissionResult{}, err
 		}
 		return p.decommission(ctx, in.ConnectionID, in.ProvisioningDomainID)
 	})
@@ -100,34 +101,34 @@ func newDecommission(p *Plugin) *betterauth.Endpoint[DecommissionInput, *Decommi
 // once. Then the users of its domain are reconciled in batches, each in a
 // transaction that also moves a cursor, so that an interrupted retirement goes on
 // where it stopped. A lease keeps two processes from working at the same time.
-func (p *Plugin) decommission(ctx context.Context, connection, domain string) (*DecommissionResult, error) {
+func (p *Plugin) decommission(ctx context.Context, connection, domain string) (DecommissionResult, error) {
 	row, lease, err := p.acquireLease(ctx, connection, domain)
 	if err != nil {
-		return nil, err
+		return DecommissionResult{}, err
 	}
 	for lease != "" && row.Status != Complete {
 		if row, err = p.retireBatch(ctx, row.ID, lease); err != nil {
 			p.releaseLease(context.WithoutCancel(ctx), connection, lease)
-			return nil, err
+			return DecommissionResult{}, err
 		}
 	}
 	return row.result(), nil
 }
 
 // updateConnection changes a row if nobody else has since it was read.
-func (p *Plugin) updateConnection(ctx context.Context, c *ConnectionRow, set db.Patch) (*ConnectionRow, error) {
+func (p *Plugin) updateConnection(ctx context.Context, c *connectionRow, set db.Patch) (*connectionRow, error) {
 	set = maps.Clone(set)
 	set["decommissionRevision"] = db.Add(1)
-	return p.db().Update[ConnectionRow](ctx, set, db.Eq("id", c.ID), db.Eq("decommissionRevision", c.Revision))
+	return p.db().Update[connectionRow](ctx, set, db.Eq("id", c.ID), db.Eq("decommissionRevision", c.Revision))
 }
 
 // acquireLease returns the row of the connection and a lease. It is empty if there
 // is nothing to do or another process is at work.
-func (p *Plugin) acquireLease(ctx context.Context, connection, domain string) (*ConnectionRow, string, error) {
+func (p *Plugin) acquireLease(ctx context.Context, connection, domain string) (*connectionRow, string, error) {
 	lease := secret.RandomStringFrom(32, secret.Alphanumeric)
 	for range 10 {
-		at := now()
-		row, err := p.connectionRow(ctx, &ConnectionRow{
+		at := js.Now()
+		row, err := p.connectionRow(ctx, &connectionRow{
 			ConnectionID: connection, ProvisioningDomainID: domain, Status: Complete, RetiredAt: &at, CompletedAt: &at,
 		})
 		if err != nil {
@@ -158,7 +159,7 @@ func (p *Plugin) acquireLease(ctx context.Context, connection, domain string) (*
 // releaseLease lets another call go on after a failure. If that fails too, the
 // lease expires.
 func (p *Plugin) releaseLease(ctx context.Context, connection, lease string) {
-	_, err := p.db().UpdateAll[ConnectionRow](ctx, db.Patch{
+	_, err := p.db().UpdateAll[connectionRow](ctx, db.Patch{
 		"decommissionLeaseId": nil, "decommissionLeaseExpiresAt": nil, "decommissionRevision": db.Add(1),
 	}, db.Eq("connectionKey", connectionKey(connection)), db.Eq("decommissionLeaseId", lease), db.Eq("decommissionStatus", Reconciling))
 	if err != nil {
@@ -167,9 +168,9 @@ func (p *Plugin) releaseLease(ctx context.Context, connection, lease string) {
 }
 
 // retireBatch reconciles the next users and returns the row afterwards.
-func (p *Plugin) retireBatch(ctx context.Context, id, lease string) (row *ConnectionRow, err error) {
+func (p *Plugin) retireBatch(ctx context.Context, id, lease string) (row *connectionRow, err error) {
 	err = p.retry(ctx, "identity", func(ctx context.Context) error {
-		if row, err = p.db().First[ConnectionRow](ctx, db.Eq("id", id)); err != nil {
+		if row, err = p.db().First[connectionRow](ctx, db.Eq("id", id)); err != nil {
 			return err
 		}
 		if row.Status == Complete {
@@ -196,7 +197,7 @@ func (p *Plugin) retireBatch(ctx context.Context, id, lease string) (row *Connec
 			return err
 		}
 		done := db.Patch{
-			"decommissionStatus": Complete, "decommissionCompletedAt": now(),
+			"decommissionStatus": Complete, "decommissionCompletedAt": js.Now(),
 			"decommissionLeaseId": nil, "decommissionLeaseExpiresAt": nil, "decommissionRevision": db.Add(1),
 		}
 		if batch == nil {
@@ -206,7 +207,7 @@ func (p *Plugin) retireBatch(ctx context.Context, id, lease string) (row *Connec
 		if err := p.reconcileUsers(ctx, row.ProvisioningDomainID, batch.scimUserIDs); err != nil {
 			return err
 		}
-		subjects, err := findIn[SubjectRow](ctx, p.db(), "userId", batch.userIDs)
+		subjects, err := findIn[subjectRow](ctx, p.db(), "userId", batch.userIDs)
 		if err != nil {
 			return err
 		}
@@ -218,7 +219,7 @@ func (p *Plugin) retireBatch(ctx context.Context, id, lease string) (row *Connec
 		progress := db.Patch{"decommissionLeaseExpiresAt": time.Now().Add(leaseDuration), "decommissionRevision": db.Add(1)}
 		if batch.last {
 			progress = done
-			progress["decommissionCompletedAt"] = now()
+			progress["decommissionCompletedAt"] = js.Now()
 		}
 		progress["decommissionCursorUserId"] = batch.cursor()
 		progress["decommissionReconciledUserCount"] = db.Add(len(batch.userIDs))
@@ -229,8 +230,8 @@ func (p *Plugin) retireBatch(ctx context.Context, id, lease string) (row *Connec
 	return row, err
 }
 
-func (p *Plugin) updateLeased(ctx context.Context, c *ConnectionRow, lease string, set db.Patch) (*ConnectionRow, error) {
-	row, err := p.db().Update[ConnectionRow](ctx, set, db.Eq("id", c.ID), db.Eq("decommissionRevision", c.Revision),
+func (p *Plugin) updateLeased(ctx context.Context, c *connectionRow, lease string, set db.Patch) (*connectionRow, error) {
+	row, err := p.db().Update[connectionRow](ctx, set, db.Eq("id", c.ID), db.Eq("decommissionRevision", c.Revision),
 		db.Eq("decommissionStatus", Reconciling), db.Eq("decommissionLeaseId", lease))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, ErrLeaseLost

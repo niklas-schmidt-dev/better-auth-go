@@ -65,6 +65,16 @@ func TestOAuthState(t *testing.T) {
 				oauthApprove(t, srv, oauthBegin(t, browser, "/sign-in/social", "google", map[string]any{"errorCallbackURL": "/failed?source=oauth#retry"}))
 				oauthWant(t, browser.Open(t, first), failed)
 			})
+			t.Run("callback of another provider", func(t *testing.T) {
+				t.Parallel()
+				browser, callback := begin(t)
+				other := strings.Replace(callback, "/callback/google", "/callback/github", 1)
+				if other == callback {
+					t.Fatal(callback)
+				}
+				oauthWant(t, browser.Open(t, other), failed)
+				oauthWant(t, browser.Open(t, callback), "/done")
+			})
 			t.Run("works once", func(t *testing.T) {
 				t.Parallel()
 				browser, callback := begin(t)
@@ -217,10 +227,10 @@ func TestOAuthStateFormat(t *testing.T) {
 		CallbackURL: "/dashboard", NewUserURL: "/welcome", ErrorURL: "/failed", RequestSignUp: true,
 		Link:  &betterauth.OAuthLink{UserID: "u1", Email: "a@example.com", SealedSession: "sealed"},
 		State: "s", CodeVerifier: "v", Nonce: "n", ExpiresAt: time.UnixMilli(1798248336123).UTC(),
-		ServerData: map[string]any{"sso": "x"}, ClientData: map[string]any{"invite": "abc"},
+		Provider: "github", ServerData: map[string]any{"sso": "x"}, ClientData: map[string]any{"invite": "abc"},
 	}
 	const stored = `{"invite":"abc","callbackURL":"/dashboard","codeVerifier":"v","errorURL":"/failed","newUserURL":"/welcome",` +
-		`"link":{"userId":"u1","email":"a@example.com","encryptedSessionToken":"sealed"},"serverContext":{"sso":"x"},` +
+		`"link":{"userId":"u1","email":"a@example.com","encryptedSessionToken":"sealed"},"serverContext":{"sso":"x","oauthProvider":"github"},` +
 		`"expiresAt":1798248336123,"requestSignUp":true,"idTokenNonce":"n","oauthState":"s"}`
 	members := func(text string) (m map[string]any) {
 		if err := json.Unmarshal([]byte(text), &m); err != nil {
@@ -237,6 +247,10 @@ func TestOAuthStateFormat(t *testing.T) {
 	}
 	var got betterauth.OAuthState
 	if err := json.Unmarshal([]byte(stored), &got); err != nil || !reflect.DeepEqual(&got, st) {
+		t.Errorf("decoded %+v, %v", got, err)
+	}
+	// A state of the TypeScript server does not name the provider.
+	if err := json.Unmarshal([]byte(`{"callbackURL":"/","codeVerifier":"v","expiresAt":1,"serverContext":{"a":1},"oauthProvider":"x"}`), &got); err != nil || got.Provider != "" || got.ServerData["a"] != 1.0 {
 		t.Errorf("decoded %+v, %v", got, err)
 	}
 	// Serial ids are numbers in some databases.

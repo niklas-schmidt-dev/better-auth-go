@@ -14,7 +14,7 @@ type ConsentQuery struct {
 	ID string `query:"id"`
 }
 
-// UpdateConsentInput is the input of API.UpdateConsent.
+// UpdateConsentInput changes a consent of the signed-in user.
 type UpdateConsentInput struct {
 	ID     string        `json:"id"`
 	Update ConsentUpdate `json:"update"`
@@ -25,7 +25,7 @@ type ConsentUpdate struct {
 	Scopes []string `json:"scopes"`
 }
 
-// DeleteConsentInput is the input of API.DeleteConsent.
+// DeleteConsentInput names a consent of the signed-in user.
 type DeleteConsentInput struct {
 	ID string `json:"id"`
 }
@@ -52,25 +52,29 @@ func (p *Plugin) ownConsent(ctx context.Context, r *betterauth.Request, id strin
 	return c, nil
 }
 
-func (p *Plugin) getConsent(ctx context.Context, r *betterauth.Request, in *ConsentQuery) (*Consent, error) {
-	return p.ownConsent(ctx, r, in.ID)
+func (p *Plugin) getConsent(ctx context.Context, r *betterauth.Request, in *ConsentQuery) (Consent, error) {
+	c, err := p.ownConsent(ctx, r, in.ID)
+	if err != nil {
+		return Consent{}, err
+	}
+	return *c, nil
 }
 
 func (p *Plugin) listConsents(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]Consent, error) {
 	return p.Auth().DB().Find[Consent](ctx, db.Eq("userId", r.Session().User.ID))
 }
 
-func (p *Plugin) updateConsent(ctx context.Context, r *betterauth.Request, in *UpdateConsentInput) (*Consent, error) {
+func (p *Plugin) updateConsent(ctx context.Context, r *betterauth.Request, in *UpdateConsentInput) (Consent, error) {
 	c, err := p.ownConsent(ctx, r, in.ID)
 	if err != nil {
-		return nil, err
+		return Consent{}, err
 	}
 	client, err := p.Client(ctx, c.ClientID)
 	if err != nil {
-		return nil, err
+		return Consent{}, err
 	}
 	if client == nil {
-		return nil, notFound("client not found")
+		return Consent{}, notFound("client not found")
 	}
 	allowed := []string(client.Scopes)
 	if allowed == nil {
@@ -83,9 +87,13 @@ func (p *Plugin) updateConsent(ctx context.Context, r *betterauth.Request, in *U
 				owner = "null"
 			}
 		}
-		return nil, badRequest(codeInvalidRequest, "unable to provide scopes to "+owner)
+		return Consent{}, badRequest(codeInvalidRequest, "unable to provide scopes to "+owner)
 	}
-	return p.Auth().DB().Update[Consent](ctx, db.Patch{"scopes": in.Update.Scopes, "updatedAt": seconds()}, db.Eq("id", c.ID))
+	c, err = p.Auth().DB().Update[Consent](ctx, db.Patch{"scopes": in.Update.Scopes, "updatedAt": seconds()}, db.Eq("id", c.ID))
+	if err != nil {
+		return Consent{}, err
+	}
+	return *c, nil
 }
 
 func (p *Plugin) deleteConsent(ctx context.Context, r *betterauth.Request, in *DeleteConsentInput) (none betterauth.None, err error) {

@@ -40,9 +40,10 @@ frontend's host, and neither CORS nor any cookie setting is needed.
 - A reverse proxy that sends `/api` to the Go server and the rest to the
   frontend replaces the route.
 - The route adds the address of the browser to `X-Forwarded-For`, which rate
-  limits count. If a load balancer is in front of the frontend, set
-  `TRUSTED_PROXIES` of the Go server to its addresses, for example
-  `10.0.0.0/8`.
+  limits count. The Go server believes it if the frontend connects from a
+  loopback or private address. If it connects over the internet, or a load
+  balancer is in front of the frontend, set `TRUSTED_PROXIES` of the Go server
+  to the addresses of both, for example `10.0.0.0/8,203.0.113.7`.
 
 ## Two origins
 

@@ -13,8 +13,11 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/flight"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Key is a row of the table jwks.
@@ -22,8 +25,8 @@ type Key struct {
 	ID string `db:"id" json:"id"`
 	// PublicKey is a JWK as JSON.
 	PublicKey string `db:"publicKey" json:"publicKey"`
-	// PrivateKey is a JWK as JSON. Unless Keys.StorePlaintext is set, it is
-	// encrypted with the server secret and stored as a JSON string.
+	// PrivateKey is a JWK as JSON or, unless Keys.Storage is secret.Plain, its
+	// encrypted form as a JSON string.
 	PrivateKey string     `db:"privateKey" json:"-"`
 	CreatedAt  time.Time  `db:"createdAt" json:"createdAt"`
 	ExpiresAt  *time.Time `db:"expiresAt" json:"expiresAt"`
@@ -113,7 +116,7 @@ func (k *keyring) all(ctx context.Context, fresh bool) ([]Key, error) {
 		// be committed.
 		return k.load(ctx)
 	}
-	return shared(ctx, &k.flight, "load", func(ctx context.Context) ([]Key, error) {
+	return flight.Do(ctx, &k.flight, "load", func(ctx context.Context) ([]Key, error) {
 		started := time.Now()
 		rows, err := k.load(ctx)
 		if err == nil {
@@ -133,24 +136,6 @@ func (k *keyring) forget() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.rows, k.loadedAt = nil, time.Time{}
-}
-
-// shared runs f once for concurrent callers. It outlives a caller that gives up.
-func shared[T any](ctx context.Context, g *singleflight.Group, key string, f func(ctx context.Context) (T, error)) (T, error) {
-	detached := context.WithoutCancel(ctx)
-	result := g.DoChan(key, func() (any, error) {
-		return f(detached)
-	})
-	var zero T
-	select {
-	case <-ctx.Done():
-		return zero, context.Cause(ctx)
-	case r := <-result:
-		if r.Err != nil {
-			return zero, r.Err
-		}
-		return r.Val.(T), nil
-	}
 }
 
 // byID returns the key with the id, or nil.
@@ -263,7 +248,7 @@ func (k *keyring) signing(ctx context.Context, sel KeySelector) (*jose.Key, erro
 			return nil, err
 		}
 	}
-	return k.private(row)
+	return k.private(ctx, row)
 }
 
 func (k *keyring) pinned(ctx context.Context, sel KeySelector) (*jose.Key, error) {
@@ -286,7 +271,7 @@ func (k *keyring) pinned(ctx context.Context, sel KeySelector) (*jose.Key, error
 	if !row.live(time.Now()) {
 		return nil, fmt.Errorf("jwt: key %q has expired and is not replaced, since it was asked for by id", sel.ID)
 	}
-	return k.private(row)
+	return k.private(ctx, row)
 }
 
 // unconfigured looks for a key whose algorithm the configuration does not name.
@@ -300,7 +285,7 @@ func (k *keyring) unconfigured(ctx context.Context, alg jose.Algorithm) (*jose.K
 		return nil, err
 	}
 	if row != nil {
-		return k.private(row)
+		return k.private(ctx, row)
 	}
 	additional := make([]string, len(k.config.Additional))
 	for i, p := range k.config.Additional {
@@ -353,7 +338,7 @@ func (k *keyring) create(ctx context.Context, pair KeyPair, sel KeySelector) (*K
 	if k.config.Store != nil { // which may depend on the request
 		return k.insert(ctx, pair)
 	}
-	return shared(ctx, &k.flight, "create "+string(pair.Algorithm), func(ctx context.Context) (*Key, error) {
+	return flight.Do(ctx, &k.flight, "create "+string(pair.Algorithm), func(ctx context.Context) (*Key, error) {
 		rows, err := k.load(ctx)
 		if err != nil {
 			return nil, err
@@ -370,7 +355,7 @@ func (k *keyring) insert(ctx context.Context, pair KeyPair) (*Key, error) {
 	if k.config.Store != nil && !canCreate {
 		return nil, fmt.Errorf("%w: Keys.Store has no key that can sign and does not implement KeyCreator", ErrKeyNotFound)
 	}
-	row, err := k.generate(pair)
+	row, err := k.generate(ctx, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +375,7 @@ func (k *keyring) insert(ctx context.Context, pair KeyPair) (*Key, error) {
 }
 
 // generate returns a new key in the form it is stored in.
-func (k *keyring) generate(pair KeyPair) (*Key, error) {
+func (k *keyring) generate(ctx context.Context, pair KeyPair) (*Key, error) {
 	var key *jose.Key
 	var err error
 	if pair.RSABits != 0 && (pair.Algorithm == jose.RS256 || pair.Algorithm == jose.PS256) {
@@ -415,8 +400,12 @@ func (k *keyring) generate(pair KeyPair) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !k.config.StorePlaintext {
-		if sealed, err = jsonx.Marshal(k.auth.Keys().Encrypt(string(sealed))); err != nil {
+	if !k.plain() {
+		encrypted, err := k.config.Storage.Seal(ctx, k.auth.Keys(), string(sealed))
+		if err != nil {
+			return nil, err
+		}
+		if sealed, err = jsonx.Marshal(encrypted); err != nil {
 			return nil, err
 		}
 	}
@@ -424,7 +413,7 @@ func (k *keyring) generate(pair KeyPair) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC().Truncate(time.Millisecond)
+	now := js.Now()
 	row := &Key{PublicKey: string(text), PrivateKey: string(sealed), CreatedAt: now, Algorithm: pair.Algorithm, Curve: public.Curve}
 	if k.config.RotationInterval > 0 {
 		expires := now.Add(k.config.RotationInterval)
@@ -432,6 +421,8 @@ func (k *keyring) generate(pair KeyPair) (*Key, error) {
 	}
 	return row, nil
 }
+
+func (k *keyring) plain() bool { return k.config.Storage == secret.Storage(secret.Plain) }
 
 // public returns the verification key of a row.
 func (k *keyring) public(row *Key) (*jose.Key, error) {
@@ -469,7 +460,7 @@ func (k *keyring) entry(row *Key) (*importedKey, error) {
 }
 
 // private returns the signing key of a row.
-func (k *keyring) private(row *Key) (*jose.Key, error) {
+func (k *keyring) private(ctx context.Context, row *Key) (*jose.Key, error) {
 	entry, err := k.entry(row)
 	if err != nil {
 		return nil, err
@@ -482,12 +473,12 @@ func (k *keyring) private(row *Key) (*jose.Key, error) {
 	}
 
 	text := row.PrivateKey
-	if !k.config.StorePlaintext {
+	if !k.plain() {
 		var ciphertext string
 		if err := jsonx.Unmarshal([]byte(text), &ciphertext); err != nil {
-			return nil, fmt.Errorf("jwt: the private key %s is not encrypted; set Keys.StorePlaintext or remove it", row.ID)
+			return nil, fmt.Errorf("jwt: the private key %s is not encrypted; set Keys.Storage to secret.Plain or remove it", row.ID)
 		}
-		if text, err = k.auth.Keys().Decrypt(ciphertext); err != nil {
+		if text, err = k.config.Storage.Open(ctx, k.auth.Keys(), ciphertext); err != nil {
 			return nil, fmt.Errorf("jwt: decrypt the private key %s: it was encrypted with another secret; restore that or remove the key: %w", row.ID, err)
 		}
 	}

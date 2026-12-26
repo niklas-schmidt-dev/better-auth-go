@@ -8,11 +8,13 @@
 //
 // The method is in a cookie that scripts can read: "email", "passkey",
 // "magic-link", the id of a social provider and so on. With Config.StoreInDatabase
-// it is also a column of the user, see [Of].
+// it is also a column of the user, see [Method].
 package lastloginmethod
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -26,13 +28,13 @@ type Config struct {
 	// default is "better-auth.last_used_login_method", which the JavaScript
 	// client looks for.
 	CookieName string
-	MaxAge     time.Duration // default 30 days
-	// Method names the method of a sign-in in place of the plugin. It returns ""
-	// to leave that to the plugin.
-	Method func(r *betterauth.Request) string
+	ExpiresIn  time.Duration // of the cookie, default 30 days
+	// ResolveMethod names the method of a sign-in in place of the plugin. It returns
+	// "" to leave that to the plugin. An error is logged and has the same effect.
+	ResolveMethod func(ctx context.Context) (string, error)
 	// AllowCookie decides whether the cookie may be set, for example depending on
 	// consent. An error counts as a refusal and is logged.
-	AllowCookie func(ctx context.Context, r *betterauth.Request, method string) (bool, error)
+	AllowCookie func(ctx context.Context, method string) (bool, error)
 	// StoreInDatabase also stores the method in the column lastLoginMethod of the
 	// user, which betterauth.Config.User.Table can rename.
 	StoreInDatabase bool
@@ -40,8 +42,8 @@ type Config struct {
 
 const column = "lastLoginMethod"
 
-// Of returns the method in the database, or "" if there is none.
-func Of(u *betterauth.User) string { s, _ := u.Extra[column].(string); return s }
+// Method returns the method in the database, or "" if there is none.
+func Method(u *betterauth.User) string { s, _ := u.Extra[column].(string); return s }
 
 // Plugin is the last-login-method plugin. Create it with [New].
 type Plugin struct {
@@ -52,12 +54,8 @@ type Plugin struct {
 
 // New returns the plugin. A value belongs to one server.
 func New(c Config) *Plugin {
-	if c.CookieName == "" {
-		c.CookieName = "better-auth.last_used_login_method"
-	}
-	if c.MaxAge == 0 {
-		c.MaxAge = 30 * 24 * time.Hour
-	}
+	c.CookieName = cmp.Or(c.CookieName, "better-auth.last_used_login_method")
+	c.ExpiresIn = cmp.Or(c.ExpiresIn, 30*24*time.Hour)
 	return &Plugin{config: c}
 }
 
@@ -66,6 +64,9 @@ func (*Plugin) ID() string { return "last-login-method" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
+	if p.config.ExpiresIn < 0 {
+		return errors.New("ExpiresIn must be positive")
+	}
 	reg.After(betterauth.Always, p.setCookie)
 	hooks := betterauth.DatabaseHooks{Session: betterauth.Hooks[betterauth.Session]{AfterCreate: p.record}}
 	if p.config.StoreInDatabase {
@@ -82,8 +83,11 @@ type methodKey struct{}
 
 // method returns the method of the write that ctx belongs to, or "".
 func (p *Plugin) method(ctx context.Context, r *betterauth.Request) string {
-	if p.config.Method != nil {
-		if m := p.config.Method(r); m != "" {
+	if p.config.ResolveMethod != nil {
+		m, err := p.config.ResolveMethod(ctx)
+		if err != nil {
+			p.Auth().Logger().ErrorContext(ctx, "failed to resolve the login method", "error", err)
+		} else if m != "" {
 			return m
 		}
 	}
@@ -119,14 +123,14 @@ func (p *Plugin) method(ctx context.Context, r *betterauth.Request) string {
 // setCookie runs after every endpoint. The session cookie tells whether it has
 // signed somebody in.
 func (p *Plugin) setCookie(ctx context.Context, r *betterauth.Request) error {
-	method := p.method(ctx, r) // only what Config.Method says, since ctx belongs to no write
+	method := p.method(ctx, r) // only what Config.ResolveMethod says, since ctx belongs to no write
 	if recorded, ok := r.Value(methodKey{}).(string); ok && method == "" {
 		method = recorded
 	}
 	if method == "" {
 		return nil
 	}
-	c := r.NewCookie("session_token", p.config.MaxAge)
+	c := r.NewCookie("session_token", p.config.ExpiresIn)
 	started := false
 	for _, line := range r.ResponseHeader()["Set-Cookie"] {
 		started = started || strings.Contains(line, c.Name)
@@ -135,7 +139,7 @@ func (p *Plugin) setCookie(ctx context.Context, r *betterauth.Request) error {
 		return nil
 	}
 	if p.config.AllowCookie != nil {
-		ok, err := p.config.AllowCookie(ctx, r, method)
+		ok, err := p.config.AllowCookie(ctx, method)
 		if err != nil {
 			p.Auth().Logger().ErrorContext(ctx, "the check whether the last login method may be stored failed", "error", err)
 		}
@@ -143,7 +147,7 @@ func (p *Plugin) setCookie(ctx context.Context, r *betterauth.Request) error {
 			return nil
 		}
 	}
-	c.Name, c.Value, c.MaxAge, c.HTTPOnly = p.config.CookieName, method, p.config.MaxAge, false
+	c.Name, c.Value, c.MaxAge, c.HTTPOnly = p.config.CookieName, method, p.config.ExpiresIn, false
 	return r.SetCookie(c)
 }
 

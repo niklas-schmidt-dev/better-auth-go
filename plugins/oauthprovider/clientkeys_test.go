@@ -180,7 +180,7 @@ func discover(tb testing.TB, change func(d *oauthprovider.ClientDiscovery), conf
 	x.d = &oauthprovider.ClientDiscovery{
 		ID:      "test-discovery",
 		Matches: func(id string) bool { return strings.HasPrefix(id, "https://") },
-		Resolve: func(_ context.Context, _ *betterauth.Request, _ string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
+		Resolve: func(_ context.Context, _ string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
 			return existing, nil
 		},
 		Transport: &x.host,
@@ -273,8 +273,8 @@ func TestKeysURI(t *testing.T) {
 	var allow func() (bool, error)
 	var asked [][2]string
 	x := discover(t, func(d *oauthprovider.ClientDiscovery) {
-		d.AllowKeysURI = func(_ context.Context, clientID, uri string) (bool, error) {
-			asked = append(asked, [2]string{clientID, uri})
+		d.AllowKeysURI = func(_ context.Context, k oauthprovider.ClientKeysURI) (bool, error) {
+			asked = append(asked, [2]string{k.ClientID, k.URI})
 			return allow()
 		}
 	})
@@ -373,11 +373,11 @@ func TestKeyFetchSharing(t *testing.T) {
 				x := &fixture{t: t, old: newSigner(t, "old"), new: newSigner(t, "new")}
 				x.discovered = discover(t, func(d *oauthprovider.ClientDiscovery) {
 					resolve := d.Resolve
-					d.Resolve = func(ctx context.Context, r *betterauth.Request, id string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
+					d.Resolve = func(ctx context.Context, id string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
 						if x.gather.Load() {
 							time.Sleep(time.Millisecond)
 						}
-						return resolve(ctx, r, id, existing)
+						return resolve(ctx, id, existing)
 					}
 				})
 				var mu sync.Mutex

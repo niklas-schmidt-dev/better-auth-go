@@ -9,7 +9,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
 )
 
-// SendOTPInput is the input of API.SendOTP. The body may be missing.
+// SendOTPInput is the input of [API.SendOTP]. The body may be missing.
 type SendOTPInput struct {
 	_ struct{} `check:"optional"`
 	// TrustDevice has no effect here. It belongs to the verification.
@@ -39,53 +39,54 @@ func (p *Plugin) sendOTP(ctx context.Context, r *betterauth.Request, _ *SendOTPI
 	return betterauth.StatusResult{Status: true}, nil
 }
 
-func (p *Plugin) verifyOTP(ctx context.Context, r *betterauth.Request, in *VerifyInput) (*VerifyResult, error) {
+func (p *Plugin) verifyOTP(ctx context.Context, r *betterauth.Request, in *VerifyInput) (VerifyResult, error) {
 	v, err := p.identify(ctx, r)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
-	// Users who only get messages have no row, and their guesses are limited by
-	// the attempts of a code alone.
-	var f *Factor
+	var f *Factor // what counts wrong guesses, or nil
 	if v.signingIn() {
-		if f, err = p.factor(ctx, v.user.ID); err != nil {
-			return nil, err
+		if f, err = p.factor(ctx, v.user.ID); f == nil && err == nil {
+			f, err = p.counter(ctx, v.user.ID)
+		}
+		if err != nil {
+			return VerifyResult{}, err
 		}
 	}
 	if f != nil {
 		if err := p.checkLock(ctx, f); err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
 	}
 	switch err := p.codes.Spend(ctx, codeFor(v.key()), in.Code); {
 	case errors.Is(err, otp.ErrNotFound), errors.Is(err, otp.ErrExpired), errors.Is(err, otp.ErrTaken):
-		return nil, ErrOTPExpired.WithStatus(http.StatusBadRequest)
+		return VerifyResult{}, ErrCodeExpired.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrTooManyAttempts):
-		return nil, ErrTooManyAttempts.WithStatus(http.StatusBadRequest)
+		return VerifyResult{}, ErrTooManyAttempts.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrWrong):
-		if f != nil {
-			if err := p.countFailure(ctx, f); err != nil {
-				return nil, err
+		if v.signingIn() {
+			if err := p.countFailure(ctx, v.user.ID, f); err != nil {
+				return VerifyResult{}, err
 			}
 		}
-		return nil, ErrInvalidCode.WithStatus(http.StatusUnauthorized)
+		return VerifyResult{}, ErrInvalidCode.WithStatus(http.StatusUnauthorized)
 	case err != nil:
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if f != nil {
 		if err := p.unlock(ctx, f); err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
 	}
 	if Enabled(v.user) {
 		return v.finish(ctx, in.TrustDevice)
 	}
 	if v.signingIn() { // turned off since the sign-in began
-		return nil, betterauth.ErrFailedToCreateSession.WithStatus(http.StatusBadRequest)
+		return VerifyResult{}, betterauth.ErrFailedToCreateSession.WithStatus(http.StatusBadRequest)
 	}
 	s, err := p.setEnabled(ctx, r, &betterauth.SessionUser{Session: *v.session, User: *v.user}, true, nil)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
-	return &VerifyResult{Token: s.Session.Token, User: p.Auth().PublicUser(&s.User)}, nil
+	return VerifyResult{Token: s.Session.Token, User: p.Auth().PublicUser(&s.User)}, nil
 }

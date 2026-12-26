@@ -7,10 +7,10 @@ func Naver(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "naver",
 		name: "Naver",
-		endpoints: Endpoints{
-			Authorization: "https://nid.naver.com/oauth2.0/authorize",
-			Token:         "https://nid.naver.com/oauth2.0/token",
-			UserInfo:      "https://openapi.naver.com/v1/nid/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://nid.naver.com/oauth2.0/authorize",
+			TokenURL:         "https://nid.naver.com/oauth2.0/token",
+			UserInfoURL:      "https://openapi.naver.com/v1/nid/me",
 		},
 		scopes:  []string{"profile", "email"},
 		subject: id("response", "id"),

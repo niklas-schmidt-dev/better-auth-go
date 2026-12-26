@@ -103,7 +103,7 @@ func basic(id, secret string) betterauthtest.RequestOption {
 }
 
 // client creates one that needs no consent.
-func (e *env) client(tb testing.TB, change func(in *oauthprovider.AdminCreateClientInput)) *oauthprovider.ClientInfo {
+func (e *env) client(tb testing.TB, change func(in *oauthprovider.AdminCreateClientInput)) oauthprovider.ClientInfo {
 	tb.Helper()
 	in := oauthprovider.AdminCreateClientInput{}
 	in.RedirectURIs, in.SkipConsent = []string{callback}, ptr(true)

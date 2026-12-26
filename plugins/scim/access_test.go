@@ -214,7 +214,7 @@ func TestProjectionFails(t *testing.T) {
 	checkMembers(t, f.get(t, "/Groups/"+group), object{"displayName": "Team"})
 }
 
-func decommission(t testing.TB, f *fixture, connection, domain string) *scim.DecommissionResult {
+func decommission(t testing.TB, f *fixture, connection, domain string) scim.DecommissionResult {
 	t.Helper()
 	res, err := f.scim.API.Decommission.Call(t.Context(), scim.DecommissionInput{ConnectionID: connection, ProvisioningDomainID: domain})
 	if err != nil {
@@ -385,7 +385,7 @@ func TestReconcileInBatches(t *testing.T) {
 	f := start(t, scim.Config{Projection: scim.Projection{Reconcile: app.reconcile}})
 	ids := f.domain(t, "workforce", "acme", 51)
 	res, err := f.scim.API.Reconcile.Call(t.Context(), scim.ReconcileInput{ProvisioningDomainID: " acme "})
-	if err != nil || *res != (scim.ReconcileResult{ProvisioningDomainID: "acme", ReconciledUsers: 51, Batches: 2}) {
+	if err != nil || res != (scim.ReconcileResult{ProvisioningDomainID: "acme", ReconciledUsers: 51, Batches: 2}) {
 		t.Errorf("got %+v, %v", res, err)
 	}
 	if got := app.users(); !slices.Equal(got, ids) {
@@ -455,7 +455,7 @@ func TestLeaseWhileCallbacksRun(t *testing.T) {
 			}
 			return nil
 		})
-		done := make(chan *scim.DecommissionResult)
+		done := make(chan scim.DecommissionResult)
 		go func() { done <- decommission(t, f, "workforce", "") }()
 		synctest.Wait()
 		trace.set(nil)
@@ -487,7 +487,7 @@ func TestTakeoverWaits(t *testing.T) {
 	}}}))
 	f.get(t, "/Users")
 	f.domain(t, "workforce", "workforce", 1)
-	results := make(chan *scim.DecommissionResult, 2)
+	results := make(chan scim.DecommissionResult, 2)
 	go func() { results <- decommission(t, f, "workforce", "") }()
 	<-started
 	// The lease looks expired to the second process.

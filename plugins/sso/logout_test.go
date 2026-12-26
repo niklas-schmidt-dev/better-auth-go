@@ -237,7 +237,7 @@ func TestLogoutPrincipal(t *testing.T) {
 	t.Parallel()
 	var selected string
 	c := singleLogout
-	c.ResolveUser = func(context.Context, *sso.Identity) (sso.Resolution, error) {
+	c.ResolveUser = func(context.Context, sso.Identity) (sso.Resolution, error) {
 		return sso.Resolution{UserID: selected}, nil
 	}
 	s := withSAML(t, c, nil)

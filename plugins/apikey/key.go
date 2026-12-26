@@ -1,8 +1,6 @@
 package apikey
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"time"
@@ -23,8 +21,7 @@ type Key struct {
 	// ReferenceID is the user or organization that owns the key.
 	ReferenceID string  `db:"referenceId,index,readonly" json:"referenceId"`
 	Prefix      *string `db:"prefix,readonly" json:"prefix"`
-	// Hash is what is stored of the secret, or the secret itself with
-	// Config.DisableHashing.
+	// Hash is the secret in the form of [Kind.Storage].
 	Hash string `db:"key,index,readonly" json:"-"`
 
 	// Remaining counts how many more times the key can be used. Every
@@ -196,10 +193,4 @@ func unmarshalKey(text string) *Key {
 	}
 	k.Metadata = unwrapMetadata(k.Metadata)
 	return &k
-}
-
-// hash returns the stored form of a key.
-func hash(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
 }

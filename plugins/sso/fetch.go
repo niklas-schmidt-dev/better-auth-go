@@ -108,7 +108,7 @@ func checkAddress(ctx context.Context, address string) error {
 	if err != nil {
 		host = address
 	}
-	if ip, err := netip.ParseAddr(host); err == nil && netx.ClassifyAddr(ip.WithZone("")) == netx.HostPublic {
+	if ip, err := netip.ParseAddr(host); err == nil && netx.IsPublicAddr(ip) {
 		return nil
 	}
 	return &DiscoveryError{Code: DiscoveryPrivateHost, Message: fmt.Sprintf(

@@ -48,7 +48,8 @@ func TestClassify(t *testing.T) {
 		{"mattn busy", mattnError{5, 0, "database is locked"}, sqldb.Busy},
 		{"mattn check", mattnError{19, 275, "CHECK constraint failed: x"}, sqldb.Permanent},
 		{"message only", errors.New("sqlite: UNIQUE constraint failed: user.email"), sqldb.Unique},
-		{"other", errors.New("no such table: user"), sqldb.Permanent},
+		{"missing table", errors.New("SQL logic error: no such table: user (1)"), sqldb.NoTable},
+		{"other", errors.New("near \"x\": syntax error"), sqldb.Permanent},
 	} {
 		if got := (dialect{}).Classify(tt.err); got != tt.want {
 			t.Errorf("%s: %d, want %d", tt.name, got, tt.want)

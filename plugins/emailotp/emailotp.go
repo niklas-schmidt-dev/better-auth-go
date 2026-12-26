@@ -19,12 +19,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Purpose is what a code is for.
@@ -47,13 +47,14 @@ type Config struct {
 
 	Digits    int           // of a code, default 6
 	ExpiresIn time.Duration // default 5 minutes
-	// Generate replaces the random codes. For "" one is generated.
-	Generate func(ctx context.Context, email string, purpose Purpose) (string, error)
+	// GenerateCode replaces the random codes. For "" one is generated.
+	GenerateCode func(ctx context.Context, r CodeRequest) (string, error)
 	// MaxAttempts is the number of wrong guesses after which a code is void, 3 by
-	// default.
+	// default. A negative number refuses every code.
 	MaxAttempts int
-	// Storage is how codes are stored. The zero value keeps them as they are.
-	Storage Storage
+	// Storage is how codes are stored, by default secret.Plain. Hashed codes cannot
+	// be read again, see Reuse and [API.GetCode].
+	Storage secret.Storage
 	// Reuse sends the current code again, and extends its life, instead of
 	// replacing it. It has no effect if codes are hashed.
 	Reuse bool
@@ -70,10 +71,14 @@ type Config struct {
 	AllowEmailChange   bool
 	VerifyCurrentEmail bool
 
-	// RateLimitMax requests per RateLimitWindow are allowed for each endpoint, 3
-	// per minute by default.
-	RateLimitMax    int
-	RateLimitWindow time.Duration
+	// RateLimit is the limit of each endpoint, 3 requests per minute by default.
+	RateLimit betterauth.RateLimitRule
+}
+
+// CodeRequest is what Config.GenerateCode makes a code for.
+type CodeRequest struct {
+	Email   string
+	Purpose Purpose
 }
 
 // Mail is a request to mail a code.
@@ -83,24 +88,10 @@ type Mail struct {
 	Purpose Purpose
 }
 
-// Storage is the form in which codes are stored. At most one of the forms may be
-// chosen. Codes that are hashed cannot be read again, see Config.Reuse and
-// API.GetCode.
-type Storage struct {
-	// Hashed stores the SHA-256 hash.
-	Hashed bool
-	// Encrypted encrypts with the server secret.
-	Encrypted bool
-	// Hash is a custom one-way function.
-	Hash func(ctx context.Context, code string) (string, error)
-	// Encrypt and Decrypt are a custom cipher.
-	Encrypt, Decrypt func(ctx context.Context, value string) (string, error)
-}
-
 // Errors of this plugin.
 var (
-	ErrExpired         = betterauth.NewError("OTP_EXPIRED", "OTP expired")
-	ErrInvalid         = betterauth.NewError("INVALID_OTP", "Invalid OTP")
+	ErrCodeExpired     = betterauth.NewError("OTP_EXPIRED", "OTP expired")
+	ErrInvalidCode     = betterauth.NewError("INVALID_OTP", "Invalid OTP")
 	ErrTooManyAttempts = betterauth.NewError("TOO_MANY_ATTEMPTS", "Too many attempts")
 )
 
@@ -118,7 +109,7 @@ type API struct {
 	// for the request it is meant for, a wrong one counts as an attempt.
 	CheckCode *betterauth.Endpoint[CheckCodeInput, betterauth.SuccessResult]
 	// VerifyEmail is the operation verifyEmailOTP.
-	VerifyEmail *betterauth.Endpoint[VerifyEmailInput, *VerifyEmailResult]
+	VerifyEmail *betterauth.Endpoint[VerifyEmailInput, VerifyEmailResult]
 	// SignIn is the operation signInEmailOTP.
 	SignIn *betterauth.Endpoint[SignInInput, betterauth.SignInResult]
 	// RequestPasswordReset is the operation requestPasswordResetEmailOTP.
@@ -152,8 +143,11 @@ func New(c Config) *Plugin {
 	c.Digits = cmp.Or(c.Digits, 6)
 	c.ExpiresIn = cmp.Or(c.ExpiresIn, 5*time.Minute)
 	c.MaxAttempts = cmp.Or(c.MaxAttempts, 3)
-	c.RateLimitMax = cmp.Or(c.RateLimitMax, 3)
-	c.RateLimitWindow = cmp.Or(c.RateLimitWindow, time.Minute)
+	c.RateLimit.Max = cmp.Or(c.RateLimit.Max, 3)
+	c.RateLimit.Window = cmp.Or(c.RateLimit.Window, time.Minute)
+	if c.Storage == nil {
+		c.Storage = secret.Plain
+	}
 	p := &Plugin{config: c}
 	post := []string{http.MethodPost}
 	signedIn := []betterauth.Middleware{betterauth.NeedStoredSession}
@@ -213,19 +207,16 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.Digits < 0 {
 		return errors.New("Digits must not be negative")
 	}
-	p.codes = otp.Codes{Auth: p.Auth(), Storage: otp.Storage(p.config.Storage), ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
-	if err := p.codes.Storage.Validate(); err != nil {
-		return err
-	}
+	p.codes = otp.Codes{Auth: p.Auth(), Storage: p.config.Storage, ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
 	if p.config.OverrideEmailVerification {
 		if send := &reg.Config().EmailVerification.Send; *send == nil {
 			*send = p.sendInsteadOfLink
 		}
 	} else if p.config.SendOnSignUp {
-		reg.After(func(r *betterauth.Request) bool { return strings.HasPrefix(r.Path, "/sign-up") }, p.sendAfterSignUp)
+		reg.After(betterauth.PathPrefix("/sign-up"), p.sendAfterSignUp)
 	}
 	reg.Endpoints(&p.API)
-	reg.RateLimit(betterauth.Paths("/email-otp/**", "/sign-in/email-otp", "/forget-password/email-otp"), betterauth.RateLimitRule{Window: p.config.RateLimitWindow, Max: p.config.RateLimitMax})
-	reg.Errors(ErrExpired, ErrInvalid, ErrTooManyAttempts)
+	reg.RateLimit(betterauth.Paths("/email-otp/**", "/sign-in/email-otp", "/forget-password/email-otp"), p.config.RateLimit)
+	reg.Errors(ErrCodeExpired, ErrInvalidCode, ErrTooManyAttempts)
 	return nil
 }

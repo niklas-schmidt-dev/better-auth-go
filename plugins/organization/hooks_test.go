@@ -73,7 +73,7 @@ func TestHooksRun(t *testing.T) {
 	}
 	o := a.create(t, a.owner, "acme")
 	want("before create organization", "before add member", "before create team", "after add member", "after create team", "after create organization")
-	call(t, a.org.API.UpdateOrganization, a.owner, organization.UpdateOrganizationInput{Data: organization.OrganizationUpdate{Name: new("x")}})
+	call(t, a.org.API.Update, a.owner, organization.UpdateInput{Data: organization.Changes{Name: new("x")}})
 	want("before update organization", "after update organization")
 	bob, carol := a.person(t, "bob@example.com"), a.person(t, "carol@example.com")
 	m := a.join(t, o.ID, bob, "member")
@@ -82,13 +82,13 @@ func TestHooksRun(t *testing.T) {
 	want("before update role", "after update role")
 	team := a.team(t, a.owner, "Team")
 	want("before create team", "after create team")
-	call(t, a.org.API.UpdateTeam, a.owner, organization.UpdateTeamInput{TeamID: team.ID, Data: organization.TeamUpdate{Name: new("y")}})
+	call(t, a.org.API.UpdateTeam, a.owner, organization.UpdateTeamInput{TeamID: team.ID, Data: organization.TeamChanges{Name: new("y")}})
 	want("before update team", "after update team")
 	a.addToTeam(t, team.ID, bob)
 	want("before add team member", "after add team member")
 	call(t, a.org.API.RemoveTeamMember, a.owner, organization.TeamMemberInput{TeamID: team.ID, UserID: bob.ID})
 	want("before remove team member", "after remove team member")
-	call(t, a.org.API.RemoveTeam, a.owner, organization.RemoveTeamInput{TeamID: team.ID})
+	call(t, a.org.API.DeleteTeam, a.owner, organization.DeleteTeamInput{TeamID: team.ID})
 	want("before delete team", "after delete team")
 	call(t, a.org.API.RemoveMember, a.owner, organization.RemoveMemberInput{MemberIDOrEmail: m.ID})
 	want("before remove member", "after remove member")
@@ -143,23 +143,23 @@ func TestHooksChangeData(t *testing.T) {
 	if o.Name != "changed-name" || o.Metadata["hookCalled"] != true {
 		t.Errorf("created %+v", o)
 	}
-	if got := call(t, a.org.API.UpdateOrganization, a.owner, organization.UpdateOrganizationInput{Data: organization.OrganizationUpdate{Name: new("New")}}); got.Name != "New!" {
+	if got := call(t, a.org.API.Update, a.owner, organization.UpdateInput{Data: organization.Changes{Name: new("New")}}); got.Name != "New!" {
 		t.Errorf("updated to %q", got.Name)
 	}
 	bob := a.person(t, "bob@example.com")
 	m := a.join(t, o.ID, bob, "member")
-	if got := call(t, a.org.API.GetActiveMember, bob, betterauth.None{}); got.Role != "changed-role" {
+	if got := call(t, a.org.API.ActiveMember, bob, betterauth.None{}); got.Role != "changed-role" {
 		t.Errorf("role %q", got.Role)
 	}
 	if got := call(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: m.ID, Role: []string{"admin"}}); got.Role != "from-hook" {
 		t.Errorf("role %q", got.Role)
 	}
-	teams := call(t, a.org.API.ListOrganizationTeams, a.owner, organization.ListOrganizationTeamsInput{})
+	teams := call(t, a.org.API.ListTeams, a.owner, organization.ListTeamsInput{})
 	if len(teams) != 1 || teams[0].ID != "custom-changed-name" || teams[0].Name != "changed changed-name" {
 		t.Errorf("teams %+v", teams)
 	}
 	team := a.team(t, a.owner, "Sales")
-	if got := call(t, a.org.API.UpdateTeam, a.owner, organization.UpdateTeamInput{TeamID: team.ID, Data: organization.TeamUpdate{Name: new("Marketing")}}); got.Name != "changed Sales to Marketing" {
+	if got := call(t, a.org.API.UpdateTeam, a.owner, organization.UpdateTeamInput{TeamID: team.ID, Data: organization.TeamChanges{Name: new("Marketing")}}); got.Name != "changed Sales to Marketing" {
 		t.Errorf("updated to %q", got.Name)
 	}
 	if i := a.invite(t, a.owner, "carol@example.com", nil, "member"); i.ID != "custom-invitation-id" {
@@ -179,7 +179,7 @@ func TestHooksRefuse(t *testing.T) {
 		t.Run("create/"+name, func(t *testing.T) {
 			t.Parallel()
 			a := start(t, organization.Config{Teams: organization.Teams{Enabled: true}, Hooks: hooks})
-			refused(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "x", Slug: "x"}, http.StatusBadRequest, refusal)
+			refused(t, a.org.API.Create, a.owner, organization.CreateInput{Name: "x", Slug: "x"}, http.StatusBadRequest, refusal)
 			if n := a.count[organization.Organization](t) + a.count[organization.Member](t) + a.count[organization.Team](t); n != 0 {
 				t.Errorf("%d rows are left", n)
 			}
@@ -192,7 +192,7 @@ func TestHooksRefuse(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{Hooks: organization.Hooks{BeforeDeleteOrganization: always[organization.OrganizationEvent](refusal)}})
 		o := a.create(t, a.owner, "kept")
-		refused(t, a.org.API.DeleteOrganization, a.owner, organization.DeleteOrganizationInput{OrganizationID: o.ID}, http.StatusBadRequest, refusal)
+		refused(t, a.org.API.Delete, a.owner, organization.DeleteInput{OrganizationID: o.ID}, http.StatusBadRequest, refusal)
 		if id, _ := a.active(t, a.owner); id != o.ID {
 			t.Error("the organization is not active any more")
 		}
@@ -200,7 +200,7 @@ func TestHooksRefuse(t *testing.T) {
 	t.Run("after", func(t *testing.T) {
 		t.Parallel()
 		a := start(t, organization.Config{Hooks: organization.Hooks{AfterCreateOrganization: always[organization.OrganizationEvent](refusal)}})
-		refused(t, a.org.API.CreateOrganization, a.owner, organization.CreateOrganizationInput{Name: "x", Slug: "x"}, http.StatusBadRequest, refusal)
+		refused(t, a.org.API.Create, a.owner, organization.CreateInput{Name: "x", Slug: "x"}, http.StatusBadRequest, refusal)
 		if a.count[organization.Organization](t) != 1 {
 			t.Error("an after hook has undone the operation")
 		}
@@ -246,7 +246,7 @@ func TestDeletionRollsBack(t *testing.T) {
 	}
 	before := rows()
 	fail = "invitation"
-	if _, err := a.org.API.DeleteOrganization.Call(t.Context(), organization.DeleteOrganizationInput{OrganizationID: o.ID}, as(a.owner)...); !errors.Is(err, broken) {
+	if _, err := a.org.API.Delete.Call(t.Context(), organization.DeleteInput{OrganizationID: o.ID}, as(a.owner)...); !errors.Is(err, broken) {
 		t.Errorf("deleting the organization: %v", err)
 	}
 	fail = "teamMember"
@@ -317,7 +317,7 @@ func TestCreateInUserHook(t *testing.T) {
 				if _, err := auth.Users.Get(ctx, u.ID); err != nil {
 					return err
 				}
-				_, err := p.API.CreateOrganization.Call(ctx, organization.CreateOrganizationInput{Name: u.Email + "'s Organization", Slug: slug(u), UserID: u.ID})
+				_, err := p.API.Create.Call(ctx, organization.CreateInput{Name: u.Email + "'s Organization", Slug: slug(u), UserID: u.ID})
 				return err
 			},
 		}

@@ -246,3 +246,21 @@ func TestInvalidEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutePath(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, path, base, want string }{
+		{"base path", "/api/auth/sign-in", "http://localhost:3000/api/auth", "/sign-in"},
+		{"base path with trailing slash", "/api/auth/sign-in", "http://localhost:3000/api/auth/", "/sign-in"},
+		{"the base path itself", "/api/auth", "http://localhost:3000/api/auth", "/"},
+		{"root", "/sign-in/", "http://localhost:3000", "/sign-in"},
+		{"only a string prefix", "/api/authevil/x", "http://localhost:3000/api/auth", "/api/authevil/x"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := betterauth.RoutePath(c.path, c.base); got != c.want {
+				t.Errorf("the path of %s below %s is %q, want %q", c.path, c.base, got, c.want)
+			}
+		})
+	}
+}

@@ -2,21 +2,22 @@
 //
 //	names := username.New(username.Config{MinLength: 5})
 //	auth, err := betterauth.New(ctx, betterauth.Config{
-//		EmailPassword: betterauth.EmailPassword{Enabled: true},
+//		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true},
 //		Plugins:       []betterauth.Plugin{names},
 //		...
 //	})
 //
 // Users choose their name at sign-up or later with /update-user, both of which
 // take the members username and displayUsername. The username is stored in lower
-// case and is unique, the display username keeps the spelling. [Of] and
-// [Display] read them from a user.
+// case and is unique, the display username keeps the spelling. [Username] and
+// [DisplayUsername] read them from a user.
 //
 // The endpoint /is-username-available tells anybody whether a name is taken. Add
 // it to Config.DisabledPaths if that is a secret.
 package username
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -30,8 +31,8 @@ import (
 // Config configures the plugin. The zero value accepts names of 3 to 30 letters,
 // digits, underscores and dots, ignoring case.
 type Config struct {
-	MinLength int // default 3
-	MaxLength int // default 30
+	MinLength int // default 3, negative for none
+	MaxLength int // default 30, negative for none
 
 	// Validate decides whether a username is acceptable, besides its length. An
 	// error is a failure of the check, not of the name.
@@ -57,14 +58,13 @@ type Config struct {
 
 	// Immutable keeps users from changing a username they have set.
 	Immutable bool
-	// NoDisplayUsername leaves out the column displayUsername.
-	NoDisplayUsername bool
+	// DisableDisplayUsername leaves out the column displayUsername.
+	DisableDisplayUsername bool
 }
 
 // Errors of this plugin.
 var (
 	ErrInvalidUsernameOrPassword = betterauth.NewError("INVALID_USERNAME_OR_PASSWORD", "Invalid username or password")
-	ErrUnexpected                = betterauth.NewError("UNEXPECTED_ERROR", "Unexpected error")
 	ErrTaken                     = betterauth.NewError("USERNAME_IS_ALREADY_TAKEN", "Username is already taken. Please try another.")
 	ErrTooShort                  = betterauth.NewError("USERNAME_TOO_SHORT", "Username is too short")
 	ErrTooLong                   = betterauth.NewError("USERNAME_TOO_LONG", "Username is too long")
@@ -79,11 +79,11 @@ const (
 	displayColumn  = "displayUsername"
 )
 
-// Of returns the username of u, or "".
-func Of(u *betterauth.User) string { s, _ := u.Extra[usernameColumn].(string); return s }
+// Username returns the username of u, or "".
+func Username(u *betterauth.User) string { s, _ := u.Extra[usernameColumn].(string); return s }
 
-// Display returns the display username of u, or "".
-func Display(u *betterauth.User) string { s, _ := u.Extra[displayColumn].(string); return s }
+// DisplayUsername returns the display username of u, or "".
+func DisplayUsername(u *betterauth.User) string { s, _ := u.Extra[displayColumn].(string); return s }
 
 // API holds the endpoints of the plugin.
 type API struct {
@@ -104,12 +104,8 @@ type Plugin struct {
 
 // New creates the plugin.
 func New(c Config) *Plugin {
-	if c.MinLength == 0 {
-		c.MinLength = 3
-	}
-	if c.MaxLength == 0 {
-		c.MaxLength = 30
-	}
+	c.MinLength = cmp.Or(c.MinLength, 3)
+	c.MaxLength = cmp.Or(c.MaxLength, 30)
 	if c.Validate == nil {
 		c.Validate = func(_ context.Context, name string) (bool, error) { return plain.MatchString(name), nil }
 	}
@@ -144,14 +140,14 @@ func (*Plugin) ID() string { return "username" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if p.config.MinLength > p.config.MaxLength {
+	if p.config.MaxLength > 0 && p.config.MinLength > p.config.MaxLength {
 		return errors.New("MinLength is greater than MaxLength")
 	}
 	columns := []*db.Column{{
 		Name: usernameColumn, Kind: db.KindString, Nullable: true, Unique: true, Sortable: true,
 		Validate: normalizing(p.config.Normalize),
 	}}
-	if !p.config.NoDisplayUsername {
+	if !p.config.DisableDisplayUsername {
 		columns = append(columns, &db.Column{
 			Name: displayColumn, Kind: db.KindString, Nullable: true, Validate: normalizing(p.config.NormalizeDisplay),
 		})
@@ -162,8 +158,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.DatabaseHooks(betterauth.DatabaseHooks{
 		User: betterauth.Hooks[betterauth.User]{BeforeCreate: p.beforeCreate, BeforeUpdate: p.beforeUpdate},
 	})
-	reg.Errors(ErrInvalidUsernameOrPassword, betterauth.ErrEmailNotVerified, ErrUnexpected, ErrTaken, ErrTooShort, ErrTooLong,
-		ErrInvalid, ErrInvalidDisplay, ErrImmutable)
+	reg.Errors(ErrInvalidUsernameOrPassword, betterauth.ErrEmailNotVerified, ErrTaken, ErrTooShort, ErrTooLong,
+		ErrInvalid, ErrInvalidDisplay, ErrImmutable,
+		betterauth.NewError("UNEXPECTED_ERROR", "Unexpected error")) // no operation returns it
 	return nil
 }
 
@@ -185,7 +182,7 @@ func (p *Plugin) check(ctx context.Context, name string) (refused *betterauth.Er
 	switch n := js.Len(name); {
 	case n < p.config.MinLength:
 		return ErrTooShort, nil
-	case n > p.config.MaxLength:
+	case p.config.MaxLength > 0 && n > p.config.MaxLength:
 		return ErrTooLong, nil
 	}
 	ok, err := p.config.Validate(ctx, name)

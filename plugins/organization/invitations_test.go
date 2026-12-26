@@ -2,6 +2,7 @@ package organization_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -92,7 +93,7 @@ func TestInvite(t *testing.T) {
 			t.Errorf("role %q", m.Role)
 		}
 		a.invite(t, a.owner, "x@example.com", nil, "owner")
-		call(t, a.org.API.SetActiveOrganization, a.owner, setActive(o.ID))
+		call(t, a.org.API.SetActive, a.owner, setActive(o.ID))
 	})
 	t.Run("the same address", func(t *testing.T) {
 		email := "casing@example.com"
@@ -179,7 +180,7 @@ func TestInvitationLimit(t *testing.T) {
 	a.invite(t, a.owner, "bob@example.com", nil, "member")
 	refused(t, a.org.API.CreateInvitation, a.owner, inviteInput("carol@example.com", "member"), http.StatusForbidden, organization.ErrInvitationLimitReached)
 
-	b := start(t, organization.Config{InvitationLimit: func(_ context.Context, in organization.InvitationLimitInput) (int, error) {
+	b := start(t, organization.Config{MaxInvitationsFunc: func(_ context.Context, in organization.MaxInvitationsInput) (int, error) {
 		if in.Organization.Slug != "acme" || in.Member.UserID != in.User.ID {
 			t.Errorf("asked about %+v", in)
 		}
@@ -247,20 +248,20 @@ func TestInvitationRecipient(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name      string
-		policy    organization.EmailVerification
+		policy    betterauth.Switch
 		configure func(*betterauth.Config)
 		needed    bool
 	}{
-		{"random ids", organization.VerifyPredictableIDs, nil, false},
-		{"UUIDs", organization.VerifyPredictableIDs, ids(db.UUIDs), false},
-		{"serial ids", organization.VerifyPredictableIDs, ids(db.SerialIDs), true},
-		{"custom ids", organization.VerifyPredictableIDs, custom, true},
-		{"always", organization.VerifyAlways, nil, true},
-		{"never", organization.VerifyNever, ids(db.SerialIDs), false},
+		{"random ids", betterauth.Auto, nil, false},
+		{"UUIDs", betterauth.Auto, ids(db.UUIDs), false},
+		{"serial ids", betterauth.Auto, ids(db.SerialIDs), true},
+		{"custom ids", betterauth.Auto, custom, true},
+		{"always", betterauth.On, nil, true},
+		{"never", betterauth.Off, ids(db.SerialIDs), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			a := start(t, organization.Config{EmailVerification: tt.policy}, tt.configure)
+			a := start(t, organization.Config{RequireEmailVerification: tt.policy}, tt.configure)
 			o := a.create(t, a.owner, "acme")
 			i := a.invite(t, a.owner, "victim@example.com", nil, "member")
 			p := a.person(t, "victim@example.com")
@@ -283,7 +284,7 @@ func TestInvitationRecipient(t *testing.T) {
 			}
 			refused(t, a.org.API.GetInvitation, a.owner, get, http.StatusForbidden, organization.ErrNotTheRecipient)
 			call(t, a.org.API.AcceptInvitation, p, answer(i))
-			full := call(t, a.org.API.GetFullOrganization, a.owner, organization.GetFullOrganizationInput{})
+			full := call(t, a.org.API.GetFull, a.owner, organization.GetFullInput{})
 			equal(t, "members", each(full.Members, func(m organization.MemberWithUser) string { return m.User.Email }), []string{a.owner.Email, p.Email})
 			if full.ID != o.ID {
 				t.Errorf("organization %q", full.ID)
@@ -342,10 +343,10 @@ func TestInvitationID(t *testing.T) {
 
 func TestInvitationVisibility(t *testing.T) {
 	t.Parallel()
-	control := organization.DefaultControl
+	control := access.New(organization.Statements())
 	a := start(t, organization.Config{Roles: access.Roles{
-		"owner": organization.OwnerRole, "admin": organization.AdminRole, "member": organization.MemberRole,
-		"moderator": control.MustRole(organization.CanCancelInvitations),
+		"owner": organization.OwnerRole(), "admin": organization.AdminRole(), "member": organization.MemberRole(),
+		"moderator": control.MustRole(organization.InvitationCancel),
 	}})
 	o := a.create(t, a.owner, "acme")
 	forOwner := a.invite(t, a.owner, "next-owner@example.com", nil, "admin", "owner")
@@ -355,7 +356,7 @@ func TestInvitationVisibility(t *testing.T) {
 	} {
 		p := a.person(t, role+"@example.com")
 		a.join(t, o.ID, p, role)
-		full := call(t, a.org.API.GetFullOrganization, p, organization.GetFullOrganizationInput{})
+		full := call(t, a.org.API.GetFull, p, organization.GetFullInput{})
 		equal(t, role+" in the full organization", ids(full.Invitations), want)
 		if want == nil {
 			refused(t, a.org.API.ListInvitations, p, organization.ListInvitationsInput{}, http.StatusForbidden, organization.ErrNotAllowedToListInvitations)
@@ -393,7 +394,7 @@ func TestPaddedRoles(t *testing.T) {
 	if got := call(t, a.org.API.AcceptInvitation, bob, answer(i)); got.Member.Role != "member,admin" {
 		t.Errorf("the new member has the role %q", got.Member.Role)
 	}
-	invite := organization.Permissions(organization.CanInvite)
+	invite := access.Request(organization.InvitationCreate)
 	if !a.can(t, bob, invite) {
 		t.Error("the second role grants nothing")
 	}
@@ -408,13 +409,13 @@ func TestPaddedRoles(t *testing.T) {
 
 func TestMemberLimit(t *testing.T) {
 	t.Parallel()
-	limit := func(_ context.Context, _ *betterauth.User, o *organization.Organization) (int, error) {
-		if o.Slug == "small" {
+	limit := func(_ context.Context, in organization.MaxMembersInput) (int, error) {
+		if in.Organization.Slug == "small" && in.User != nil {
 			return 2, nil
 		}
 		return 100, nil
 	}
-	for name, c := range map[string]organization.Config{"number": {MaxMembers: 2}, "function": {MemberLimit: limit}} {
+	for name, c := range map[string]organization.Config{"number": {MaxMembers: 2}, "function": {MaxMembersFunc: limit}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := start(t, c)
@@ -432,6 +433,19 @@ func TestMemberLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNegativeLimits(t *testing.T) {
+	t.Parallel()
+	a := start(t, organization.Config{MaxMembers: -1, MaxInvitations: -1, MaxOrganizationsFunc: func(context.Context, *betterauth.User) (int, error) { return -1, nil }})
+	o := a.create(t, a.owner, "acme")
+	const n = 101 // one more than the defaults
+	for i := range n {
+		a.insert(t, &organization.Member{OrganizationID: o.ID, UserID: a.insert(t, &betterauth.User{Name: "x", Email: fmt.Sprintf("m%d@example.com", i)}).ID, Role: "member", CreatedAt: time.Now()})
+		a.insert(t, &organization.Invitation{OrganizationID: o.ID, InviterID: a.owner.ID, Email: fmt.Sprintf("i%d@example.com", i), Role: "member", Status: organization.Pending, ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now()})
+	}
+	bob := a.person(t, "bob@example.com")
+	call(t, a.org.API.AcceptInvitation, bob, answer(a.invite(t, a.owner, bob.Email, nil, "member")))
 }
 
 // The user was added directly after the invitation. There must be one

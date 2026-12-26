@@ -12,7 +12,7 @@
 //
 // A provider is registered with POST /sso/register or from Go:
 //
-//	p, err := enterprise.RegisterProvider.Call(ctx, sso.RegisterInput{
+//	p, err := enterprise.API.RegisterProvider.Call(ctx, sso.RegisterInput{
 //		ProviderID: "acme",
 //		Issuer:     "https://login.acme.com",
 //		Domain:     "acme.com",
@@ -44,18 +44,18 @@ import (
 type API struct {
 	// RegisterProvider, UpdateProvider and the others manage the providers a user
 	// has registered, and those of organizations the user is an owner or admin of.
-	RegisterProvider *betterauth.Endpoint[RegisterInput, *RegisteredProvider]
-	UpdateProvider   *betterauth.Endpoint[UpdateInput, *ProviderInfo]
-	DeleteProvider   *betterauth.Endpoint[ProviderInput, *betterauth.SuccessResult]
-	GetProvider      *betterauth.Endpoint[ProviderQuery, *ProviderInfo]
-	ListProviders    *betterauth.Endpoint[betterauth.None, *ProviderList]
+	RegisterProvider *betterauth.Endpoint[RegisterInput, RegisteredProvider]
+	UpdateProvider   *betterauth.Endpoint[UpdateInput, ProviderInfo]
+	DeleteProvider   *betterauth.Endpoint[ProviderInput, betterauth.SuccessResult]
+	GetProvider      *betterauth.Endpoint[ProviderQuery, ProviderInfo]
+	ListProviders    *betterauth.Endpoint[betterauth.None, ProviderList]
 
 	// RequestDomainVerification and VerifyDomain exist with
 	// Config.DomainVerification.
-	RequestDomainVerification *betterauth.Endpoint[ProviderInput, *DomainToken]
+	RequestDomainVerification *betterauth.Endpoint[ProviderInput, DomainToken]
 	VerifyDomain              *betterauth.Endpoint[ProviderInput, betterauth.None]
 
-	SignIn *betterauth.Endpoint[SignInInput, *SignInResult]
+	SignIn *betterauth.Endpoint[SignInInput, SignInResult]
 	// Callback and SharedCallback receive users from OpenID Connect providers.
 	Callback       *betterauth.Endpoint[ProviderCallbackInput, betterauth.None]
 	SharedCallback *betterauth.Endpoint[CallbackInput, betterauth.None]
@@ -118,8 +118,8 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.Errors(ErrProviderChanged, ErrMutationRejected, ErrMutationNeedsTransaction, ErrResolutionFailed,
 		ErrResolutionNeedsTransaction, ErrResolutionNeedsSessions, ErrDomainVerified, ErrIdentifierTooLong,
 		ErrNoPendingVerification, ErrInvalidDomain, ErrDomainVerificationFailed, ErrSingleLogoutDisabled, ErrInvalidLogoutResponse,
-		ErrInvalidLogoutRequest, ErrSingleLogoutNotOffered, ErrSAMLProviderNotFound, ErrCertificateMissing, errInvalidSPMetadata,
-		errSPMetadataMismatch)
+		ErrInvalidLogoutRequest, ErrSingleLogoutNotOffered, ErrSAMLProviderNotFound, ErrCertificateMissing, ErrInvalidSPMetadata,
+		ErrSPMetadataMismatch)
 	c := reg.Config()
 	c.Advanced.OriginCheckExempt = append(slices.Clip(c.Advanced.OriginCheckExempt), "/sso/saml2/sp/acs/**", "/sso/saml2/sp/slo/**")
 

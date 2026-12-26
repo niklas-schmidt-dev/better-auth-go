@@ -51,7 +51,7 @@ func TestPhoneNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if number := phonenumber.Of(u); number != "+15550000003" {
+	if number := phonenumber.PhoneNumber(u); number != "+15550000003" {
 		t.Errorf("%+v", u)
 	}
 }

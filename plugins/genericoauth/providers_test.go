@@ -13,7 +13,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/genericoauth"
-	"github.com/niklas-schmidt-dev/better-auth-go/social"
 )
 
 func exchangeNothing(context.Context, oauth.CodeExchange) (*oauth.Tokens, error) {
@@ -81,12 +80,12 @@ func TestProviderConfigs(t *testing.T) {
 
 			custom := base
 			custom.ID, custom.Scopes, custom.DisablePKCE, custom.DisableImplicitSignUp = "mine", []string{"other"}, true, true
-			custom.RedirectURI, custom.UpdateUserInfoOnSignIn = "https://app.test/back", true
+			custom.RedirectURI, custom.UpdateUserInfo = "https://app.test/back", true
 			want := test.want
 			want.ID, want.Scopes = custom.ID, custom.Scopes
 			got := test.build(custom)
 			same(got, want)
-			if !got.DisablePKCE || !got.DisableImplicitSignUp || !got.UpdateUserInfoOnSignIn || got.RedirectURI != custom.RedirectURI {
+			if !got.DisablePKCE || !got.DisableImplicitSignUp || !got.UpdateUserInfo || got.RedirectURI != custom.RedirectURI {
 				t.Errorf("settings are lost: %+v", got)
 			}
 		})
@@ -138,7 +137,7 @@ func TestReadyMadeProviders(t *testing.T) {
 			c := test.config
 			c.ClientID, c.ClientSecret = "client", "secret"
 			idp := newIDP()
-			idp.Endpoints = social.Endpoints{Authorization: c.AuthorizationURL, Token: c.TokenURL}
+			idp.Endpoints = oauth.Endpoints{AuthorizationURL: c.AuthorizationURL, TokenURL: c.TokenURL}
 			idp.EditTokens = func(res map[string]any) {
 				delete(res, "id_token")
 				if res["access_token"] = "token"; test.token != "" {
@@ -174,7 +173,7 @@ func TestReadyMadeProviders(t *testing.T) {
 		t.Parallel()
 		c := genericoauth.LINE(genericoauth.ProviderConfig{ClientID: "client", ClientSecret: "secret"})
 		idp := newIDP()
-		idp.Endpoints = social.Endpoints{Authorization: c.AuthorizationURL, Token: c.TokenURL, UserInfo: c.UserInfoURL}
+		idp.Endpoints = oauth.Endpoints{AuthorizationURL: c.AuthorizationURL, TokenURL: c.TokenURL, UserInfoURL: c.UserInfoURL}
 		srv := start(t, idp, one(c))
 		if to := signIn(t, srv.Client(), "line", nil); to != "/new" || accountIDs(t, srv, "line") != "idp-1" {
 			t.Errorf("sent to %s", to)
@@ -223,9 +222,9 @@ func TestEntraID(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			idp := betterauthtest.NewIdentityProvider(authority + "/v2.0")
-			idp.Endpoints = social.Endpoints{
-				Authorization: authority + "/oauth2/v2.0/authorize", Token: authority + "/oauth2/v2.0/token",
-				UserInfo: "https://graph.microsoft.com/oidc/userinfo", Keys: authority + "/discovery/v2.0/keys",
+			idp.Endpoints = oauth.Endpoints{
+				AuthorizationURL: authority + "/oauth2/v2.0/authorize", TokenURL: authority + "/oauth2/v2.0/token",
+				UserInfoURL: "https://graph.microsoft.com/oidc/userinfo", KeysURL: authority + "/discovery/v2.0/keys",
 			}
 			idp.SetUser(object{"sub": "pairwise-1"})
 			idp.EditIDToken = func(claims map[string]any) {

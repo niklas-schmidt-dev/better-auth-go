@@ -1,9 +1,6 @@
 package passkey
 
-import (
-	"maps"
-	"strings"
-)
+import "strings"
 
 var authenticatorNames = map[string]string{
 	"ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4": "Google Password Manager",
@@ -29,6 +26,3 @@ var authenticatorNames = map[string]string{
 func AuthenticatorName(aaguid string) string {
 	return authenticatorNames[strings.ToLower(strings.TrimSpace(aaguid))]
 }
-
-// AuthenticatorNames returns a copy of the list behind [AuthenticatorName].
-func AuthenticatorNames() map[string]string { return maps.Clone(authenticatorNames) }

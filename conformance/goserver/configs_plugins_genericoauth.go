@@ -4,6 +4,7 @@ import (
 	"context"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/genericoauth"
 )
@@ -26,11 +27,11 @@ func init() {
 			},
 			provider("manual", idp, func(c *genericoauth.ProviderConfig) {
 				c.Auth, c.Scopes, c.Prompt, c.AccessType = oauth.AuthBasic, []string{"email"}, "consent", "offline"
-				c.AuthorizationParams, c.TokenParams = oauth.NewParams("resource", "x"), oauth.NewParams("extra", "1")
+				c.AuthorizationParams, c.TokenParams = netx.Params("resource", "x"), netx.Params("extra", "1")
 			}),
 			provider("closed", idp, func(c *genericoauth.ProviderConfig) { c.DisableSignUp, c.ResponseMode = true, "form_post" }),
 			provider("mapped", other, func(c *genericoauth.ProviderConfig) {
-				c.UpdateUserInfoOnSignIn = true
+				c.UpdateUserInfo = true
 				c.MapProfile = func(_ context.Context, p *oauth.Profile) error {
 					p.Name, p.Email = "Dr. "+p.Name, "mapped-"+p.Email
 					return nil

@@ -3,6 +3,7 @@ package organization_test
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -13,24 +14,49 @@ import (
 
 // The permissions of the application, next to those of the plugin.
 const (
-	CreateProject access.Permission = "project:create"
-	DeleteProject access.Permission = "project:delete"
+	ProjectCreate access.Permission = "project:create"
+	ProjectDelete access.Permission = "project:delete"
 )
 
 func Example() {
-	control := access.New(organization.DefaultControl, CreateProject, DeleteProject)
+	ctx := context.Background()
 	org := organization.New(organization.Config{
-		Control: control,
-		Roles: access.Roles{
-			"owner":  control.MustRole(control), // everything
-			"admin":  control.MustRole(organization.AdminRole, CreateProject, DeleteProject),
-			"member": control.MustRole(organization.MemberRole, CreateProject),
-		},
-		Teams:        organization.Teams{Enabled: true, MaxMembers: 20},
-		DynamicRoles: organization.DynamicRoles{Enabled: true},
 		SendInvitation: func(ctx context.Context, m organization.InvitationMail) error {
 			return sendMail(ctx, m.Email, m.Inviter.Name+" invites you to "+m.Organization.Name, "https://app.example.com/invitations/"+m.ID)
 		},
+	})
+	auth, err := betterauth.New(ctx, betterauth.Config{Plugins: []betterauth.Plugin{org}})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auth.Close(ctx)
+
+	mux := http.NewServeMux()
+	mux.Handle("/api/auth/", auth)
+	mux.Handle("DELETE /projects/{id}", org.RequireMember(ProjectDelete)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m, _ := organization.MembershipFrom(r.Context())
+		fmt.Fprintf(w, "%s deletes a project of %s", m.Member.UserID, m.Organization.Name)
+	})))
+}
+
+// The application adds permissions, limits, teams and a column.
+func ExampleConfig() {
+	control := access.New(organization.Statements(), ProjectCreate, ProjectDelete)
+	_ = organization.New(organization.Config{
+		Control: control,
+		Roles: access.Roles{
+			"owner":  control.MustRole(control), // everything
+			"admin":  control.MustRole(organization.AdminRole(), ProjectCreate, ProjectDelete),
+			"member": control.MustRole(organization.MemberRole(), ProjectCreate),
+		},
+		MaxMembersFunc: func(_ context.Context, in organization.MaxMembersInput) (int, error) {
+			if in.Organization.Extra["plan"] == "business" {
+				return -1, nil // no limit
+			}
+			return 10, nil
+		},
+		Teams:        organization.Teams{Enabled: true, MaxMembers: 20},
+		DynamicRoles: organization.DynamicRoles{Enabled: true},
 		Hooks: organization.Hooks{
 			BeforeCreateOrganization: func(_ context.Context, e *organization.OrganizationEvent) error {
 				if e.Organization.Slug == "admin" {
@@ -40,16 +66,9 @@ func Example() {
 			},
 		},
 		Tables: organization.Tables{Organization: db.TableOptions{
-			Extra: []*db.Column{{Name: "vatNumber", Kind: db.KindString, Nullable: true}},
+			Extra: []*db.Column{{Name: "plan", Kind: db.KindString, Nullable: true, ReadOnly: true}},
 		}},
 	})
-	_ = betterauth.Config{Plugins: []betterauth.Plugin{org}}
-
-	mux := http.NewServeMux()
-	mux.Handle("DELETE /projects/{id}", org.RequirePermission(DeleteProject)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m, _ := organization.MembershipFrom(r.Context())
-		fmt.Fprintf(w, "%s deletes a project of %s", m.Member.UserID, m.Organization.Name)
-	})))
 }
 
 func sendMail(context.Context, string, string, string) error { return nil }

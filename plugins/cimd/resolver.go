@@ -84,7 +84,7 @@ type trouble struct {
 }
 
 // resolve is a ClientDiscovery.Resolve.
-func (s *resolver) resolve(ctx context.Context, r *betterauth.Request, id string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
+func (s *resolver) resolve(ctx context.Context, id string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
 	// After a fetch that was given up, the version in memory can be newer than
 	// existing.
 	for again := false; ; again = true {
@@ -100,7 +100,7 @@ func (s *resolver) resolve(ctx context.Context, r *betterauth.Request, id string
 			if current {
 				return existing, nil
 			}
-			return s.save(ctx, r, id, existing, cached)
+			return s.save(ctx, id, existing, cached)
 		}
 		if t := s.troubles[id]; t != nil && now.Sub(t.at) < refetchEvery && s.usable(id, existing, now) {
 			s.mu.Unlock()
@@ -126,7 +126,7 @@ func (s *resolver) resolve(ctx context.Context, r *betterauth.Request, id string
 		case f.failure != nil:
 			return s.fallBack(ctx, id, existing, f.failure)
 		default:
-			return s.save(ctx, r, id, existing, f.version)
+			return s.save(ctx, id, existing, f.version)
 		}
 	}
 }
@@ -161,8 +161,8 @@ func (s *resolver) cache(id string, v *version) {
 }
 
 // save stores the client that a version describes.
-func (s *resolver) save(ctx context.Context, r *betterauth.Request, id string, existing *oauthprovider.Client, v *version) (*oauthprovider.Client, error) {
-	c, created, err := s.provider.RegisterDiscovered(ctx, r, oauthprovider.DiscoveredClient{Discovery: s.discovery, Document: v.document, Existing: existing})
+func (s *resolver) save(ctx context.Context, id string, existing *oauthprovider.Client, v *version) (*oauthprovider.Client, error) {
+	c, created, err := s.provider.RegisterDiscovered(ctx, oauthprovider.DiscoveredClient{Discovery: s.discovery, Document: v.document, Existing: existing})
 	s.mu.Lock()
 	if err != nil {
 		// A request that was given up says nothing. The next one stores the client.

@@ -69,6 +69,13 @@ func spec(name, method, path, description string, use ...betterauth.Middleware) 
 	}
 }
 
+// listSpec is spec for an endpoint with a [ListInput].
+func listSpec(name, method, path, description string, use ...betterauth.Middleware) betterauth.Spec {
+	s := spec(name, method, path, description, use...)
+	s.OnInvalid = invalidList(use)
+	return s
+}
+
 func (p *Plugin) discoveryEndpoints() {
 	p.API.ServiceProviderConfig = betterauth.NewEndpoint(
 		spec("getSCIMServiceProviderConfig", http.MethodGet, "/ServiceProviderConfig", "Describes the SCIM protocol features supported by this service provider."),
@@ -87,8 +94,8 @@ func (p *Plugin) discoveryEndpoints() {
 		getResourceType)
 }
 
-func serviceProviderConfig(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*ServiceProviderConfig, error) {
-	return &ServiceProviderConfig{
+func serviceProviderConfig(_ context.Context, r *betterauth.Request, _ *betterauth.None) (ServiceProviderConfig, error) {
+	return ServiceProviderConfig{
 		Schemas: []string{configSchema},
 		Patch:   Support{Supported: true},
 		Filter:  FilterSupport{Supported: true, MaxResults: maxPageSize},
@@ -106,25 +113,25 @@ func (m Meta) at(r *betterauth.Request) Meta {
 	return m
 }
 
-func (s Schema) at(r *betterauth.Request) *Schema {
+func (s Schema) at(r *betterauth.Request) Schema {
 	s.Meta = s.Meta.at(r)
-	return &s
+	return s
 }
 
-func (t ResourceType) at(r *betterauth.Request) *ResourceType {
+func (t ResourceType) at(r *betterauth.Request) ResourceType {
 	t.Meta = t.Meta.at(r)
-	return &t
+	return t
 }
 
-func listSchemas(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*List[*Schema], error) {
-	list := make([]*Schema, len(schemas))
+func listSchemas(_ context.Context, r *betterauth.Request, _ *betterauth.None) (List[Schema], error) {
+	list := make([]Schema, len(schemas))
 	for i, s := range schemas {
 		list[i] = s.at(r)
 	}
 	return newList(list, len(list), 1), nil
 }
 
-func getSchema(_ context.Context, r *betterauth.Request, in *SchemaInput) (*Schema, error) {
+func getSchema(_ context.Context, r *betterauth.Request, in *SchemaInput) (Schema, error) {
 	// Some clients escape the colons of the URI.
 	id, err := url.PathUnescape(in.SchemaID)
 	if err != nil {
@@ -132,23 +139,23 @@ func getSchema(_ context.Context, r *betterauth.Request, in *SchemaInput) (*Sche
 	}
 	i := slices.IndexFunc(schemas, func(s *Schema) bool { return s.ID == id })
 	if i < 0 {
-		return nil, notFound("Schema not found")
+		return Schema{}, notFound("Schema not found")
 	}
 	return schemas[i].at(r), nil
 }
 
-func listResourceTypes(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*List[*ResourceType], error) {
-	list := make([]*ResourceType, len(resources))
+func listResourceTypes(_ context.Context, r *betterauth.Request, _ *betterauth.None) (List[ResourceType], error) {
+	list := make([]ResourceType, len(resources))
 	for i, res := range resources {
 		list[i] = res.typ.at(r)
 	}
 	return newList(list, len(list), 1), nil
 }
 
-func getResourceType(_ context.Context, r *betterauth.Request, in *ResourceTypeInput) (*ResourceType, error) {
+func getResourceType(_ context.Context, r *betterauth.Request, in *ResourceTypeInput) (ResourceType, error) {
 	i := slices.IndexFunc(resources, func(res *resource) bool { return res.typ.ID == in.ResourceTypeID })
 	if i < 0 {
-		return nil, notFound("Resource type not found")
+		return ResourceType{}, notFound("Resource type not found")
 	}
 	return resources[i].typ.at(r), nil
 }

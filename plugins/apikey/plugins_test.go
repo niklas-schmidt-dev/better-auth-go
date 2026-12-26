@@ -32,7 +32,7 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 			return list
 		}
 	)
-	s := newSite(t, apikey.Config{EnableSessions: true, RateLimit: apikey.RateLimit{Disabled: true}}, func(c *betterauth.Config) {
+	s := newSite(t, apikey.Config{EnableSessions: true, RateLimit: betterauth.RateLimitRule{Max: -1}}, func(c *betterauth.Config) {
 		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true}
 		c.Plugins = append(c.Plugins, factors,
 			phonenumber.New(phonenumber.Config{Send: sms.Record}), emailotp.New(emailotp.Config{Send: mails.Record}))

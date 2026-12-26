@@ -153,7 +153,9 @@ func TestReset(t *testing.T) {
 		srv := newServer(t, haveibeenpwned.Config{}, func(c *betterauth.Config) {
 			c.Plugins = append(c.Plugins, phonenumber.New(phonenumber.Config{
 				Send: codes.Record, SendReset: codes.Record,
-				SignUp: &phonenumber.SignUp{Email: func(number string) string { return "temp-" + number[1:] + "@example.com" }},
+				SignUp: &phonenumber.SignUp{GenerateEmail: func(_ context.Context, number string) (string, error) {
+					return "temp-" + number[1:] + "@example.com", nil
+				}},
 			}))
 		})
 		c := srv.Client()

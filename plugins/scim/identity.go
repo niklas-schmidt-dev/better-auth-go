@@ -10,6 +10,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
 // Identity connects provisioned Users to users of the application.
@@ -31,7 +32,7 @@ type ResolveInput struct {
 	ConnectionID         string
 	ProvisioningDomainID string
 	// User is normalized. It has no ID yet.
-	User *User
+	User User
 }
 
 // Link names the user a new User belongs to.
@@ -58,7 +59,7 @@ type Source struct {
 	Active               bool
 }
 
-func sourcesOf(rows []UserRow) []Source {
+func sourcesOf(rows []userRow) []Source {
 	out := make([]Source, len(rows))
 	for i, u := range rows {
 		out[i] = Source{u.ID, u.ConnectionID, u.ProvisioningDomainID, u.Active}
@@ -78,8 +79,8 @@ type LifecycleState struct {
 }
 
 // subject returns the row that the Users linked to a user share.
-func (p *Plugin) subject(ctx context.Context, userID string) (*SubjectRow, error) {
-	s, err := p.db().First[SubjectRow](ctx, db.Eq("userId", userID))
+func (p *Plugin) subject(ctx context.Context, userID string) (*subjectRow, error) {
+	s, err := p.db().First[subjectRow](ctx, db.Eq("userId", userID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, broken("The SCIM User subject is missing")
 	}
@@ -88,13 +89,13 @@ func (p *Plugin) subject(ctx context.Context, userID string) (*SubjectRow, error
 
 // lockSubject makes the transaction the only one that changes a user. It fails
 // with errIdentityChanged if somebody else has since s was read.
-func (p *Plugin) lockSubject(ctx context.Context, s *SubjectRow, at time.Time) (*SubjectRow, error) {
+func (p *Plugin) lockSubject(ctx context.Context, s *subjectRow, at time.Time) (*subjectRow, error) {
 	return p.updateSubject(ctx, s, db.Patch{"updatedAt": at})
 }
 
-func (p *Plugin) updateSubject(ctx context.Context, s *SubjectRow, set db.Patch, where ...db.Query) (*SubjectRow, error) {
+func (p *Plugin) updateSubject(ctx context.Context, s *subjectRow, set db.Patch, where ...db.Query) (*subjectRow, error) {
 	set["revision"] = db.Add(1)
-	out, err := p.db().Update[SubjectRow](ctx, set, append(where, db.Eq("id", s.ID), db.Eq("revision", s.Revision))...)
+	out, err := p.db().Update[subjectRow](ctx, set, append(where, db.Eq("id", s.ID), db.Eq("revision", s.Revision))...)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, errIdentityChanged
 	}
@@ -102,10 +103,10 @@ func (p *Plugin) updateSubject(ctx context.Context, s *SubjectRow, set db.Patch,
 }
 
 // lockUser is lockSubject for a user who may not have a subject yet.
-func (p *Plugin) lockUser(ctx context.Context, userID string, at time.Time) (*SubjectRow, error) {
-	s, err := p.db().First[SubjectRow](ctx, db.Eq("userId", userID))
+func (p *Plugin) lockUser(ctx context.Context, userID string, at time.Time) (*subjectRow, error) {
+	s, err := p.db().First[subjectRow](ctx, db.Eq("userId", userID))
 	if errors.Is(err, db.ErrNotFound) {
-		s = &SubjectRow{UserID: userID, Revision: 1, CreatedAt: at, UpdatedAt: at}
+		s = &subjectRow{UserID: userID, Revision: 1, CreatedAt: at, UpdatedAt: at}
 		return s, p.db().Insert(ctx, s)
 	}
 	if err != nil {
@@ -115,7 +116,7 @@ func (p *Plugin) lockUser(ctx context.Context, userID string, at time.Time) (*Su
 }
 
 // claimProfile makes a User the one that decides on the profile.
-func (p *Plugin) claimProfile(ctx context.Context, s *SubjectRow, scimUserID string, at time.Time) (*SubjectRow, error) {
+func (p *Plugin) claimProfile(ctx context.Context, s *subjectRow, scimUserID string, at time.Time) (*subjectRow, error) {
 	if source := deref(s.ProfileSourceID); source != "" && source != scimUserID {
 		return nil, taken("Another SCIM source already manages this User profile")
 	}
@@ -123,7 +124,7 @@ func (p *Plugin) claimProfile(ctx context.Context, s *SubjectRow, scimUserID str
 }
 
 // releaseProfile is the opposite. It does nothing if the User does not decide.
-func (p *Plugin) releaseProfile(ctx context.Context, s *SubjectRow, scimUserID string, at time.Time) (*SubjectRow, error) {
+func (p *Plugin) releaseProfile(ctx context.Context, s *subjectRow, scimUserID string, at time.Time) (*subjectRow, error) {
 	if deref(s.ProfileSourceID) != scimUserID {
 		return s, nil
 	}
@@ -134,7 +135,7 @@ func (p *Plugin) releaseProfile(ctx context.Context, s *SubjectRow, scimUserID s
 // tombstone is that of an earlier User with the same external id.
 func (p *Plugin) resolve(ctx context.Context, in ResolveInput) (link *Link, tombstone string, err error) {
 	if key := userExternalKey(in.ConnectionID, in.User.ExternalID); key != nil {
-		t, err := p.db().First[TombstoneRow](ctx, db.Eq("connectionId", in.ConnectionID), db.Eq("externalIdKey", *key))
+		t, err := p.db().First[tombstoneRow](ctx, db.Eq("connectionId", in.ConnectionID), db.Eq("externalIdKey", *key))
 		switch {
 		case err == nil && t.ProvisioningDomainID != in.ProvisioningDomainID:
 			return nil, "", errDomain("this User was deleted")
@@ -152,7 +153,7 @@ func (p *Plugin) resolve(ctx context.Context, in ResolveInput) (link *Link, tomb
 }
 
 // bury remembers whom a User was linked to before it is deleted.
-func (p *Plugin) bury(ctx context.Context, u *UserRow, s *SubjectRow, at time.Time) error {
+func (p *Plugin) bury(ctx context.Context, u *userRow, s *subjectRow, at time.Time) error {
 	if u.ExternalID == nil || u.ExternalIDKey == nil {
 		return nil
 	}
@@ -160,12 +161,12 @@ func (p *Plugin) bury(ctx context.Context, u *UserRow, s *SubjectRow, at time.Ti
 	if deref(s.ProfileSourceID) == u.ID {
 		profile = ManageProfile
 	}
-	n, err := p.db().UpdateAll[TombstoneRow](ctx, db.Patch{"userId": u.UserID, "profile": profile, "deletedAt": at},
+	n, err := p.db().UpdateAll[tombstoneRow](ctx, db.Patch{"userId": u.UserID, "profile": profile, "deletedAt": at},
 		db.Eq("externalIdKey", *u.ExternalIDKey))
 	if err != nil || n > 0 {
 		return err
 	}
-	return p.db().Insert(ctx, &TombstoneRow{
+	return p.db().Insert(ctx, &tombstoneRow{
 		ConnectionID: u.ConnectionID, ProvisioningDomainID: u.ProvisioningDomainID, UserID: u.UserID,
 		ExternalID: *u.ExternalID, ExternalIDKey: *u.ExternalIDKey, Profile: profile, DeletedAt: at,
 	})
@@ -173,17 +174,17 @@ func (p *Plugin) bury(ctx context.Context, u *UserRow, s *SubjectRow, at time.Ti
 
 // reconcileIdentity applies what the directories say about a user as a whole. A
 // user who is active in none loses all sessions.
-func (p *Plugin) reconcileIdentity(ctx context.Context, s *SubjectRow) error {
+func (p *Plugin) reconcileIdentity(ctx context.Context, s *subjectRow) error {
 	rows, err := p.participating(ctx, db.Eq("userId", s.UserID))
 	if err != nil {
 		return err
 	}
-	if source := deref(s.ProfileSourceID); source != "" && !slices.ContainsFunc(rows, func(u UserRow) bool { return u.ID == source }) {
-		if s, err = p.releaseProfile(ctx, s, source, now()); err != nil {
+	if source := deref(s.ProfileSourceID); source != "" && !slices.ContainsFunc(rows, func(u userRow) bool { return u.ID == source }) {
+		if s, err = p.releaseProfile(ctx, s, source, js.Now()); err != nil {
 			return err
 		}
 	}
-	active := slices.ContainsFunc(rows, func(u UserRow) bool { return u.Active })
+	active := slices.ContainsFunc(rows, func(u userRow) bool { return u.Active })
 	if f := p.config.Identity.Reconcile; f != nil {
 		err := f(ctx, LifecycleState{
 			UserID: s.UserID, Active: active, ProfileSourceID: deref(s.ProfileSourceID), Sources: sourcesOf(rows),
@@ -199,8 +200,8 @@ func (p *Plugin) reconcileIdentity(ctx context.Context, s *SubjectRow) error {
 }
 
 // participating returns Users without those of retired connections.
-func (p *Plugin) participating(ctx context.Context, where ...db.Query) ([]UserRow, error) {
-	rows, err := p.db().Find[UserRow](ctx, append(where, db.NoLimit())...)
+func (p *Plugin) participating(ctx context.Context, where ...db.Query) ([]userRow, error) {
+	rows, err := p.db().Find[userRow](ctx, append(where, db.NoLimit())...)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +213,7 @@ func (p *Plugin) participating(ctx context.Context, where ...db.Query) ([]UserRo
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(rows, func(u UserRow) bool { return retired[u.ConnectionID] }), nil
+	return slices.DeleteFunc(rows, func(u userRow) bool { return retired[u.ConnectionID] }), nil
 }
 
 // UserLink is an active User and the user it is linked to.
@@ -229,34 +230,34 @@ type UserLink struct {
 // user. If one is about to, the error is a conflict with status 409, and the
 // caller may repeat the transaction. Without such a user it is db.ErrNotFound; the
 // user name and the email address are never compared.
-func (p *Plugin) LinkedUser(ctx context.Context, connectionID, externalID string) (*UserLink, error) {
+func (p *Plugin) LinkedUser(ctx context.Context, connectionID, externalID string) (UserLink, error) {
 	if !db.InTransaction(ctx) {
-		return nil, errors.New("scim: LinkedUser needs a transaction")
+		return UserLink{}, errors.New("scim: LinkedUser needs a transaction")
 	}
 	key := userExternalKey(connectionID, externalID)
 	if key == nil {
-		return nil, db.ErrNotFound
+		return UserLink{}, db.ErrNotFound
 	}
 	sameSource := []db.Query{
 		db.Eq("connectionId", connectionID), db.Eq("externalIdKey", *key), db.Eq("externalId", externalID), db.Eq("active", true),
 	}
-	source, err := p.db().First[UserRow](ctx, sameSource...)
+	source, err := p.db().First[userRow](ctx, sameSource...)
 	if err != nil {
-		return nil, err
+		return UserLink{}, err
 	}
 	connection, err := p.findConnection(ctx, connectionID)
 	if err != nil {
-		return nil, err
+		return UserLink{}, err
 	}
 	if connection.Status != Active || connection.ProvisioningDomainID != source.ProvisioningDomainID {
-		return nil, db.ErrNotFound
+		return UserLink{}, db.ErrNotFound
 	}
 	if err := p.checkLink(ctx, source); err != nil {
-		return nil, err
+		return UserLink{}, err
 	}
-	subject, err := p.db().First[SubjectRow](ctx, db.Eq("userId", source.UserID))
+	subject, err := p.db().First[subjectRow](ctx, db.Eq("userId", source.UserID))
 	if err != nil {
-		return nil, err
+		return UserLink{}, err
 	}
 
 	// Everything has to be the same once the subject is locked.
@@ -268,30 +269,30 @@ func (p *Plugin) LinkedUser(ctx context.Context, connectionID, externalID string
 		}
 		return err
 	}
-	if _, err := p.lockSubject(ctx, subject, now()); err != nil {
-		return nil, changed(err)
+	if _, err := p.lockSubject(ctx, subject, js.Now()); err != nil {
+		return UserLink{}, changed(err)
 	}
 	sameSource = append(sameSource, db.Eq("id", source.ID), db.Eq("userId", source.UserID),
 		db.Eq("provisioningDomainId", source.ProvisioningDomainID))
-	if _, err := p.db().First[UserRow](ctx, sameSource...); err != nil {
-		return nil, changed(err)
+	if _, err := p.db().First[userRow](ctx, sameSource...); err != nil {
+		return UserLink{}, changed(err)
 	}
 	if err := p.checkLink(ctx, source); err != nil {
-		return nil, changed(err)
+		return UserLink{}, changed(err)
 	}
 	fenced, err := p.tryFence(ctx, connectionID)
 	if err != nil {
-		return nil, changed(err)
+		return UserLink{}, changed(err)
 	}
 	if fenced.ProvisioningDomainID != source.ProvisioningDomainID {
-		return nil, changed(errIdentityChanged)
+		return UserLink{}, changed(errIdentityChanged)
 	}
-	return &UserLink{SCIMUserID: source.ID, UserID: source.UserID}, nil
+	return UserLink{SCIMUserID: source.ID, UserID: source.UserID}, nil
 }
 
 // checkLink returns db.ErrNotFound if the user is gone or the User is buried.
-func (p *Plugin) checkLink(ctx context.Context, u *UserRow) error {
-	n, err := p.db().Count[TombstoneRow](ctx, db.Eq("externalIdKey", *u.ExternalIDKey))
+func (p *Plugin) checkLink(ctx context.Context, u *userRow) error {
+	n, err := p.db().Count[tombstoneRow](ctx, db.Eq("externalIdKey", *u.ExternalIDKey))
 	if err != nil {
 		return err
 	}

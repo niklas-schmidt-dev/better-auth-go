@@ -81,7 +81,7 @@ func TestConflictingClaims(t *testing.T) {
 	t.Parallel()
 	var log logs
 	adding := func(v string) *oauthprovider.Extension {
-		claims := func(context.Context, *oauthprovider.ClaimsInput) (map[string]any, error) {
+		claims := func(context.Context, oauthprovider.ClaimsInput) (map[string]any, error) {
 			return map[string]any{"shared": v, v: true}, nil
 		}
 		return &oauthprovider.Extension{AccessTokenClaims: claims, IDTokenClaims: claims}

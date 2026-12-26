@@ -13,7 +13,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
-// UserInfoRequest is the input of API.UserInfo. The access token is usually in
+// UserInfoRequest asks for the claims of a user. The access token is usually in
 // the Authorization header.
 type UserInfoRequest struct {
 	_           struct{}       `check:"optional"`
@@ -89,7 +89,7 @@ func (p *Plugin) checkPresentation(ctx context.Context, r *betterauth.Request, t
 
 func (p *Plugin) userInfoClaims(ctx context.Context, user *betterauth.User, token Introspection, scopes, requested []string) (map[string]any, error) {
 	claims := userClaims(user, scopes, requested)
-	in := &UserInfoInput{User: user, Scopes: scopes, Token: token, Requested: requested}
+	in := UserInfoInput{User: user, Scopes: scopes, Token: token, Requested: requested}
 	extended := slices.ContainsFunc(p.extensions, func(e *Extension) bool { return e.UserInfoClaims != nil })
 	subject := user.ID
 	if p.config.PairwiseSecret != "" || extended || p.config.UserInfoClaims != nil {

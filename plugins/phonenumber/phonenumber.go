@@ -6,9 +6,9 @@
 //			Send: func(ctx context.Context, m phonenumber.Message) error {
 //				return sms.Send(ctx, m.PhoneNumber, "Your code is "+m.Code)
 //			},
-//			SignUp: &phonenumber.SignUp{
-//				Email: func(number string) string { return number[1:] + "@phone.example.com" },
-//			},
+//			SignUp: &phonenumber.SignUp{GenerateEmail: func(_ context.Context, number string) (string, error) {
+//				return number[1:] + "@phone.example.com", nil
+//			}},
 //		})},
 //		...
 //	})
@@ -18,8 +18,8 @@
 // Config.SignUp, for a new account. Users with a password can also use it with
 // their number at /sign-in/phone-number.
 //
-// A number on an account is always proved: other endpoints cannot set it. [Of]
-// and [Verified] read it from a user.
+// A number on an account is always proved: other endpoints cannot set it.
+// [PhoneNumber] and [Verified] read it from a user.
 package phonenumber
 
 import (
@@ -33,6 +33,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Config configures the plugin.
@@ -50,14 +51,17 @@ type Config struct {
 	// MaxAttempts is the number of wrong guesses after which a code is void, 3 by
 	// default. A negative number refuses every code.
 	MaxAttempts int
-	// Verify checks a code instead of the plugin, for services that generate and
-	// check codes themselves. It must accept a code once only. If SendReset
-	// delivers the code it is given, Verify has to accept that one, too.
-	Verify func(ctx context.Context, m Message) (bool, error)
+	// VerifyCode checks a code instead of the plugin, for services that generate
+	// and check codes themselves. It must accept a code once only. If SendReset
+	// delivers the code it is given, VerifyCode has to accept that one, too.
+	VerifyCode func(ctx context.Context, m Message) (bool, error)
+	// RateLimit is the limit of each endpoint below /phone-number, 10 requests per
+	// minute by default.
+	RateLimit betterauth.RateLimitRule
 
-	// Valid decides whether a number is acceptable. By default any text is. An
+	// Validate decides whether a number is acceptable. By default any text is. An
 	// error is a failure of the check, not of the number.
-	Valid func(ctx context.Context, number string) (bool, error)
+	Validate func(ctx context.Context, number string) (bool, error)
 	// RequireVerification refuses to sign in or to reset the password with a
 	// number that is not verified. An attempt to sign in sends a code.
 	RequireVerification bool
@@ -70,10 +74,10 @@ type Config struct {
 
 // SignUp says how users are created that only have a number.
 type SignUp struct {
-	// Email returns a unique address for the user. It is required.
-	Email func(number string) string
-	// Name returns the name of the user, by default the number.
-	Name func(number string) string
+	// GenerateEmail returns a unique address for the user. It is required.
+	GenerateEmail func(ctx context.Context, number string) (string, error)
+	// GenerateName returns the name of the user, by default the number.
+	GenerateName func(ctx context.Context, number string) (string, error)
 }
 
 // Message is a code and the number it was sent to.
@@ -106,8 +110,8 @@ const (
 	verifiedColumn = "phoneNumberVerified"
 )
 
-// Of returns the phone number of u, or "".
-func Of(u *betterauth.User) string { s, _ := u.Extra[numberColumn].(string); return s }
+// PhoneNumber returns the phone number of u, or "".
+func PhoneNumber(u *betterauth.User) string { s, _ := u.Extra[numberColumn].(string); return s }
 
 // Verified reports whether the phone number of u is verified.
 func Verified(u *betterauth.User) bool { v, _ := u.Extra[verifiedColumn].(bool); return v }
@@ -123,7 +127,7 @@ type API struct {
 	// Go.
 	ConsumeCode *betterauth.Endpoint[ConsumeCodeInput, betterauth.StatusResult]
 	// Verify is the operation verifyPhoneNumber.
-	Verify *betterauth.Endpoint[VerifyInput, *VerifyResult]
+	Verify *betterauth.Endpoint[VerifyInput, VerifyResult]
 	// RequestPasswordReset is the operation requestPasswordResetPhoneNumber.
 	RequestPasswordReset *betterauth.Endpoint[RequestPasswordResetInput, betterauth.StatusResult]
 	// ResetPassword is the operation resetPasswordPhoneNumber.
@@ -145,6 +149,8 @@ func New(c Config) *Plugin {
 	c.Digits = cmp.Or(c.Digits, 6)
 	c.ExpiresIn = cmp.Or(c.ExpiresIn, 5*time.Minute)
 	c.MaxAttempts = cmp.Or(c.MaxAttempts, 3)
+	c.RateLimit.Max = cmp.Or(c.RateLimit.Max, 10)
+	c.RateLimit.Window = cmp.Or(c.RateLimit.Window, time.Minute)
 	p := &Plugin{config: c}
 	post := []string{http.MethodPost}
 	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
@@ -187,20 +193,22 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.Digits < 0 {
 		return errors.New("Digits must not be negative")
 	}
-	if p.config.SignUp != nil && p.config.SignUp.Email == nil {
-		return errors.New("SignUp.Email is required")
+	if p.config.SignUp != nil && p.config.SignUp.GenerateEmail == nil {
+		return errors.New("SignUp.GenerateEmail is required")
 	}
-	p.codes = otp.Codes{Auth: p.Auth(), ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
+	p.codes = otp.Codes{Auth: p.Auth(), Storage: secret.Plain, ExpiresIn: p.config.ExpiresIn, MaxAttempts: p.config.MaxAttempts}
 	reg.Tables(&db.Table{Key: "user", Columns: []*db.Column{
 		{Name: numberColumn, Kind: db.KindString, Nullable: true, Unique: true, Sortable: true},
 		{Name: verifiedColumn, Kind: db.KindBool, Nullable: true, ReadOnly: true},
 	}})
 	reg.Endpoints(&p.API)
 	reg.Before(betterauth.Paths("/update-user"), refuseUpdate)
+	reg.After(betterauth.Paths(signUpPath), refuseSignUp)
+	reg.OnClaim(forget)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{
 		User: betterauth.Hooks[betterauth.User]{BeforeCreate: beforeCreate, BeforeUpdate: beforeUpdate},
 	})
-	reg.RateLimit(betterauth.PathPrefix("/phone-number"), betterauth.RateLimitRule{Window: time.Minute, Max: 10})
+	reg.RateLimit(betterauth.PathPrefix("/phone-number"), p.config.RateLimit)
 	reg.Errors(ErrInvalidPhoneNumber, ErrPhoneNumberExists, ErrPhoneNumberUnknown, ErrInvalidNumberOrPassword, ErrUnexpected,
 		ErrCodeNotFound, ErrCodeExpired, ErrInvalidCode, ErrNotVerified, ErrPendingVerification, ErrCannotBeUpdated,
 		ErrCannotBeSet, ErrSendNotImplemented, ErrTooManyAttempts)
@@ -218,14 +226,43 @@ func refuseUpdate(_ context.Context, r *betterauth.Request) error {
 // beforeCreate keeps numbers that are not verified from being stored. They are
 // unique, so whoever comes first would keep the owner from using theirs.
 func beforeCreate(ctx context.Context, u *betterauth.User) error {
+	r, ok := betterauth.RequestFrom(ctx)
 	if u.Extra[numberColumn] == nil || Verified(u) {
+		if ok {
+			r.SetValue(acceptedKey{}, true)
+		}
 		return nil
 	}
-	if r, ok := betterauth.RequestFrom(ctx); ok && js.Bool(r.Body()[numberColumn]) {
+	if ok && js.Bool(r.Body()[numberColumn]) {
 		return ErrCannotBeSet.WithStatus(http.StatusBadRequest)
 	}
 	u.Extra[numberColumn], u.Extra[verifiedColumn] = nil, false
 	return nil
+}
+
+const signUpPath = "/sign-up/email"
+
+// acceptedKey marks a request that has created a user with a number or without one.
+type acceptedKey struct{}
+
+// refuseSignUp gives a sign-up with a number the answer of beforeCreate, also if no
+// user was created because the address has one. The server does not reveal that when
+// it asks for a verified address.
+func refuseSignUp(_ context.Context, r *betterauth.Request) error {
+	if r.Err() == nil && r.Value(acceptedKey{}) == nil && js.Bool(r.Body()[numberColumn]) {
+		return ErrCannotBeSet.WithStatus(http.StatusBadRequest)
+	}
+	return nil
+}
+
+// forget takes the number of the earlier holder from a user who was claimed. It is
+// a way to sign in.
+func forget(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+	user, err := u.Load(ctx)
+	if err == nil && user.Extra[numberColumn] != nil {
+		u.Set[numberColumn], u.Set[verifiedColumn] = nil, false
+	}
+	return err
 }
 
 // beforeUpdate does the same for updates that come with a request, such as the

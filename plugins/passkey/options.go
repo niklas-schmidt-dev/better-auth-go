@@ -93,7 +93,7 @@ func extensions(ctx context.Context, fixed Extensions, f func(context.Context) (
 	return fixed, nil
 }
 
-// RegistrationOptionsInput is the input of API.RegistrationOptions.
+// RegistrationOptionsInput is the input of [API.RegistrationOptions].
 type RegistrationOptionsInput struct {
 	Attachment Attachment `query:"authenticatorAttachment" check:"optional,oneof=platform cross-platform" doc:"Type of authenticator to use for registration. \"platform\" for device-specific authenticators, \"cross-platform\" for authenticators that can be used across devices."`
 	// Name is how the authenticator shows the account, by default the name of the
@@ -103,19 +103,19 @@ type RegistrationOptionsInput struct {
 	Context *string `query:"context" doc:"Optional context for passkey-first registration flows."`
 }
 
-func (p *Plugin) registrationOptions(ctx context.Context, r *betterauth.Request, in *RegistrationOptionsInput) (*CreationOptions, error) {
+func (p *Plugin) registrationOptions(ctx context.Context, r *betterauth.Request, in *RegistrationOptionsInput) (CreationOptions, error) {
 	user, session, err := p.registrant(ctx, r, in.Context)
 	if err != nil {
-		return nil, err
+		return CreationOptions{}, err
 	}
 	existing, err := p.passkeysOf(ctx, user.ID)
 	if err != nil {
-		return nil, err
+		return CreationOptions{}, err
 	}
 	c := &p.config.Registration
 	ext, err := extensions(ctx, c.Extensions, c.ExtensionsFunc)
 	if err != nil {
-		return nil, err
+		return CreationOptions{}, err
 	}
 	all := Extensions{}
 	for name, input := range ext {
@@ -142,7 +142,7 @@ func (p *Plugin) registrationOptions(ctx context.Context, r *betterauth.Request,
 	if displayName == "" {
 		displayName = user.Name
 	}
-	options := &CreationOptions{
+	options := CreationOptions{
 		Challenge: newChallenge(),
 		RP:        RelyingParty{Name: p.config.RPName, ID: p.rpID(r)},
 		User: CredentialUser{
@@ -196,12 +196,12 @@ func (p *Plugin) registrant(ctx context.Context, r *betterauth.Request, context 
 	return &u, nil, nil
 }
 
-func (p *Plugin) authenticationOptions(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*RequestOptions, error) {
+func (p *Plugin) authenticationOptions(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (RequestOptions, error) {
 	s, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return RequestOptions{}, err
 	}
-	options := &RequestOptions{
+	options := RequestOptions{
 		RPID: p.rpID(r), Challenge: newChallenge(), Timeout: timeout.Milliseconds(), UserVerification: p.config.Selection.UserVerification,
 	}
 	user := User{}
@@ -209,7 +209,7 @@ func (p *Plugin) authenticationOptions(ctx context.Context, r *betterauth.Reques
 		user.ID = s.User.ID
 		mine, err := p.passkeysOf(ctx, user.ID)
 		if err != nil {
-			return nil, err
+			return RequestOptions{}, err
 		}
 		if len(mine) > 0 {
 			options.AllowCredentials = descriptors(mine)
@@ -217,7 +217,7 @@ func (p *Plugin) authenticationOptions(ctx context.Context, r *betterauth.Reques
 	}
 	c := &p.config.Authentication
 	if options.Extensions, err = extensions(ctx, c.Extensions, c.ExtensionsFunc); err != nil {
-		return nil, err
+		return RequestOptions{}, err
 	}
 	return options, p.store(ctx, r, &challenge{Type: authenticating, Expected: options.Challenge, User: user})
 }

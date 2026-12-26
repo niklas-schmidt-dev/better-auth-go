@@ -179,7 +179,7 @@ func TestIdentityBoundary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var seen []sso.Mutation
-			s := start(t, sso.Config{GuardMutation: func(_ context.Context, m *sso.Mutation) error { seen = append(seen, *m); return nil }})
+			s := start(t, sso.Config{GuardMutation: func(_ context.Context, m sso.Mutation) error { seen = append(seen, m); return nil }})
 			in := oidc(nil, nil)
 			if c.config != nil {
 				in = s.samlInput(c.config, nil)
@@ -218,7 +218,7 @@ func TestIdentityBoundary(t *testing.T) {
 func TestUnreadableStoredMetadata(t *testing.T) {
 	t.Parallel()
 	var seen []bool
-	s := start(t, sso.Config{GuardMutation: func(_ context.Context, m *sso.Mutation) error {
+	s := start(t, sso.Config{GuardMutation: func(_ context.Context, m sso.Mutation) error {
 		seen = append(seen, m.ChangesAuthentication)
 		return nil
 	}})
@@ -238,7 +238,7 @@ func TestGuardMutation(t *testing.T) {
 	t.Parallel()
 	var s *server
 	refuse := true
-	s = start(t, sso.Config{GuardMutation: func(ctx context.Context, m *sso.Mutation) error {
+	s = start(t, sso.Config{GuardMutation: func(ctx context.Context, m sso.Mutation) error {
 		if !db.InTransaction(ctx) {
 			t.Error("no transaction")
 		}
@@ -283,7 +283,7 @@ func TestGuardMutation(t *testing.T) {
 func TestGuardNeedsTransaction(t *testing.T) {
 	t.Parallel()
 	calls := 0
-	s := start(t, sso.Config{GuardMutation: func(context.Context, *sso.Mutation) error { calls++; return nil }}, func(c *betterauth.Config) {
+	s := start(t, sso.Config{GuardMutation: func(context.Context, sso.Mutation) error { calls++; return nil }}, func(c *betterauth.Config) {
 		pool, err := sql.Open("sqlite", ":memory:")
 		if err != nil {
 			t.Fatal(err)
@@ -396,8 +396,7 @@ func TestConfigErrors(t *testing.T) {
 		"Providers[0] has no ID":                 {Providers: []sso.ConfiguredProvider{{}}},
 		`two Providers have the ID "a"`:          {Providers: []sso.ConfiguredProvider{{ID: "a", OIDC: &sso.OIDCConfig{}}, {ID: "a", OIDC: &sso.OIDCConfig{}}}},
 		`provider "a" has neither OIDC nor SAML`: {Providers: []sso.ConfiguredProvider{{ID: "a"}}},
-		"SAML.ClockSkew must not be negative":    {SAML: sso.SAMLOptions{ClockSkew: -1}},
-		"limits must not be negative":            {MaxProviders: -1},
+		"SAML.RequestExpiresIn must not":         {SAML: sso.SAMLOptions{RequestExpiresIn: -1}},
 		"must not start with an underscore":      {DomainVerification: sso.DomainVerification{TokenPrefix: "_x"}},
 	} {
 		_, err := betterauth.New(t.Context(), betterauth.Config{BaseURL: home, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{sso.New(c)}})

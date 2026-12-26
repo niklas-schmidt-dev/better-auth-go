@@ -13,10 +13,10 @@ func Twitter(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "twitter",
 		name: "Twitter",
-		endpoints: Endpoints{
-			Authorization: "https://x.com/i/oauth2/authorize",
-			Token:         "https://api.x.com/2/oauth2/token",
-			UserInfo:      "https://api.x.com/2/users/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://x.com/i/oauth2/authorize",
+			TokenURL:         "https://api.x.com/2/oauth2/token",
+			UserInfoURL:      "https://api.x.com/2/users/me",
 		},
 		scopes:   []string{"users.read", "tweet.read", "offline.access", "users.email"},
 		features: pkce,
@@ -30,7 +30,7 @@ func Twitter(c Config) oauth.Provider {
 // access to it get an error for the whole request.
 func twitterProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
 	load := func(field string) (raw claims, err error) {
-		req, err := bearer(ctx, p.endpoints.UserInfo+"?user.fields="+field, t)
+		req, err := bearer(ctx, p.endpoints.UserInfoURL+"?user.fields="+field, t)
 		if err != nil {
 			return nil, err
 		}

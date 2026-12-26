@@ -9,6 +9,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
 )
 
@@ -102,27 +103,27 @@ func refused[In, Out any](t testing.TB, e *betterauth.Endpoint[In, Out], p *pers
 }
 
 // create makes an organization of p, which becomes the active one.
-func (a *app) create(t testing.TB, p *person, slug string) *organization.CreateOrganizationResult {
+func (a *app) create(t testing.TB, p *person, slug string) *organization.CreateResult {
 	t.Helper()
-	return call(t, a.org.API.CreateOrganization, p, organization.CreateOrganizationInput{Name: slug, Slug: slug})
+	return new(call(t, a.org.API.Create, p, organization.CreateInput{Name: slug, Slug: slug}))
 }
 
 // join adds p to an organization, which becomes the active one.
 func (a *app) join(t testing.TB, organizationID string, p *person, roles ...string) *organization.Member {
 	t.Helper()
 	m := call(t, a.org.API.AddMember, nil, organization.AddMemberInput{UserID: p.ID, OrganizationID: organizationID, Role: roles})
-	call(t, a.org.API.SetActiveOrganization, p, setActive(organizationID))
-	return m
+	call(t, a.org.API.SetActive, p, setActive(organizationID))
+	return &m
 }
 
 func (a *app) invite(t testing.TB, by *person, email string, teams []string, roles ...string) *organization.Invitation {
 	t.Helper()
-	return call(t, a.org.API.CreateInvitation, by, organization.CreateInvitationInput{Email: email, Role: roles, TeamID: teams})
+	return new(call(t, a.org.API.CreateInvitation, by, organization.CreateInvitationInput{Email: email, Role: roles, TeamID: teams}))
 }
 
 func (a *app) team(t testing.TB, by *person, name string) *organization.Team {
 	t.Helper()
-	return call(t, a.org.API.CreateTeam, by, organization.CreateTeamInput{Name: name})
+	return new(call(t, a.org.API.CreateTeam, by, organization.CreateTeamInput{Name: name}))
 }
 
 // active returns the organization and team of the session as the server stores
@@ -169,9 +170,9 @@ func (a *app) insert[T db.Model](t testing.TB, v *T) *T {
 	return v
 }
 
-func (a *app) can(t testing.TB, p *person, check organization.PermissionCheck) bool {
+func (a *app) can(t testing.TB, p *person, check access.Requested) bool {
 	t.Helper()
-	return call(t, a.org.API.HasPermission, p, organization.HasPermissionInput{PermissionCheck: check}).Success
+	return call(t, a.org.API.HasPermission, p, organization.HasPermissionInput{Requested: check}).Success
 }
 
 func equal[E comparable](t testing.TB, what string, got, want []E) {

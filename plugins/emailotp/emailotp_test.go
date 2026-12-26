@@ -14,6 +14,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/emailotp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func TestVerifyEmail(t *testing.T) {
@@ -41,7 +42,7 @@ func TestVerifyEmail(t *testing.T) {
 	if s.stored(t, emailotp.VerifyEmail, testUser.Email) != "" {
 		t.Error("the code is still stored")
 	}
-	s.verify(t, testUser.Email, code).WantError(t, 400, emailotp.ErrInvalid)
+	s.verify(t, testUser.Email, code).WantError(t, 400, emailotp.ErrInvalidCode)
 
 	t.Run("with sign-in", func(t *testing.T) {
 		s := newServer(t, emailotp.Config{}, func(c *betterauth.Config) { c.EmailVerification.AutoSignIn = true })
@@ -116,7 +117,7 @@ func TestSignIn(t *testing.T) {
 	if s.stored(t, emailotp.SignIn, testUser.Email) != "" {
 		t.Error("the code is still stored")
 	}
-	s.signIn(t, testUser.Email, code).WantError(t, 400, emailotp.ErrInvalid)
+	s.signIn(t, testUser.Email, code).WantError(t, 400, emailotp.ErrInvalidCode)
 
 	t.Run("new user", func(t *testing.T) {
 		code := s.send(t, "New@Example.com", emailotp.SignIn)
@@ -181,7 +182,7 @@ func TestSignIn(t *testing.T) {
 		refuse = ""
 		code = s.send(t, testUser.Email, emailotp.SignIn)
 		refuse = "update"
-		s.signIn(t, testUser.Email, code).WantError(t, 400, emailotp.ErrInvalid)
+		s.signIn(t, testUser.Email, code).WantError(t, 400, emailotp.ErrInvalidCode)
 		code = s.send(t, testUser.Email, emailotp.VerifyEmail)
 		s.verify(t, testUser.Email, code).WantError(t, 500, betterauth.ErrFailedToUpdateUser)
 		refuse = "session"
@@ -213,20 +214,16 @@ func TestSignInTakesOver(t *testing.T) {
 
 func TestSendAfterSignUp(t *testing.T) {
 	t.Parallel()
-	type generated struct {
-		email   string
-		purpose emailotp.Purpose
-	}
-	var asked []generated
-	s := newServer(t, emailotp.Config{SendOnSignUp: true, Generate: func(_ context.Context, email string, p emailotp.Purpose) (string, error) {
-		asked = append(asked, generated{email, p})
+	var asked []emailotp.CodeRequest
+	s := newServer(t, emailotp.Config{SendOnSignUp: true, GenerateCode: func(_ context.Context, r emailotp.CodeRequest) (string, error) {
+		asked = append(asked, r)
 		return "123456", nil
 	}})
 	s.mails.Reset()
 	asked = nil
 	s.signUp(t, "test8@email.com")
 	want := emailotp.Mail{Email: "test8@email.com", Code: "123456", Purpose: emailotp.VerifyEmail}
-	if s.mails.Len() != 1 || s.mails.Last(t) != want || !slices.Equal(asked, []generated{{want.Email, want.Purpose}}) {
+	if s.mails.Len() != 1 || s.mails.Last(t) != want || !slices.Equal(asked, []emailotp.CodeRequest{{Email: want.Email, Purpose: want.Purpose}}) {
 		t.Errorf("mails %+v, codes for %+v", s.mails.All(), asked)
 	}
 	s.verify(t, want.Email, want.Code).Want(t, 200)
@@ -313,7 +310,7 @@ func TestSendCode(t *testing.T) {
 	}
 	// So are the answers to a wrong code.
 	known, unknown := s.check(t, testUser.Email, emailotp.VerifyEmail, "x"), s.check(t, "non-existent@domain.com", emailotp.VerifyEmail, "x")
-	if known.WantError(t, 400, emailotp.ErrInvalid); string(known.Body) != string(unknown.WantError(t, 400, emailotp.ErrInvalid).Body) {
+	if known.WantError(t, 400, emailotp.ErrInvalidCode); string(known.Body) != string(unknown.WantError(t, 400, emailotp.ErrInvalidCode).Body) {
 		t.Errorf("answers %s and %s", known.Body, unknown.Body)
 	}
 	// A code for an address without a user does not create one.
@@ -321,7 +318,7 @@ func TestSendCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.signIn(t, "new@example.com", code).WantError(t, 400, emailotp.ErrInvalid)
+	s.signIn(t, "new@example.com", code).WantError(t, 400, emailotp.ErrInvalidCode)
 
 	t.Run("failing mail", func(t *testing.T) {
 		s.mails.Fail(errors.New("mail server down"))
@@ -370,16 +367,16 @@ func TestServerCodes(t *testing.T) {
 	custom := func(_ context.Context, code string) (string, error) { return code + "encrypted", nil }
 	for _, test := range []struct {
 		name     string
-		storage  emailotp.Storage
+		storage  secret.Storage
 		readable bool
 	}{
-		{"plain", emailotp.Storage{}, true},
-		{"hashed", emailotp.Storage{Hashed: true}, false},
-		{"encrypted", emailotp.Storage{Encrypted: true}, true},
-		{"custom cipher", emailotp.Storage{Encrypt: custom, Decrypt: func(_ context.Context, v string) (string, error) {
+		{"plain", secret.Plain, true},
+		{"hashed", secret.Hashed, false},
+		{"encrypted", secret.Encrypted, true},
+		{"custom cipher", secret.EncryptedBy(custom, func(_ context.Context, v string) (string, error) {
 			return strings.TrimSuffix(v, "encrypted"), nil
-		}}, true},
-		{"custom hash", emailotp.Storage{Hash: custom}, false},
+		}), true},
+		{"custom hash", secret.HashedBy(custom), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -424,7 +421,7 @@ func TestServerCodes(t *testing.T) {
 func TestGenerate(t *testing.T) {
 	t.Parallel()
 	next, fail := "123456", error(nil)
-	s := newServer(t, emailotp.Config{Digits: 8, Generate: func(context.Context, string, emailotp.Purpose) (string, error) { return next, fail }})
+	s := newServer(t, emailotp.Config{Digits: 8, GenerateCode: func(context.Context, emailotp.CodeRequest) (string, error) { return next, fail }})
 	if code := s.send(t, testUser.Email, emailotp.VerifyEmail); code != "123456" {
 		t.Errorf("code %q", code)
 	}
@@ -443,7 +440,7 @@ func TestExpiry(t *testing.T) {
 		s := newServer(t, emailotp.Config{})
 		code := s.send(t, testUser.Email, emailotp.VerifyEmail)
 		time.Sleep(6 * time.Minute)
-		s.verify(t, testUser.Email, code).WantError(t, 400, emailotp.ErrExpired)
+		s.verify(t, testUser.Email, code).WantError(t, 400, emailotp.ErrCodeExpired)
 		code = s.send(t, testUser.Email, emailotp.VerifyEmail)
 		time.Sleep(4 * time.Minute)
 		s.verify(t, testUser.Email, code).Want(t, 200)
@@ -453,7 +450,7 @@ func TestExpiry(t *testing.T) {
 			t.Errorf("code %q", code)
 		}
 		time.Sleep(11 * time.Second)
-		s.verify(t, testUser.Email, code).WantError(t, 400, emailotp.ErrExpired)
+		s.verify(t, testUser.Email, code).WantError(t, 400, emailotp.ErrCodeExpired)
 	})
 }
 
@@ -473,15 +470,15 @@ func TestReuse(t *testing.T) {
 		if second == first {
 			t.Error("an expired code was sent again")
 		}
-		s.verify(t, testUser.Email, "wrong1").WantError(t, 400, emailotp.ErrInvalid)
-		s.verify(t, testUser.Email, "wrong2").WantError(t, 400, emailotp.ErrInvalid)
+		s.verify(t, testUser.Email, "wrong1").WantError(t, 400, emailotp.ErrInvalidCode)
+		s.verify(t, testUser.Email, "wrong2").WantError(t, 400, emailotp.ErrInvalidCode)
 		if third := s.send(t, testUser.Email, emailotp.VerifyEmail); third == second {
 			t.Error("a code without attempts was sent again")
 		}
 	})
-	for name, storage := range map[string]emailotp.Storage{
-		"hashed":      {Hashed: true},
-		"custom hash": {Hash: func(_ context.Context, code string) (string, error) { return "hashed-" + code, nil }},
+	for name, storage := range map[string]secret.Storage{
+		"hashed":      secret.Hashed,
+		"custom hash": secret.HashedBy(func(_ context.Context, code string) (string, error) { return "hashed-" + code, nil }),
 	} {
 		s := newServer(t, emailotp.Config{Reuse: true, Storage: storage})
 		if a, b := s.send(t, testUser.Email, emailotp.VerifyEmail), s.send(t, testUser.Email, emailotp.VerifyEmail); a == b {
@@ -525,7 +522,7 @@ func TestRateLimit(t *testing.T) {
 		window time.Duration
 	}{
 		"default": {emailotp.Config{}, 3, time.Minute},
-		"custom":  {emailotp.Config{RateLimitMax: 1, RateLimitWindow: 10 * time.Second}, 1, 10 * time.Second},
+		"custom":  {emailotp.Config{RateLimit: betterauth.RateLimitRule{Max: 1, Window: 10 * time.Second}}, 1, 10 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -561,9 +558,7 @@ func TestRateLimit(t *testing.T) {
 func TestConfig(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]emailotp.Config{
-		"two forms of storage": {Storage: emailotp.Storage{Hashed: true, Encrypted: true}},
-		"half a cipher":        {Storage: emailotp.Storage{Encrypt: func(_ context.Context, v string) (string, error) { return v, nil }}},
-		"negative digits":      {Digits: -1},
+		"negative digits": {Digits: -1},
 	} {
 		_, err := betterauth.New(t.Context(), betterauth.Config{
 			Secret: betterauthtest.Secret, BaseURL: betterauthtest.BaseURL, Plugins: []betterauth.Plugin{emailotp.New(c)},

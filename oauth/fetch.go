@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // ErrRedirect is returned when an endpoint answers with an HTTP redirect.
@@ -117,8 +119,8 @@ func GetBearer(ctx context.Context, endpoint, accessToken string) (*http.Request
 	return req, nil
 }
 
-func postForm(ctx context.Context, endpoint string, body *Params) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body.Encode()))
+func postForm(ctx context.Context, endpoint string, body netx.Query) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body.String()))
 	if err != nil {
 		return nil, err
 	}

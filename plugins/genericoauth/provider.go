@@ -62,7 +62,7 @@ func (p *provider) Policy() oauth.Policy {
 	c := &p.cfg
 	policy := oauth.Policy{
 		DisableSignUp: c.DisableSignUp, DisableImplicitSignUp: c.DisableImplicitSignUp,
-		RequireEmailVerification: c.RequireEmailVerified, UpdateUserInfo: c.UpdateUserInfoOnSignIn,
+		RequireEmailVerification: c.RequireEmailVerification, UpdateUserInfo: c.UpdateUserInfo,
 		AllowIDPInitiated: c.AllowIDPInitiated, DisableIDTokenSignIn: true,
 	}
 	if s := p.state.Load(); s != nil {
@@ -85,7 +85,7 @@ func (p *provider) AuthorizationURL(_ context.Context, req oauth.AuthorizationRe
 	if s == nil {
 		return nil, errNotAvailable
 	}
-	if s.client.AuthorizationEndpoint == "" {
+	if s.client.Endpoints.AuthorizationURL == "" {
 		return nil, ErrInvalidConfiguration.WithStatus(http.StatusBadRequest)
 	}
 	c := &p.cfg
@@ -100,9 +100,9 @@ func (p *provider) AuthorizationURL(_ context.Context, req oauth.AuthorizationRe
 	opts := oauth.AuthorizationOptions{
 		ResponseType: c.ResponseType, ResponseMode: c.ResponseMode, Prompt: c.Prompt, AccessType: c.AccessType,
 	}
-	for name, value := range c.AuthorizationParams.All() {
-		if !oauth.IsReservedAuthorizationParam(name) {
-			opts.Defaults.Set(name, value)
+	for _, p := range c.AuthorizationParams {
+		if !oauth.IsReservedAuthorizationParam(p.Name) {
+			opts.Defaults.Set(p.Name, p.Value)
 		}
 	}
 	return p.client(s).AuthorizationURL(req, &opts)
@@ -117,7 +117,7 @@ func (p *provider) Exchange(ctx context.Context, req oauth.CodeExchange) (*oauth
 		return nil, errNotAvailable
 	case c.Exchange != nil:
 		tokens, err = c.Exchange(ctx, req)
-	case s.client.TokenEndpoint == "":
+	case s.client.Endpoints.TokenURL == "":
 		return nil, ErrTokenURLNotFound.WithStatus(http.StatusBadRequest)
 	default:
 		if c.DisablePKCE {
@@ -139,7 +139,7 @@ func (p *provider) Refresh(ctx context.Context, refreshToken string) (*oauth.Tok
 	if s == nil {
 		return nil, errNotAvailable
 	}
-	if s.client.TokenEndpoint == "" {
+	if s.client.Endpoints.TokenURL == "" {
 		return nil, ErrTokenURLNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if refreshToken == "" {
@@ -286,10 +286,10 @@ func (p *provider) userInfo(ctx context.Context, s *endpoints, t *oauth.Tokens, 
 		maps.Copy(raw, claims)
 		return raw, nil
 	}
-	if s.userInfo == "" || t.AccessToken == "" {
+	if s.client.Endpoints.UserInfoURL == "" || t.AccessToken == "" {
 		return nil, noProfile(errors.New("there is no user info endpoint or access token"))
 	}
-	raw, err := fetchUser(ctx, p.http, s.userInfo, t.AccessToken)
+	raw, err := fetchUser(ctx, p.http, s.client.Endpoints.UserInfoURL, t.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +302,10 @@ func (p *provider) userInfo(ctx context.Context, s *endpoints, t *oauth.Tokens, 
 // EndSessionURL implements oauth.EndSessionURLer.
 func (p *provider) EndSessionURL(ctx context.Context, req oauth.EndSessionRequest) (*url.URL, error) {
 	s, c := p.state.Load(), &p.cfg
-	if s == nil || c.DisableProviderLogout || s.endSession == "" {
+	if s == nil || c.DisableProviderLogout || s.client.Endpoints.EndSessionURL == "" {
 		return nil, nil
 	}
-	u, err := netx.ParseURL(s.endSession)
+	u, err := netx.ParseURL(s.client.Endpoints.EndSessionURL)
 	if err != nil {
 		return nil, nil
 	}

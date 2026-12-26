@@ -43,7 +43,7 @@ var limitPlugin = pipeWith(func(reg *betterauth.Registry) {
 func limitOn(c *betterauth.Config) { c.RateLimit.Enabled, c.RateLimit.Max = betterauth.On, 5 }
 
 func limitFrom(ip string) betterauthtest.RequestOption {
-	return betterauthtest.WithHeader("X-Forwarded-For", ip)
+	return func(r *http.Request) { r.RemoteAddr = netip.AddrPortFrom(netip.MustParseAddr(ip), 1234).String() }
 }
 
 // limitAllowed counts how many of the requests are answered before the first 429.
@@ -244,7 +244,7 @@ func TestRateLimitKeys(t *testing.T) {
 		t.Helper()
 		var l limitRecorder
 		srv := pipeNoUser.New(t, limitOn, func(c *betterauth.Config) { c.RateLimit.Limiter = &l }, configure)
-		srv.Client().Get(t, "/ok/?x=1", limitFrom(header), func(r *http.Request) { r.RemoteAddr = remote })
+		srv.Client().Get(t, "/ok/?x=1", betterauthtest.WithHeader("X-Forwarded-For", header), func(r *http.Request) { r.RemoteAddr = remote })
 		if keys := l.All(); len(keys) == 1 {
 			return keys[0]
 		}
@@ -258,7 +258,9 @@ func TestRateLimitKeys(t *testing.T) {
 		configure            func(*betterauth.Config)
 		want                 string
 	}{
-		{"header", "198.51.100.10", "192.0.2.1:99", nil, "198.51.100.10|/ok"},
+		{"header of a proxy nearby", "198.51.100.10", "10.0.0.5:99", nil, "198.51.100.10|/ok"},
+		{"header of anybody else", "198.51.100.10", "192.0.2.1:99", nil, "192.0.2.1|/ok"},
+		{"configured header", "198.51.100.10", "192.0.2.1:99", func(c *betterauth.Config) { c.Advanced.ClientIP.Headers = []string{"X-Forwarded-For"} }, "198.51.100.10|/ok"},
 		{"connection", "", "192.0.2.1:99", nil, "192.0.2.1|/ok"},
 		{"IPv6 network", "2001:DB8:1:2:3::4", "", nil, "2001:0db8:0001:0002:0000:0000:0000:0000|/ok"},
 		{"mapped IPv4", "::ffff:198.51.100.10", "", nil, "198.51.100.10|/ok"},

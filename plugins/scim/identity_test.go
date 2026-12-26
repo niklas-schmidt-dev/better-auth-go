@@ -328,7 +328,7 @@ func TestLinkedUser(t *testing.T) {
 	f := start(t, scim.Config{}, func(c *betterauth.Config) { c.Database = trace })
 	id := f.create(t, "/Users", person("a@example.com", object{"externalId": "Directory-1"}))
 	user := row[betterauth.User](t, f)
-	acquire := func(connection, external string) (link *scim.UserLink, err error) {
+	acquire := func(connection, external string) (link scim.UserLink, err error) {
 		err = f.DB().InTx(t.Context(), func(ctx context.Context) error {
 			link, err = f.scim.LinkedUser(ctx, connection, external)
 			return err
@@ -345,7 +345,7 @@ func TestLinkedUser(t *testing.T) {
 		}
 	}
 
-	if link, err := acquire("workforce", "Directory-1"); err != nil || *link != (scim.UserLink{SCIMUserID: id, UserID: user.ID}) {
+	if link, err := acquire("workforce", "Directory-1"); err != nil || link != (scim.UserLink{SCIMUserID: id, UserID: user.ID}) {
 		t.Fatalf("got %+v, %v", link, err)
 	}
 	f.as(otherToken).get(t, "/Users")

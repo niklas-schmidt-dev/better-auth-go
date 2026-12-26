@@ -53,8 +53,8 @@ func TestNormalizeIP(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			for _, c := range cases {
-				if got := NormalizeIP(netip.MustParseAddr(c.ip), c.subnet); got != c.want {
-					t.Errorf("NormalizeIP(%s, %d) = %s, want %s", c.ip, c.subnet, got, c.want)
+				if got := normalizeIP(netip.MustParseAddr(c.ip), c.subnet); got != c.want {
+					t.Errorf("normalizeIP(%s, %d) = %s, want %s", c.ip, c.subnet, got, c.want)
 				}
 			}
 		})
@@ -124,9 +124,28 @@ func TestClientIP(t *testing.T) {
 			if got, ok := new(ClientIP{Disabled: true}).FromRequest(r); ok {
 				t.Errorf("disabled, but FromRequest = %q", got)
 			}
-			r.Header.Set("X-Forwarded-For", "198.51.100.1")
-			if got, _ := new(ClientIP{}).FromRequest(r); got != "198.51.100.1" {
-				t.Errorf("header ignored: %q", got)
+		}
+	})
+	t.Run("header by default only from a proxy nearby", func(t *testing.T) {
+		t.Parallel()
+		const header, chain = "198.51.100.1", "198.51.100.1, 10.0.0.9"
+		for remote, near := range map[string]bool{
+			"127.0.0.1:80": true, "[::1]:80": true, "10.1.2.3:80": true, "172.20.0.4:80": true, "192.168.1.1:80": true, "[fd00::1]:80": true,
+			"[::ffff:10.0.0.1]:80": true, "169.254.1.1:80": true, "100.64.0.2:80": true, "@": true, "": true,
+			"203.0.113.9:80": false, "8.8.8.8:80": false, "[2606:4700::1]:80": false,
+		} {
+			r := &http.Request{RemoteAddr: remote, Header: http.Header{"X-Forwarded-For": {header}}}
+			if got, _ := new(ClientIP{}).FromRequest(r); (got == header) != near {
+				t.Errorf("connection from %q: the client is %q", remote, got)
+			}
+			// A configuration decides alone.
+			if got, _ := new(ClientIP{Headers: []string{"X-Forwarded-For"}}).FromRequest(r); got != header {
+				t.Errorf("connection from %q with Headers: the client is %q", remote, got)
+			}
+			r.Header.Set("X-Forwarded-For", chain)
+			trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+			if got, _ := new(ClientIP{TrustedProxies: trusted}).FromRequest(r); got != header {
+				t.Errorf("connection from %q with TrustedProxies: the client is %q", remote, got)
 			}
 		}
 	})

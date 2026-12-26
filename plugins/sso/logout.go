@@ -140,11 +140,10 @@ func (p *Plugin) singleLogout(ctx context.Context, r *betterauth.Request, in *SL
 	if !p.config.SAML.SingleLogout {
 		return nil, ErrSingleLogoutDisabled
 	}
-	request, answer, binding := in.SAMLRequest, in.SAMLResponse, saml.BindingPost
-	if request == "" && answer == "" {
-		request, answer, binding = in.QuerySAMLRequest, in.QuerySAMLResponse, saml.BindingRedirect
+	request, answer, state, binding := in.SAMLRequest, in.SAMLResponse, in.RelayState, saml.BindingRedirect
+	if form, response := posted(r, "SAMLRequest"), posted(r, "SAMLResponse"); form != "" || response != "" {
+		request, answer, binding = form, response, saml.BindingPost
 	}
-	state := cmp.Or(in.RelayState, in.QueryRelayState)
 	back := safeRedirect(r, r.Origin()+"/sso/saml2/sp/slo/"+in.ProviderID, state)
 	if request == "" && answer == "" {
 		return nil, r.OAuth().RedirectError(back, flowError("invalid_request", "missing_logout_data"))
@@ -296,7 +295,7 @@ func (p *Plugin) startLogout(ctx context.Context, r *betterauth.Request, in *Log
 		return none, err
 	}
 	err = p.Auth().Verifications.Create(ctx, &betterauth.Verification{
-		Identifier: logoutRequestPrefix + req.ID, Value: in.ProviderID, ExpiresAt: now.Add(p.config.SAML.LogoutRequestTTL),
+		Identifier: logoutRequestPrefix + req.ID, Value: in.ProviderID, ExpiresAt: now.Add(p.config.SAML.LogoutRequestExpiresIn),
 	})
 	if err != nil && !errors.Is(err, betterauth.ErrCancelWrite) {
 		return none, err

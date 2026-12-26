@@ -31,13 +31,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
 )
@@ -75,16 +75,16 @@ type Plugin struct {
 
 // API are the endpoints of the provider.
 type API struct {
-	// GetServerConfig and GetOpenIDConfig return the discovery documents.
-	GetServerConfig *betterauth.Endpoint[betterauth.None, *ServerMetadata]
-	GetOpenIDConfig *betterauth.Endpoint[betterauth.None, *ServerMetadata]
+	// ServerMetadata and OpenIDMetadata return the discovery documents.
+	ServerMetadata *betterauth.Endpoint[betterauth.None, ServerMetadata]
+	OpenIDMetadata *betterauth.Endpoint[betterauth.None, ServerMetadata]
 
-	Authorize *betterauth.Endpoint[AuthorizeInput, *RedirectResult]
+	Authorize *betterauth.Endpoint[AuthorizeInput, RedirectResult]
 	// Consent and Continue are called by the pages of the application.
-	Consent  *betterauth.Endpoint[ConsentInput, *RedirectResult]
-	Continue *betterauth.Endpoint[ContinueInput, *RedirectResult]
+	Consent  *betterauth.Endpoint[ConsentInput, RedirectResult]
+	Continue *betterauth.Endpoint[ContinueInput, RedirectResult]
 
-	Token      *betterauth.Endpoint[TokenInput, *TokenResponse]
+	Token      *betterauth.Endpoint[TokenInput, TokenResponse]
 	Introspect *betterauth.Endpoint[TokenActionInput, Introspection]
 	// Revoke has no result.
 	Revoke   *betterauth.Endpoint[TokenActionInput, any]
@@ -96,44 +96,45 @@ type API struct {
 	ConfirmEndSession *betterauth.Endpoint[ConfirmEndSessionInput, any]
 
 	// Register is dynamic client registration.
-	Register *betterauth.Endpoint[RegisterInput, *ClientInfo]
+	Register *betterauth.Endpoint[RegisterInput, ClientInfo]
 
 	// Users manage their own clients, or those of their organization. The Admin
 	// operations are not reachable over HTTP and accept settings a user must not
 	// choose, but still act for the user of the session.
-	CreateClient      *betterauth.Endpoint[CreateClientInput, *ClientInfo]
-	AdminCreateClient *betterauth.Endpoint[AdminCreateClientInput, *ClientInfo]
-	GetClient         *betterauth.Endpoint[ClientQuery, *ClientInfo]
-	ListClients       *betterauth.Endpoint[betterauth.None, []*ClientInfo]
-	UpdateClient      *betterauth.Endpoint[UpdateClientInput, *ClientInfo]
-	AdminUpdateClient *betterauth.Endpoint[AdminUpdateClientInput, *ClientInfo]
-	RotateSecret      *betterauth.Endpoint[ClientIDInput, *ClientInfo]
+	CreateClient      *betterauth.Endpoint[CreateClientInput, ClientInfo]
+	AdminCreateClient *betterauth.Endpoint[AdminCreateClientInput, ClientInfo]
+	GetClient         *betterauth.Endpoint[ClientQuery, ClientInfo]
+	ListClients       *betterauth.Endpoint[betterauth.None, []ClientInfo]
+	UpdateClient      *betterauth.Endpoint[UpdateClientInput, ClientInfo]
+	AdminUpdateClient *betterauth.Endpoint[AdminUpdateClientInput, ClientInfo]
+	RotateSecret      *betterauth.Endpoint[ClientIDInput, ClientInfo]
 	DeleteClient      *betterauth.Endpoint[ClientIDInput, betterauth.None]
 	// RotateKeys is called by clients with private_key_jwt themselves.
-	RotateKeys *betterauth.Endpoint[RotateKeysInput, *RotateKeysResult]
+	RotateKeys *betterauth.Endpoint[RotateKeysInput, RotateKeysResult]
 	// GetPublicClient returns what the login and consent pages show.
 	// GetClientPrelogin does so before the user has signed in.
-	GetPublicClient   *betterauth.Endpoint[ClientQuery, *ClientInfo]
-	GetClientPrelogin *betterauth.Endpoint[PreloginInput, *ClientInfo]
+	GetPublicClient   *betterauth.Endpoint[ClientQuery, ClientInfo]
+	GetClientPrelogin *betterauth.Endpoint[PreloginInput, ClientInfo]
 
-	GetConsent    *betterauth.Endpoint[ConsentQuery, *Consent]
+	GetConsent    *betterauth.Endpoint[ConsentQuery, Consent]
 	ListConsents  *betterauth.Endpoint[betterauth.None, []Consent]
-	UpdateConsent *betterauth.Endpoint[UpdateConsentInput, *Consent]
+	UpdateConsent *betterauth.Endpoint[UpdateConsentInput, Consent]
 	DeleteConsent *betterauth.Endpoint[DeleteConsentInput, betterauth.None]
 
 	// Resources are managed from Go only.
-	CreateResource *betterauth.Endpoint[ResourceInput, *Resource]
+	CreateResource *betterauth.Endpoint[ResourceInput, Resource]
 	ListResources  *betterauth.Endpoint[betterauth.None, []Resource]
-	GetResource    *betterauth.Endpoint[ResourcePath, *Resource]
-	UpdateResource *betterauth.Endpoint[UpdateResourceInput, *Resource]
-	DeleteResource *betterauth.Endpoint[ResourcePath, *DeleteResourceResult]
-	LinkResource   *betterauth.Endpoint[ResourceClientPath, *LinkResult]
-	UnlinkResource *betterauth.Endpoint[ResourceClientPath, *UnlinkResult]
+	GetResource    *betterauth.Endpoint[ResourcePath, Resource]
+	UpdateResource *betterauth.Endpoint[UpdateResourceInput, Resource]
+	DeleteResource *betterauth.Endpoint[ResourcePath, DeleteResourceResult]
+	LinkResource   *betterauth.Endpoint[ResourceClientPath, LinkResult]
+	UnlinkResource *betterauth.Endpoint[ResourceClientPath, UnlinkResult]
 }
 
 // New returns the plugin. Mistakes in the configuration are reported by
 // betterauth.New.
 func New(c Config) *Plugin {
+	c.applyDefaults()
 	p := &Plugin{config: c}
 	p.resources.p = p
 	p.addEndpoints()
@@ -143,31 +144,13 @@ func New(c Config) *Plugin {
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "oauth-provider" }
 
-// Config returns the configuration with defaults filled in. It must not be
-// changed.
-func (p *Plugin) Config() *Config { return &p.config }
-
-// OAuthProvider returns p. Plugins that embed *Plugin inherit it, so that [Find]
-// works with them as well.
-func (p *Plugin) OAuthProvider() *Plugin { return p }
-
-// Find returns the provider of a server, also if another plugin such as mcp
-// contains it.
-func Find(a *betterauth.Auth) (*Plugin, bool) {
-	p, ok := a.Plugin[interface {
-		betterauth.Plugin
-		OAuthProvider() *Plugin
-	}]()
-	if !ok {
-		return nil, false
-	}
-	return p.OAuthProvider(), true
-}
+// Config returns a copy of the configuration with defaults filled in.
+func (p *Plugin) Config() Config { return p.config }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
 	c := reg.Config()
-	if err := p.config.complete(); err != nil {
+	if err := p.config.check(); err != nil {
 		return err
 	}
 	if c.SecondaryStorage != nil && !c.Session.StoreInDatabase {
@@ -182,7 +165,12 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		}
 	}
 	reg.Tables(tables()...)
-	for key, o := range p.config.Tables {
+	t := &p.config.Tables
+	for key, o := range map[string]db.TableOptions{
+		Client{}.TableKey(): t.Client, Resource{}.TableKey(): t.Resource, ClientResource{}.TableKey(): t.ClientResource,
+		RefreshToken{}.TableKey(): t.RefreshToken, AccessToken{}.TableKey(): t.AccessToken, Consent{}.TableKey(): t.Consent,
+		usedAssertion{}.TableKey(): t.ClientAssertion,
+	} {
 		reg.TableOptions(key, o)
 	}
 	reg.Endpoints(&p.API)
@@ -193,6 +181,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.DatabaseHooks(betterauth.DatabaseHooks{Session: betterauth.Hooks[betterauth.Session]{
 		BeforeDelete: p.sessionEnding, AfterDelete: p.sessionEnded,
 	}})
+	reg.OnClaim(p.forgetGrants)
 	reg.OnInit(p.start)
 	return nil
 }
@@ -212,7 +201,7 @@ func (p *Plugin) start(ctx context.Context) error {
 	p.Auth().Logger().DebugContext(ctx, "OAuth clients are restricted to the resources they are linked to", "restricted", !p.config.AnyClientResource)
 	// Not fatal: the tables may not exist yet, and the first lookup tries again.
 	if err := p.resources.seed(ctx); err != nil {
-		if missingTable.MatchString(err.Error()) {
+		if errors.Is(err, db.ErrNoTable) {
 			p.Auth().Logger().DebugContext(ctx, "the OAuth resources are created once the tables exist")
 		} else {
 			p.Auth().Logger().ErrorContext(ctx, "failed to create the configured OAuth resources, which is tried again on their first use", "error", err)
@@ -220,8 +209,6 @@ func (p *Plugin) start(ctx context.Context) error {
 	}
 	return nil
 }
-
-var missingTable = regexp.MustCompile(`(?i)no such table|does not exist|doesn't exist|invalid object name`)
 
 var formOnly = []string{"application/x-www-form-urlencoded"}
 
@@ -234,8 +221,8 @@ func (p *Plugin) addEndpoints() {
 	requestErrors := fieldCodes{}.answer
 
 	p.API = API{
-		GetServerConfig: betterauth.NewEndpoint(spec{Name: "getOAuthServerConfig", Methods: get, Path: pathServerMetadata, ServerOnly: true}, p.serverConfig),
-		GetOpenIDConfig: betterauth.NewEndpoint(spec{Name: "getOpenIdConfig", Methods: get, Path: pathOpenIDConfig, ServerOnly: true}, p.openIDConfig),
+		ServerMetadata: betterauth.NewEndpoint(spec{Name: "getOAuthServerConfig", Methods: get, Path: pathServerMetadata, ServerOnly: true}, p.serverConfig),
+		OpenIDMetadata: betterauth.NewEndpoint(spec{Name: "getOpenIdConfig", Methods: get, Path: pathOpenIDConfig, ServerOnly: true}, p.openIDConfig),
 
 		Authorize: betterauth.NewEndpoint(spec{
 			Name: "oauth2Authorize", Methods: both, Path: pathAuthorize, MediaTypes: formOnly,

@@ -20,7 +20,7 @@ func ParseTokens(raw map[string]any) *Tokens {
 		IDToken:               str("id_token"),
 		AccessTokenExpiresAt:  expiry(now, raw["expires_in"]),
 		RefreshTokenExpiresAt: expiry(now, raw["refresh_token_expires_in"]),
-		Scopes:                ParseScope(raw["scope"]),
+		Scopes:                parseScope(raw["scope"]),
 		Raw:                   raw,
 	}
 }
@@ -48,10 +48,10 @@ func (t *Tokens) ExpiresInDefault(d time.Duration) {
 	}
 }
 
-// ParseScope reads the scope member of a token response. RFC 6749 makes it a
+// parseScope reads the scope member of a token response. RFC 6749 makes it a
 // space-delimited string, but some providers send an array. The result is empty
 // and not nil for anything else.
-func ParseScope(v any) []string {
+func parseScope(v any) []string {
 	scopes := []string{}
 	switch v := v.(type) {
 	case string:

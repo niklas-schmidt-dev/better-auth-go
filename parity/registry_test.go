@@ -5,6 +5,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/admin"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/anonymous"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
@@ -173,7 +174,7 @@ var plugins = map[string]setup{
 			return organization.New(organization.Config{Teams: organization.Teams{Enabled: true}})
 		},
 		"dynamic-access-control": func() betterauth.Plugin {
-			return organization.New(organization.Config{Control: organization.DefaultControl, DynamicRoles: organization.DynamicRoles{Enabled: true}})
+			return organization.New(organization.Config{Control: access.New(organization.Statements()), DynamicRoles: organization.DynamicRoles{Enabled: true}})
 		},
 		"additional-fields": func() betterauth.Plugin {
 			extra := db.TableOptions{Extra: []*db.Column{
@@ -188,7 +189,7 @@ var plugins = map[string]setup{
 	}},
 	"username": {configurations: map[string]func() betterauth.Plugin{
 		"default":                  func() betterauth.Plugin { return username.New(username.Config{}) },
-		"without-display-username": func() betterauth.Plugin { return username.New(username.Config{NoDisplayUsername: true}) },
+		"without-display-username": func() betterauth.Plugin { return username.New(username.Config{DisableDisplayUsername: true}) },
 	}},
 	"anonymous": {configurations: map[string]func() betterauth.Plugin{
 		"default": func() betterauth.Plugin { return anonymous.New(anonymous.Config{}) },
@@ -217,7 +218,7 @@ var plugins = map[string]setup{
 		configurations: map[string]func() betterauth.Plugin{
 			"default": func() betterauth.Plugin { return apikey.New(apikey.Config{}) },
 			"multiple-configurations": func() betterauth.Plugin {
-				return apikey.New(apikey.Config{ID: "user-keys", Additional: []apikey.Config{{ID: "org-keys", Owner: apikey.OwnerOrganization}}})
+				return apikey.New(apikey.Config{ID: "user-keys", Additional: []apikey.Kind{{ID: "org-keys", Owner: apikey.OwnerOrganization}}})
 			},
 		},
 	},

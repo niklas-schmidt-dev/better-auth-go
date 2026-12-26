@@ -62,14 +62,14 @@ func (p *Plugin) byUserCode(ctx context.Context, typed string) (*DeviceCode, err
 	return nil, badRequest("invalid_request", ErrInvalidUserCode)
 }
 
-// VerifyInput looks up a user code.
-type VerifyInput struct {
+// LookupInput looks up a user code.
+type LookupInput struct {
 	UserCode string `query:"user_code" doc:"The user code to verify"`
 }
 
-// VerifyResult is the state of a request. Only its owner sees the client, the
+// LookupResult is the state of a request. Only its owner sees the client, the
 // scope and what a [Grant] adds.
-type VerifyResult struct {
+type LookupResult struct {
 	UserCode string            `json:"user_code" doc:"The user code to verify"`
 	Status   Status            `json:"status" doc:"Current status of the device authorization"`
 	ClientID opt.Value[string] `json:"client_id,omitzero" doc:"The client requesting authorization, returned only to the authenticated user who owns this request"`
@@ -77,27 +77,31 @@ type VerifyResult struct {
 	Extra    map[string]any    `json:",embed"`
 }
 
-func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyInput) (*VerifyResult, error) {
+func (p *Plugin) lookup(ctx context.Context, r *betterauth.Request, in *LookupInput) (LookupResult, error) {
 	code, err := p.byUserCode(ctx, in.UserCode)
 	if err != nil {
-		return nil, err
+		return LookupResult{}, err
 	}
 	s, err := r.AuthenticateStored(ctx)
 	if err != nil {
-		return nil, err
+		return LookupResult{}, err
 	}
 	if s != nil && (code.UserID == nil || *code.UserID == "") && code.Status == Pending {
 		if code, err = p.claim(ctx, code, s.User.ID); err != nil {
-			return nil, err
+			return LookupResult{}, err
 		}
 	}
-	res := &VerifyResult{UserCode: in.UserCode, Status: code.Status}
+	res := LookupResult{UserCode: in.UserCode, Status: code.Status}
 	if s == nil || !code.ownedBy(s.User.ID) {
 		return res, nil
 	}
 	res.ClientID, res.Scope = opt.FromPtr(code.ClientID), opt.FromPtr(code.Scope)
 	if g := p.config.Grant; g != nil && g.Describe != nil {
-		res.Extra = maps.Clone(g.Describe(code))
+		more, err := g.Describe(ctx, code)
+		if err != nil {
+			return LookupResult{}, err
+		}
+		res.Extra = maps.Clone(more)
 		for _, own := range []string{"user_code", "status", "client_id", "scope"} {
 			delete(res.Extra, own)
 		}
@@ -136,7 +140,7 @@ func (p *Plugin) decide(ctx context.Context, r *betterauth.Request, userCode str
 		return err
 	}
 	if s == nil {
-		return protocolError(http.StatusUnauthorized, "unauthorized", ErrNotAuthenticated.Message)
+		return protocolError(http.StatusUnauthorized, "unauthorized", ErrNotAuthenticated.Message).Because(ErrNotAuthenticated)
 	}
 	code, err := p.byUserCode(ctx, userCode)
 	switch {

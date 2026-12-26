@@ -35,11 +35,11 @@ type Turnstile struct {
 	URL string
 }
 
-// Validate implements Validator.
+// Validate reports missing settings, see [Provider].
 func (p Turnstile) Validate() error { return requireSecret(p.Secret) }
 
 // Check implements Provider.
-func (p Turnstile) Check(ctx context.Context, a *Attempt) error {
+func (p Turnstile) Check(ctx context.Context, a Attempt) error {
 	body := map[string]string{"secret": p.Secret, "response": a.Token}
 	if a.ClientIP != "" {
 		body["remoteip"] = a.ClientIP
@@ -67,11 +67,11 @@ type ReCaptcha struct {
 	URL       string
 }
 
-// Validate implements Validator.
+// Validate reports missing settings, see [Provider].
 func (p ReCaptcha) Validate() error { return requireSecret(p.Secret) }
 
 // Check implements Provider.
-func (p ReCaptcha) Check(ctx context.Context, a *Attempt) error {
+func (p ReCaptcha) Check(ctx context.Context, a Attempt) error {
 	const name = "google-recaptcha"
 	v, err := siteVerifyForm(ctx, a, cmp.Or(p.URL, "https://www.google.com/recaptcha/api/siteverify"), p.Secret, "", "remoteip")
 	if err != nil {
@@ -91,11 +91,11 @@ type HCaptcha struct {
 	URL     string
 }
 
-// Validate implements Validator.
+// Validate reports missing settings, see [Provider].
 func (p HCaptcha) Validate() error { return requireSecret(p.Secret) }
 
 // Check implements Provider.
-func (p HCaptcha) Check(ctx context.Context, a *Attempt) error {
+func (p HCaptcha) Check(ctx context.Context, a Attempt) error {
 	v, err := siteVerifyForm(ctx, a, cmp.Or(p.URL, "https://api.hcaptcha.com/siteverify"), p.Secret, p.SiteKey, "remoteip")
 	if err != nil {
 		return err
@@ -111,11 +111,11 @@ type CaptchaFox struct {
 	URL     string
 }
 
-// Validate implements Validator.
+// Validate reports missing settings, see [Provider].
 func (p CaptchaFox) Validate() error { return requireSecret(p.Secret) }
 
 // Check implements Provider.
-func (p CaptchaFox) Check(ctx context.Context, a *Attempt) error {
+func (p CaptchaFox) Check(ctx context.Context, a Attempt) error {
 	v, err := siteVerifyForm(ctx, a, cmp.Or(p.URL, "https://api.captchafox.com/siteverify"), p.Secret, p.SiteKey, "remoteIp")
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func (v *verdict) accept(provider, action string, hostnames []string) error {
 	return nil
 }
 
-func siteVerifyForm(ctx context.Context, a *Attempt, url, secret, siteKey, addressField string) (*verdict, error) {
+func siteVerifyForm(ctx context.Context, a Attempt, url, secret, siteKey, addressField string) (*verdict, error) {
 	form := netx.Params("secret", secret, "response", a.Token)
 	if siteKey != "" {
 		form.Add("sitekey", siteKey)
@@ -155,7 +155,7 @@ func siteVerifyForm(ctx context.Context, a *Attempt, url, secret, siteKey, addre
 	return siteVerify(ctx, a, url, "application/x-www-form-urlencoded", []byte(form.String()))
 }
 
-func siteVerify(ctx context.Context, a *Attempt, url, contentType string, body []byte) (*verdict, error) {
+func siteVerify(ctx context.Context, a Attempt, url, contentType string, body []byte) (*verdict, error) {
 	if a.Token == "" {
 		return nil, ErrMissingResponse
 	}
@@ -182,11 +182,11 @@ func siteVerify(ctx context.Context, a *Attempt, url, contentType string, body [
 // BotID adapts Vercel BotID or a similar detection that works without a token.
 // The client has to protect the same paths.
 type BotID struct {
-	// Detect asks the service about a request. It must respect the deadline of
-	// its context.
-	Detect func(ctx context.Context, req *http.Request) (BotVerdict, error)
+	// Detect asks the service about the request that betterauth.RequestFrom returns.
+	// It must respect the deadline of its context.
+	Detect func(ctx context.Context) (BotVerdict, error)
 	// Allow decides about the verdict. By default bots are refused.
-	Allow func(ctx context.Context, req *http.Request, v BotVerdict) (bool, error)
+	Allow func(ctx context.Context, v BotVerdict) (bool, error)
 }
 
 // BotVerdict is what a service knows about the sender of a request.
@@ -198,7 +198,7 @@ type BotVerdict struct {
 	Category      string
 }
 
-// Validate implements Validator.
+// Validate reports missing settings, see [Provider].
 func (p BotID) Validate() error {
 	if p.Detect == nil {
 		return errors.New("BotID needs Detect")
@@ -207,14 +207,14 @@ func (p BotID) Validate() error {
 }
 
 // Check implements Provider.
-func (p BotID) Check(ctx context.Context, a *Attempt) error {
-	v, err := p.Detect(ctx, a.Request)
+func (p BotID) Check(ctx context.Context, _ Attempt) error {
+	v, err := p.Detect(ctx)
 	if err != nil {
 		return err
 	}
 	ok := !v.IsBot
 	if p.Allow != nil {
-		if ok, err = p.Allow(ctx, a.Request, v); err != nil {
+		if ok, err = p.Allow(ctx, v); err != nil {
 			return err
 		}
 	}

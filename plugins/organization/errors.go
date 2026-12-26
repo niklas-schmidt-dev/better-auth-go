@@ -16,8 +16,6 @@ var (
 	ErrAlreadyMember                  = betterauth.NewError("USER_IS_ALREADY_A_MEMBER_OF_THIS_ORGANIZATION", "User is already a member of this organization")
 	ErrMemberNotFound                 = betterauth.NewError("MEMBER_NOT_FOUND", "Member not found")
 	ErrRoleNotFound                   = betterauth.NewError("ROLE_NOT_FOUND", "Role not found")
-	ErrNotAllowedToCreateTeam         = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_CREATE_A_NEW_TEAM", "You are not allowed to create a new team")
-	ErrTeamAlreadyExists              = betterauth.NewError("TEAM_ALREADY_EXISTS", "Team already exists")
 	ErrTeamNotFound                   = betterauth.NewError("TEAM_NOT_FOUND", "Team not found")
 	ErrOnlyOwnerCannotLeave           = betterauth.NewError("YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER", "You cannot leave the organization as the only owner")
 	ErrOwnerRequired                  = betterauth.NewError("YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER", "You cannot leave the organization without an owner")
@@ -32,7 +30,6 @@ var (
 	ErrNotAllowedToListInvitations    = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_LIST_INVITATIONS", "You are not allowed to list invitations for this organization")
 	ErrInviterLeft                    = betterauth.NewError("INVITER_IS_NO_LONGER_A_MEMBER_OF_THE_ORGANIZATION", "Inviter is no longer a member of the organization")
 	ErrNotAllowedToInviteRole         = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_INVITE_USER_WITH_THIS_ROLE", "You are not allowed to invite a user with this role")
-	ErrFailedToRetrieveInvitation     = betterauth.NewError("FAILED_TO_RETRIEVE_INVITATION", "Failed to retrieve invitation")
 	ErrTooManyTeams                   = betterauth.NewError("YOU_HAVE_REACHED_THE_MAXIMUM_NUMBER_OF_TEAMS", "You have reached the maximum number of teams")
 	ErrLastTeam                       = betterauth.NewError("UNABLE_TO_REMOVE_LAST_TEAM", "Unable to remove last team")
 	ErrNotAllowedToUpdateMember       = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_MEMBER", "You are not allowed to update this member")
@@ -44,7 +41,6 @@ var (
 	ErrInvitationLimitReached         = betterauth.NewError("INVITATION_LIMIT_REACHED", "Invitation limit reached")
 	ErrTeamMemberLimitReached         = betterauth.NewError("TEAM_MEMBER_LIMIT_REACHED", "Team member limit reached")
 	ErrUserNotTeamMember              = betterauth.NewError("USER_IS_NOT_A_MEMBER_OF_THE_TEAM", "User is not a member of the team")
-	ErrNotAllowedToListTeamMembers    = betterauth.NewError("YOU_CAN_NOT_ACCESS_THE_MEMBERS_OF_THIS_TEAM", "You are not allowed to list the members of this team")
 	ErrNoActiveTeam                   = betterauth.NewError("YOU_DO_NOT_HAVE_AN_ACTIVE_TEAM", "You do not have an active team")
 	ErrNotAllowedToAddTeamMember      = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_CREATE_A_NEW_TEAM_MEMBER", "You are not allowed to create a new member")
 	ErrNotAllowedToRemoveTeamMember   = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_REMOVE_A_TEAM_MEMBER", "You are not allowed to remove a team member")
@@ -57,7 +53,6 @@ var (
 	ErrNotAllowedToDeleteRole         = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_DELETE_A_ROLE", "You are not allowed to delete a role")
 	ErrNotAllowedToReadRole           = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_READ_A_ROLE", "You are not allowed to read a role")
 	ErrNotAllowedToListRoles          = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_LIST_A_ROLE", "You are not allowed to list a role")
-	ErrNotAllowedToGetRole            = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_GET_A_ROLE", "You are not allowed to get a role")
 	ErrTooManyRoles                   = betterauth.NewError("TOO_MANY_ROLES", "This organization has too many roles")
 	ErrInvalidResource                = betterauth.NewError("INVALID_RESOURCE", "The provided permission includes an invalid resource")
 	ErrRoleNameTaken                  = betterauth.NewError("ROLE_NAME_IS_ALREADY_TAKEN", "That role name is already taken")
@@ -67,23 +62,29 @@ var (
 	ErrInvalidTeamID                  = betterauth.NewError("INVALID_TEAM_ID", "Team id contains a reserved character")
 )
 
-// ErrDeletionDisabled is the answer of DeleteOrganization with
+// ErrDeletionDisabled is the answer of Delete with
 // Config.DisableDeletion.
 var ErrDeletionDisabled = betterauth.NewError("ORGANIZATION_DELETION_DISABLED", "Organization deletion is disabled")
 
 var errorCodes = []*betterauth.Error{
 	ErrNotAllowedToCreateOrganization, ErrTooManyOrganizations, ErrOrganizationAlreadyExists, ErrSlugTaken,
 	ErrOrganizationNotFound, ErrUserNotMember, ErrNotAllowedToUpdateOrganization, ErrNotAllowedToDeleteOrganization,
-	ErrNoActiveOrganization, ErrAlreadyMember, ErrMemberNotFound, ErrRoleNotFound, ErrNotAllowedToCreateTeam,
-	ErrTeamAlreadyExists, ErrTeamNotFound, ErrOnlyOwnerCannotLeave, ErrOwnerRequired, ErrNotAllowedToDeleteMember,
+	ErrNoActiveOrganization, ErrAlreadyMember, ErrMemberNotFound, ErrRoleNotFound,
+	ErrTeamNotFound, ErrOnlyOwnerCannotLeave, ErrOwnerRequired, ErrNotAllowedToDeleteMember,
 	ErrNotAllowedToInvite, ErrAlreadyInvited, ErrInvitationNotFound, ErrNotTheRecipient, ErrVerifyEmailToAnswer,
 	ErrVerifyEmailToView, ErrNotAllowedToCancelInvitation, ErrNotAllowedToListInvitations, ErrInviterLeft,
-	ErrNotAllowedToInviteRole, ErrFailedToRetrieveInvitation, ErrTooManyTeams, ErrLastTeam, ErrNotAllowedToUpdateMember,
+	ErrNotAllowedToInviteRole, ErrTooManyTeams, ErrLastTeam, ErrNotAllowedToUpdateMember,
 	ErrMemberLimitReached, ErrNotAllowedToCreateTeams, ErrNotAllowedToDeleteTeams, ErrNotAllowedToUpdateTeam,
 	ErrNotAllowedToDeleteTeam, ErrInvitationLimitReached, ErrTeamMemberLimitReached, ErrUserNotTeamMember,
-	ErrNotAllowedToListTeamMembers, ErrNoActiveTeam, ErrNotAllowedToAddTeamMember, ErrNotAllowedToRemoveTeamMember,
+	ErrNoActiveTeam, ErrNotAllowedToAddTeamMember, ErrNotAllowedToRemoveTeamMember,
 	ErrNotAllowedToAccess, ErrNotMember, ErrMissingControl, ErrNoOrganizationForRole, ErrNotAllowedToCreateRole,
 	ErrNotAllowedToUpdateRole, ErrNotAllowedToDeleteRole, ErrNotAllowedToReadRole, ErrNotAllowedToListRoles,
-	ErrNotAllowedToGetRole, ErrTooManyRoles, ErrInvalidResource, ErrRoleNameTaken, ErrInvalidRoleName, ErrPredefinedRole,
+	ErrTooManyRoles, ErrInvalidResource, ErrRoleNameTaken, ErrInvalidRoleName, ErrPredefinedRole,
 	ErrRoleAssigned, ErrInvalidTeamID,
+	// Codes that clients know but that no operation returns.
+	betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_GET_A_ROLE", "You are not allowed to get a role"),
+	betterauth.NewError("YOU_CAN_NOT_ACCESS_THE_MEMBERS_OF_THIS_TEAM", "You are not allowed to list the members of this team"),
+	betterauth.NewError("FAILED_TO_RETRIEVE_INVITATION", "Failed to retrieve invitation"),
+	betterauth.NewError("TEAM_ALREADY_EXISTS", "Team already exists"),
+	betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_CREATE_A_NEW_TEAM", "You are not allowed to create a new team"),
 }

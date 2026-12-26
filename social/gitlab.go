@@ -27,10 +27,10 @@ func GitLab(c GitLabConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "gitlab",
 		name: "Gitlab",
-		endpoints: Endpoints{
-			Authorization: endpoint("/oauth/authorize"),
-			Token:         endpoint("/oauth/token"),
-			UserInfo:      endpoint("/api/v4/user"),
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: endpoint("/oauth/authorize"),
+			TokenURL:         endpoint("/oauth/token"),
+			UserInfoURL:      endpoint("/api/v4/user"),
 		},
 		scopes:   []string{"read_user"},
 		features: pkce | loginHint,

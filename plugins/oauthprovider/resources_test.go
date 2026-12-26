@@ -30,7 +30,8 @@ type settings = oauthprovider.ResourceUpdate
 
 func (e *env) createResource(tb testing.TB, id string, s settings) (*oauthprovider.Resource, error) {
 	tb.Helper()
-	return e.p.API.CreateResource.Call(tb.Context(), oauthprovider.ResourceInput{Identifier: id, ResourceUpdate: s}, as(e.user))
+	out, err := e.p.API.CreateResource.Call(tb.Context(), oauthprovider.ResourceInput{Identifier: id, ResourceUpdate: s}, as(e.user))
+	return &out, err
 }
 
 func path(id string) oauthprovider.ResourcePath { return oauthprovider.ResourcePath{Identifier: id} }
@@ -47,10 +48,10 @@ func TestManageResources(t *testing.T) {
 		return res
 	}
 	t.Run("create", func(t *testing.T) {
-		created := create(t, api, settings{Name: ptr("Files"), AccessTokenTTL: opt.Of[int64](300), AllowedScopes: opt.Of([]string{"read"}), Claims: opt.Of(map[string]any{"tier": "gold"})})
+		created := create(t, api, settings{Name: ptr("Files"), AccessTokenExpiresIn: opt.Of[int64](300), AllowedScopes: opt.Of([]string{"read"}), Claims: opt.Of(map[string]any{"tier": "gold"})})
 		got, err := e.p.API.GetResource.Call(t.Context(), path(api), as(e.user))
-		if err != nil || got.Name != "Files" || *got.AccessTokenTTL != 300 || !slices.Equal(got.AllowedScopes, []string{"read"}) || got.Claims["tier"] != "gold" ||
-			got.ID != created.ID || *got.Disabled || *got.PolicyVersion != 1 || got.Algorithm != nil || got.RefreshTokenTTL != nil {
+		if err != nil || got.Name != "Files" || *got.AccessTokenExpiresIn != 300 || !slices.Equal(got.AllowedScopes, []string{"read"}) || got.Claims["tier"] != "gold" ||
+			got.ID != created.ID || *got.Disabled || *got.PolicyVersion != 1 || got.Algorithm != nil || got.RefreshTokenExpiresIn != nil {
 			t.Errorf("got %+v, %v", got, err)
 		}
 		_, err = e.createResource(t, api, settings{})
@@ -71,23 +72,23 @@ func TestManageResources(t *testing.T) {
 		}
 	})
 	t.Run("update", func(t *testing.T) {
-		create(t, files, settings{Name: ptr("Files"), AccessTokenTTL: opt.Of[int64](300), RefreshTokenTTL: opt.Of[int64](600)})
+		create(t, files, settings{Name: ptr("Files"), AccessTokenExpiresIn: opt.Of[int64](300), RefreshTokenExpiresIn: opt.Of[int64](600)})
 		got, err := e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path(files), NewIdentifier: ptr(mail), ResourceUpdate: settings{
-			AccessTokenTTL: opt.Of[int64](60), RefreshTokenTTL: opt.Null[int64](), Disabled: ptr(true),
+			AccessTokenExpiresIn: opt.Of[int64](60), RefreshTokenExpiresIn: opt.Null[int64](), Disabled: ptr(true),
 		}}, as(e.user))
-		if err != nil || got.Identifier != files || got.Name != "Files" || *got.AccessTokenTTL != 60 || got.RefreshTokenTTL != nil || !*got.Disabled {
+		if err != nil || got.Identifier != files || got.Name != "Files" || *got.AccessTokenExpiresIn != 60 || got.RefreshTokenExpiresIn != nil || !*got.Disabled {
 			t.Errorf("got %+v, %v", got, err)
 		}
 		_, err = e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path("https://missing.example.com"), ResourceUpdate: settings{Name: ptr("x")}}, as(e.user))
 		wantCallError(t, err, 404, "not_found")
 	})
 	t.Run("algorithms", func(t *testing.T) {
-		for _, alg := range []string{"EdDSA", "ES256", "ES512", "PS256", "RS256"} {
-			if got := create(t, "https://"+strings.ToLower(alg)+".example.com", settings{Algorithm: opt.Of(alg)}); *got.Algorithm != alg {
+		for _, alg := range []jose.Algorithm{jose.EdDSA, jose.ES256, jose.ES512, jose.PS256, jose.RS256} {
+			if got := create(t, "https://"+strings.ToLower(string(alg))+".example.com", settings{Algorithm: opt.Of(alg)}); *got.Algorithm != alg {
 				t.Errorf("algorithm is %v", *got.Algorithm)
 			}
 		}
-		for _, alg := range []string{"HS256", "none", "unknown"} {
+		for _, alg := range []jose.Algorithm{jose.HS256, "none", "unknown"} {
 			if _, err := e.createResource(t, "https://other.example.com", settings{Algorithm: opt.Of(alg)}); err == nil {
 				t.Errorf("%s is accepted", alg)
 			}
@@ -183,16 +184,16 @@ func TestLinkResources(t *testing.T) {
 	t.Parallel()
 	e := start(t, func(c *config) {
 		c.Resources = []oauthprovider.ResourceConfig{{Identifier: api}}
-		c.Tables = map[string]db.TableOptions{"oauthClient": {Name: "customOauthClient"}}
+		c.Tables.Client.Name = "customOauthClient"
 	})
 	c := e.client(t)
-	link := func(resource, client string) (*oauthprovider.LinkResult, error) {
+	link := func(resource, client string) (oauthprovider.LinkResult, error) {
 		return e.p.API.LinkResource.Call(t.Context(), oauthprovider.ResourceClientPath{Identifier: resource, ClientID: client}, as(e.user))
 	}
 	e.introspect(t, c, "x") // creates the configured resources
 	wantError(t, e.token(t, c, exchange(e.code(t, c, nil), form{"resource": api})), 400, "invalid_target", "client "+c.ClientID+" is not linked to resource(s) "+api)
 	for i, want := range []oauthprovider.LinkResult{{Linked: true}, {Linked: true, AlreadyLinked: true}} {
-		if got, err := link(api, c.ClientID); err != nil || *got != want {
+		if got, err := link(api, c.ClientID); err != nil || got != want {
 			t.Errorf("call %d: %+v, %v", i, got, err)
 		}
 	}
@@ -209,7 +210,7 @@ func TestLinkResources(t *testing.T) {
 		t.Errorf("%d links", n)
 	}
 
-	results := make(chan *oauthprovider.LinkResult, 8)
+	results := make(chan oauthprovider.LinkResult, 8)
 	for range cap(results) {
 		go func() {
 			res, err := link(api, c.ClientID)
@@ -221,7 +222,7 @@ func TestLinkResources(t *testing.T) {
 	}
 	created := 0
 	for range cap(results) {
-		if res := <-results; res != nil && !res.AlreadyLinked {
+		if res := <-results; !res.AlreadyLinked {
 			created++
 		}
 	}
@@ -233,35 +234,36 @@ func TestLinkResources(t *testing.T) {
 func TestAuthorizeResource(t *testing.T) {
 	t.Parallel()
 	var actions betterauthtest.Recorder[oauthprovider.ResourceAction]
-	denied := ""
+	var denied oauthprovider.Action
 	e := start(t, func(c *config) {
 		c.AuthorizeResource = func(ctx context.Context, a oauthprovider.ResourceAction) (bool, error) {
-			return a.Action != denied && a.User != nil && a.Request != nil && a.Session != nil, actions.Record(ctx, a)
+			return a.Action != denied && a.User != nil && a.Session != nil, actions.Record(ctx, a)
 		}
 	})
 	c := e.client(t)
 	link := oauthprovider.ResourceClientPath{Identifier: api, ClientID: c.ClientID}
 	for _, o := range []struct {
-		action, identifier string
-		do                 func() error
+		action     oauthprovider.Action
+		identifier string
+		do         func() error
 	}{
-		{"create", "", func() error { _, err := e.createResource(t, api, settings{}); return err }},
-		{"read", api, func() error { _, err := e.p.API.GetResource.Call(t.Context(), path(api), as(e.user)); return err }},
-		{"list", "", func() error {
+		{oauthprovider.ActionCreate, "", func() error { _, err := e.createResource(t, api, settings{}); return err }},
+		{oauthprovider.ActionRead, api, func() error { _, err := e.p.API.GetResource.Call(t.Context(), path(api), as(e.user)); return err }},
+		{oauthprovider.ActionList, "", func() error {
 			_, err := e.p.API.ListResources.Call(t.Context(), betterauth.None{}, as(e.user))
 			return err
 		}},
-		{"update", api, func() error {
+		{oauthprovider.ActionUpdate, api, func() error {
 			_, err := e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path(api), ResourceUpdate: settings{Name: ptr("x")}}, as(e.user))
 			return err
 		}},
-		{"link", api, func() error { _, err := e.p.API.LinkResource.Call(t.Context(), link, as(e.user)); return err }},
-		{"link", api, func() error {
+		{oauthprovider.ActionLink, api, func() error { _, err := e.p.API.LinkResource.Call(t.Context(), link, as(e.user)); return err }},
+		{oauthprovider.ActionLink, api, func() error {
 			_, err := e.p.API.AdminCreateClient.Call(t.Context(), oauthprovider.AdminCreateClientInput{ClientMetadata: oauthprovider.ClientMetadata{RedirectURIs: []string{callback}}, Resources: []oauthprovider.ResourceURI{api}}, as(e.user))
 			return err
 		}},
-		{"unlink", api, func() error { _, err := e.p.API.UnlinkResource.Call(t.Context(), link, as(e.user)); return err }},
-		{"delete", api, func() error { _, err := e.p.API.DeleteResource.Call(t.Context(), path(api), as(e.user)); return err }},
+		{oauthprovider.ActionUnlink, api, func() error { _, err := e.p.API.UnlinkResource.Call(t.Context(), link, as(e.user)); return err }},
+		{oauthprovider.ActionDelete, api, func() error { _, err := e.p.API.DeleteResource.Call(t.Context(), path(api), as(e.user)); return err }},
 	} {
 		denied = o.action
 		wantCallError(t, o.do(), 401, "")
@@ -277,7 +279,7 @@ func TestAuthorizeResource(t *testing.T) {
 
 func TestSeedModes(t *testing.T) {
 	t.Parallel()
-	configured := oauthprovider.ResourceConfig{Identifier: api, Name: "Original", AccessTokenTTL: 10 * time.Minute, AllowedScopes: []string{"a", "b"}, Algorithm: jose.EdDSA}
+	configured := oauthprovider.ResourceConfig{Identifier: api, Name: "Original", AccessTokenExpiresIn: 10 * time.Minute, AllowedScopes: []string{"a", "b"}, Algorithm: jose.EdDSA}
 	run := func(t *testing.T, database db.Opener, mode oauthprovider.SeedMode, resources ...oauthprovider.ResourceConfig) *betterauthtest.Instance {
 		return betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 			c.Database = database
@@ -296,33 +298,33 @@ func TestSeedModes(t *testing.T) {
 		check func(r *oauthprovider.Resource) bool
 	}{
 		"missing": {oauthprovider.SeedMissing, func(r *oauthprovider.Resource) bool {
-			return r.Name == "Edited" && *r.AccessTokenTTL == 600 && slices.Equal(r.AllowedScopes, []string{"a", "b"})
+			return r.Name == "Edited" && *r.AccessTokenExpiresIn == 600 && slices.Equal(r.AllowedScopes, []string{"a", "b"})
 		}},
 		"merge": {oauthprovider.SeedMerge, func(r *oauthprovider.Resource) bool {
-			return r.Name == "Edited" && *r.AccessTokenTTL == 120 && slices.Equal(r.AllowedScopes, []string{"a", "b"}) && *r.Algorithm == "EdDSA"
+			return r.Name == "Edited" && *r.AccessTokenExpiresIn == 120 && slices.Equal(r.AllowedScopes, []string{"a", "b"}) && *r.Algorithm == "EdDSA"
 		}},
 		"overwrite": {oauthprovider.SeedOverwrite, func(r *oauthprovider.Resource) bool {
-			return r.Name == api && *r.AccessTokenTTL == 120 && r.AllowedScopes == nil && r.Algorithm == nil
+			return r.Name == api && *r.AccessTokenExpiresIn == 120 && r.AllowedScopes == nil && r.Algorithm == nil
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := memory.New()
 			srv := run(t, database, oauthprovider.SeedMissing, configured)
-			if r := read(t, srv); r.Name != "Original" || *r.AccessTokenTTL != 600 || *r.Algorithm != "EdDSA" || *r.Disabled || *r.PolicyVersion != 1 {
+			if r := read(t, srv); r.Name != "Original" || *r.AccessTokenExpiresIn != 600 || *r.Algorithm != "EdDSA" || *r.Disabled || *r.PolicyVersion != 1 {
 				t.Errorf("created %+v", r)
 			}
 			if _, err := srv.DB().UpdateAll[oauthprovider.Resource](t.Context(), db.Patch{"name": "Edited"}, db.Eq("identifier", api)); err != nil {
 				t.Fatal(err)
 			}
-			if r := read(t, run(t, database, tc.mode, oauthprovider.ResourceConfig{Identifier: api, AccessTokenTTL: 2 * time.Minute})); !tc.check(r) {
+			if r := read(t, run(t, database, tc.mode, oauthprovider.ResourceConfig{Identifier: api, AccessTokenExpiresIn: 2 * time.Minute})); !tc.check(r) {
 				t.Errorf("got %+v", r)
 			}
 		})
 	}
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
-		if r := read(t, run(t, memory.New(), 0, oauthprovider.ResourceConfig{Identifier: api})); r.Name != api || *r.Disabled || r.AccessTokenTTL != nil || r.Algorithm != nil || r.AllowedScopes != nil || *r.PolicyVersion != 1 {
+		if r := read(t, run(t, memory.New(), 0, oauthprovider.ResourceConfig{Identifier: api})); r.Name != api || *r.Disabled || r.AccessTokenExpiresIn != nil || r.Algorithm != nil || r.AllowedScopes != nil || *r.PolicyVersion != 1 {
 			t.Errorf("created %+v", r)
 		}
 		if n, err := run(t, memory.New(), 0).DB().Count[oauthprovider.Resource](t.Context()); n != 0 || err != nil {
@@ -387,7 +389,7 @@ func TestCachedResources(t *testing.T) {
 		t.Errorf("lives %d seconds after %d reads", got, reads)
 	}
 	// A change through the API counts at once.
-	if _, err := e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path(api), ResourceUpdate: settings{AccessTokenTTL: opt.Of[int64](120)}}, as(e.user)); err != nil {
+	if _, err := e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path(api), ResourceUpdate: settings{AccessTokenExpiresIn: opt.Of[int64](120)}}, as(e.user)); err != nil {
 		t.Fatal(err)
 	}
 	if got := lifetime(api); got != 120 {
@@ -413,7 +415,7 @@ func TestCacheDuringChange(t *testing.T) {
 		c := e.client(t)
 		tokens := e.grant(t, c, params{"resource": api, "scope": "openid offline_access"})
 		update := func(ttl int64) {
-			if _, err := e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path(api), ResourceUpdate: settings{AccessTokenTTL: opt.Of(ttl)}}, as(e.user)); err != nil {
+			if _, err := e.p.API.UpdateResource.Call(t.Context(), oauthprovider.UpdateResourceInput{ResourcePath: path(api), ResourceUpdate: settings{AccessTokenExpiresIn: opt.Of(ttl)}}, as(e.user)); err != nil {
 				t.Error(err)
 			}
 		}
@@ -443,9 +445,9 @@ func TestResourcePolicy(t *testing.T) {
 		withScopes("read", "write")(c)
 		c.AnyClientResource = true
 		c.Resources = []oauthprovider.ResourceConfig{
-			{Identifier: api, AccessTokenTTL: 10 * time.Minute, RefreshTokenTTL: 48 * time.Hour, AllowedScopes: []string{"openid", "read", "offline_access"}, Claims: map[string]any{"tier": "gold", "dept": "ops", "client_id": "evil"}},
-			{Identifier: strict, AccessTokenTTL: 5 * time.Minute, RefreshTokenTTL: 24 * time.Hour, Claims: map[string]any{"tier": "silver"}},
-			{Identifier: plain, RefreshTokenTTL: 365 * 24 * time.Hour},
+			{Identifier: api, AccessTokenExpiresIn: 10 * time.Minute, RefreshTokenExpiresIn: 48 * time.Hour, AllowedScopes: []string{"openid", "read", "offline_access"}, Claims: map[string]any{"tier": "gold", "dept": "ops", "client_id": "evil"}},
+			{Identifier: strict, AccessTokenExpiresIn: 5 * time.Minute, RefreshTokenExpiresIn: 24 * time.Hour, Claims: map[string]any{"tier": "silver"}},
+			{Identifier: plain, RefreshTokenExpiresIn: 365 * 24 * time.Hour},
 			{Identifier: mine, Disabled: true},
 			{Identifier: files, AllowedScopes: []string{"files"}},
 		}
@@ -535,8 +537,8 @@ func TestResourceSigningKeys(t *testing.T) {
 		}
 	}
 	create(key, settings{KeyID: opt.Of(pinned.KeyID)})
-	create(both, settings{KeyID: opt.Of(pinned.KeyID), Algorithm: opt.Of("ES256")})
-	create("https://other-kid.example.com", settings{KeyID: opt.Of("other"), Algorithm: opt.Of("ES256")})
+	create(both, settings{KeyID: opt.Of(pinned.KeyID), Algorithm: opt.Of(jose.ES256)})
+	create("https://other-kid.example.com", settings{KeyID: opt.Of("other"), Algorithm: opt.Of(jose.ES256)})
 	for name, resource := range map[string]string{"pins agree": es + "|" + both, "pins complement": es + "|" + key, "others have none": api + "|" + both} {
 		if got := header(t, resource); got.Algorithm != jose.ES256 || got.KeyID != pinned.KeyID {
 			t.Errorf("%s: header is %+v", name, got)
@@ -587,7 +589,7 @@ func TestResourceBinding(t *testing.T) {
 			t.Errorf("aud is %v", aud(got))
 		}
 		// The refresh token stays good for both.
-		if row := only[oauthprovider.RefreshToken](t, e, db.Eq("token", must(e.p.StoredToken(t.Context(), got.RefreshToken, oauthprovider.KindRefreshToken)))); !slices.Equal(row.Resources, []string{api, second}) {
+		if row := only[oauthprovider.RefreshToken](t, e, db.Eq("token", must(e.p.StoredToken(t.Context(), oauthprovider.Token{Kind: oauthprovider.KindRefreshToken, Value: got.RefreshToken})))); !slices.Equal(row.Resources, []string{api, second}) {
 			t.Errorf("stored %v", row.Resources)
 		}
 		got = decodeTokens(t, e.token(t, c, refresh(got.RefreshToken, form{"resource": second})))

@@ -17,13 +17,11 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// AuthorizeInput is the input of API.Authorize: the parameters of an
-// authorization request, in the query of a GET or the form of a POST. See
-// [AuthorizationRequest] for their names.
+// AuthorizeInput has the parameters of an authorization request, see
+// [AuthorizationRequest] for their names. Over HTTP they are in the query of a GET
+// or the form of a POST.
 type AuthorizeInput struct {
-	_     struct{}       `check:"optional"`
-	Query map[string]any `query:",embed"`
-	Form  map[string]any `json:",embed"`
+	Parameters map[string]any `query:",embed"`
 }
 
 // resumption says how an authorization request continues that had to wait for a
@@ -36,24 +34,24 @@ type resumption struct {
 type resumptionKey struct{}
 
 // resume runs the authorization request again, with all hooks.
-func (p *Plugin) resume(ctx context.Context, r *betterauth.Request, q netx.Query, how resumption) (*RedirectResult, error) {
+func (p *Plugin) resume(ctx context.Context, r *betterauth.Request, q netx.Query, how resumption) (RedirectResult, error) {
 	r.SetValue(resumptionKey{}, &how)
 	defer r.SetValue(resumptionKey{}, nil)
-	return p.API.Authorize.Dispatch(ctx, r, AuthorizeInput{Query: input(q)})
+	return p.API.Authorize.Dispatch(ctx, r, AuthorizeInput{Parameters: input(q)})
 }
 
-func (p *Plugin) authorize(ctx context.Context, r *betterauth.Request, in *AuthorizeInput) (*RedirectResult, error) {
+func (p *Plugin) authorize(ctx context.Context, r *betterauth.Request, in *AuthorizeInput) (RedirectResult, error) {
 	how, _ := r.Value(resumptionKey{}).(*resumption)
 	r.SetValue(resumptionKey{}, nil)
 	if !slices.Contains(p.config.GrantTypes, oauth.GrantAuthorizationCode) {
-		return nil, bare(http.StatusNotFound)
+		return RedirectResult{}, bare(http.StatusNotFound)
 	}
 	if r.Header == nil {
-		return nil, Error(http.StatusUnauthorized, codeInvalidRequest, "request not found")
+		return RedirectResult{}, Error(http.StatusUnauthorized, codeInvalidRequest, "request not found")
 	}
-	params := in.Query
+	params := in.Parameters
 	if r.Method == http.MethodPost && how == nil {
-		params = in.Form
+		params = r.Body()
 	}
 	return (&authorizer{p: p, r: r, resumed: how, raw: params}).run(ctx)
 }
@@ -75,7 +73,7 @@ func (a *authorizer) param(name string) string { s, _ := a.raw[name].(string); r
 
 // invalid answers a request that could not be read completely. The error goes to
 // the client if the redirect URI is known to be the client's.
-func (a *authorizer) invalid(ctx context.Context, code, description string) (*RedirectResult, error) {
+func (a *authorizer) invalid(ctx context.Context, code, description string) (RedirectResult, error) {
 	uri := a.p.trustedRedirect(ctx, a.param("client_id"), a.param("redirect_uri"))
 	if uri == "" {
 		return a.p.errorPage(a.r, code, description)
@@ -100,11 +98,11 @@ func (a *authorizer) inFragment() bool {
 }
 
 // refuse sends an error to the client.
-func (a *authorizer) refuse(code, description string) (*RedirectResult, error) {
+func (a *authorizer) refuse(code, description string) (RedirectResult, error) {
 	return redirectTo(a.r, errorURL(text(a.req.RedirectURI), code, description, a.req.State, a.p.issuer(a.r), false))
 }
 
-func (a *authorizer) run(ctx context.Context) (*RedirectResult, error) {
+func (a *authorizer) run(ctx context.Context) (RedirectResult, error) {
 	if res, err := a.read(ctx); a.req == nil {
 		return res, err
 	}
@@ -112,19 +110,19 @@ func (a *authorizer) run(ctx context.Context) (*RedirectResult, error) {
 		return res, err
 	}
 	if code, description, err := a.check(ctx); err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	} else if code != "" {
 		return a.refuse(code, description)
 	}
 
 	var err error
 	if a.session, err = a.r.Authenticate(ctx, betterauth.AuthenticateOptions{}); err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	page, code, err := a.interaction(ctx)
 	switch {
 	case err != nil:
-		return nil, err
+		return RedirectResult{}, err
 	case code != "" && a.req.Prompt.Has(promptNone):
 		return a.refuse(code, interactionErrors[code])
 	case page != "":
@@ -140,7 +138,7 @@ var authorizeErrors = fieldCodes{fields: map[string]fieldCode{
 
 // read decodes the request and, for a request_uri, loads it. It sets req only if
 // the request makes sense.
-func (a *authorizer) read(ctx context.Context) (*RedirectResult, error) {
+func (a *authorizer) read(ctx context.Context) (RedirectResult, error) {
 	_, hasRequest := a.raw["request"].(string)
 	requestURI, hasRequestURI := a.raw["request_uri"].(string)
 	switch {
@@ -150,29 +148,26 @@ func (a *authorizer) read(ctx context.Context) (*RedirectResult, error) {
 		return a.invalid(ctx, "request_not_supported", "request object not supported")
 	case hasRequestURI && a.param("client_id") == "":
 		return a.invalid(ctx, codeInvalidRequest, "client_id is required")
-	case hasRequestURI && a.p.config.RequestURI == nil:
+	case hasRequestURI && a.p.config.ResolveRequestURI == nil:
 		return a.invalid(ctx, "request_uri_not_supported", "request_uri not supported")
 	case hasRequestURI:
 		clientID := a.param("client_id")
-		pushed, err := a.p.config.RequestURI(ctx, requestURI, clientID)
+		pushed, err := a.p.config.ResolveRequestURI(ctx, RequestURI{URI: requestURI, ClientID: clientID})
 		if err != nil {
-			return nil, err
+			return RedirectResult{}, err
 		}
 		if pushed == nil {
 			return a.invalid(ctx, "invalid_request_uri", "request_uri is invalid or expired")
 		}
 		// Nothing but the client id counts from the URL (RFC 9126 §4).
-		a.raw = make(map[string]any, len(pushed)+1)
-		for name, v := range pushed {
-			a.raw[name] = v
-		}
+		a.raw = input(pushed)
 		a.raw["client_id"] = clientID
 	}
 	req, err := authorizationPlan.DecodeValue(a.raw)
 	if err != nil {
 		invalid, ok := errors.AsType[*bind.Error](err)
 		if !ok {
-			return nil, err
+			return RedirectResult{}, err
 		}
 		code, description := authorizeErrors.translate(invalid)
 		return a.invalid(ctx, code, description)
@@ -190,17 +185,17 @@ func (a *authorizer) read(ctx context.Context) (*RedirectResult, error) {
 		return a.p.errorPage(a.r, "unsupported_prompt_select_account", "unsupported prompt type")
 	}
 	a.req = req
-	return nil, nil
+	return RedirectResult{}, nil
 }
 
 // identify finds the client and checks the redirect URI. Until that is done,
 // errors stay on this server.
-func (a *authorizer) identify(ctx context.Context) (*RedirectResult, error) {
+func (a *authorizer) identify(ctx context.Context) (RedirectResult, error) {
 	p, uri := a.p, text(a.req.RedirectURI)
 	c, err := p.Client(ctx, a.req.ClientID)
 	switch {
 	case err != nil:
-		return nil, err
+		return RedirectResult{}, err
 	case c == nil:
 		return p.errorPage(a.r, codeInvalidClient, "client not found")
 	case is(c.Disabled):
@@ -209,13 +204,13 @@ func (a *authorizer) identify(ctx context.Context) (*RedirectResult, error) {
 		return p.errorPage(a.r, codeUnauthorizedClient, "client is not authorized to use the authorization_code grant")
 	case uri == "":
 		return p.errorPage(a.r, "invalid_redirect", "redirect_uri is required")
-	case !p.allowsTransport(uri, text(c.ApplicationType) == appWeb):
+	case !p.allowsTransport(ctx, uri, text(c.ApplicationType) == ApplicationWeb):
 		return p.errorPage(a.r, codeInvalidRequest, netx.ErrInsecureRedirect.Error())
 	case !p.checkRedirect(ctx, c, uri):
 		return p.errorPage(a.r, "invalid_redirect", "invalid redirect uri")
 	}
 	a.client = c
-	return nil, nil
+	return RedirectResult{}, nil
 }
 
 // check validates everything else. It returns the error for the client.
@@ -305,7 +300,7 @@ func (a *authorizer) interaction(ctx context.Context) (page, code string, err er
 		return c.LoginPage, loginRequired, nil
 	}
 	a.req.MaxAge = nil // satisfied; the time on a page must not count
-	i := &Interaction{Request: a.r, User: &a.session.User, Session: &a.session.Session, Scopes: a.scopes}
+	i := Interaction{User: &a.session.User, Session: &a.session.Session, Scopes: a.scopes}
 
 	if a.resumed == nil {
 		selectPage := c.SelectAccount.Page
@@ -346,14 +341,14 @@ func (a *authorizer) tooOld() bool {
 }
 
 // send redirects to a page of the application, with the signed request.
-func (a *authorizer) send(page string) (*RedirectResult, error) {
+func (a *authorizer) send(page string) (RedirectResult, error) {
 	return redirectTo(a.r, page+"?"+a.p.signQuery(a.req.params(), ""))
 }
 
 // grant asks for consent if there is none yet, or issues the code.
-func (a *authorizer) grant(ctx context.Context) (*RedirectResult, error) {
+func (a *authorizer) grant(ctx context.Context) (RedirectResult, error) {
 	p, s := a.p, a.session
-	askUser := func() (*RedirectResult, error) {
+	askUser := func() (RedirectResult, error) {
 		if a.req.Prompt.Has(promptNone) {
 			return a.refuse(consentRequired, interactionErrors[consentRequired])
 		}
@@ -366,15 +361,15 @@ func (a *authorizer) grant(ctx context.Context) (*RedirectResult, error) {
 	if a.req.Prompt.Has(promptConsent) {
 		return askUser()
 	}
-	reference, err := p.consentReference(ctx, &Interaction{Request: a.r, User: &s.User, Session: &s.Session, Scopes: a.scopes})
+	reference, err := p.consentReference(ctx, Interaction{User: &s.User, Session: &s.Session, Scopes: a.scopes})
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	resources := a.req.Resource.list()
 	if !is(a.client.SkipConsent) {
 		consent, err := p.findConsent(ctx, a.client.ClientID, s.User.ID, reference)
 		if err != nil {
-			return nil, err
+			return RedirectResult{}, err
 		}
 		if consent == nil || !containsAll(consent.Scopes, a.scopes) || !containsAll(consent.Resources, resources) ||
 			!containsAll(consent.UserInfo, a.claims.userInfoClaims(p.supportedClaims())) {
@@ -387,15 +382,15 @@ func (a *authorizer) grant(ctx context.Context) (*RedirectResult, error) {
 	})
 }
 
-func (a *authorizer) issueCode(ctx context.Context, g *CodeGrant) (*RedirectResult, error) {
+func (a *authorizer) issueCode(ctx context.Context, g *CodeGrant) (RedirectResult, error) {
 	code := secret.RandomStringFrom(32, secret.Alphanumeric)
-	id, err := a.p.StoredToken(ctx, code, KindCode)
+	id, err := a.p.StoredToken(ctx, Token{KindCode, code})
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	value, err := g.encode()
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	now := seconds()
 	err = a.p.Auth().Verifications.Create(ctx, &betterauth.Verification{
@@ -405,11 +400,11 @@ func (a *authorizer) issueCode(ctx context.Context, g *CodeGrant) (*RedirectResu
 		return a.refuse(codeServerError, "unable to issue an authorization code")
 	}
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	u, err := netx.ParseURL(text(a.req.RedirectURI))
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	q := netx.ParseQuery(u.Query)
 	q.Set("code", code)
@@ -420,7 +415,7 @@ func (a *authorizer) issueCode(ctx context.Context, g *CodeGrant) (*RedirectResu
 	return redirectTo(a.r, u.WithQuery(q.String()).String())
 }
 
-func (p *Plugin) consentReference(ctx context.Context, i *Interaction) (string, error) {
+func (p *Plugin) consentReference(ctx context.Context, i Interaction) (string, error) {
 	if p.config.PostLogin.Reference == nil {
 		return "", nil
 	}

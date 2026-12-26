@@ -20,8 +20,10 @@
 package cimd
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"time"
 
@@ -51,7 +53,7 @@ type Config struct {
 	// client id and those the server trusts, which are refused otherwise. Compare
 	// both URLs, since the limits do not apply to keys. It is asked whenever the
 	// client is stored or authenticates.
-	AllowKeysURI func(ctx context.Context, clientID, keysURI string) (bool, error)
+	AllowKeysURI func(ctx context.Context, k oauthprovider.ClientKeysURI) (bool, error)
 	// OriginBound are the members of a document whose URLs must have the origin
 	// of the client id. The default is post_logout_redirect_uris. An empty list
 	// turns the check off.
@@ -68,7 +70,8 @@ type Config struct {
 	StaleIfError time.Duration
 	// Limits bound the requests that strangers can cause.
 	Limits Limits
-	// MaxEntries is how many documents are kept in memory, 1000 by default.
+	// MaxEntries is how many documents are kept in memory, 1000 by default. With a
+	// negative value there is no limit.
 	MaxEntries int
 
 	// OnCreated and OnRefreshed are called after a client was stored for the first
@@ -78,10 +81,11 @@ type Config struct {
 }
 
 // Limits bound the requests for documents. A request beyond them is not queued
-// but refused with 429. They hold for one server process.
+// but refused with 429. They hold for one server process. A negative value turns
+// one off.
 type Limits struct {
 	// RetryInterval is the pause after a document could not be fetched, one second
-	// by default. A negative value turns it off.
+	// by default.
 	RetryInterval time.Duration
 	// Concurrent and ConcurrentPerOrigin are the numbers of requests at the same
 	// time, 16 and 4 by default.
@@ -102,45 +106,39 @@ type Event struct {
 
 const maxStaleIfError = 24 * time.Hour
 
-func (c *Config) complete() error {
-	if c.Profile != "" && c.Profile != ProfileMCP {
-		return errors.New("Profile " + string(c.Profile) + " does not exist")
-	}
-	if c.StaleIfError < 0 || c.StaleIfError > maxStaleIfError {
-		return errors.New("StaleIfError must be between 0 and 24 hours")
-	}
-	l := &c.Limits
-	for _, n := range []struct {
-		value *int
-		name  string
-		def   int
-	}{
-		{&c.MaxEntries, "MaxEntries", 1000}, {&l.Concurrent, "Limits.Concurrent", 16}, {&l.ConcurrentPerOrigin, "Limits.ConcurrentPerOrigin", 4},
-		{&l.PerMinute, "Limits.PerMinute", 120}, {&l.PerOriginPerMinute, "Limits.PerOriginPerMinute", 30},
-	} {
-		switch {
-		case *n.value < 0:
-			return errors.New(n.name + " must not be negative")
-		case *n.value == 0:
-			*n.value = n.def
+func (c *Config) applyDefaults() {
+	limit := func(n *int, def int) {
+		if *n = cmp.Or(*n, def); *n < 0 {
+			*n = math.MaxInt
 		}
 	}
-	if l.RetryInterval == 0 {
-		l.RetryInterval = time.Second
-	}
-	if c.RevalidateAfter == 0 {
-		c.RevalidateAfter = time.Hour
-	}
+	l := &c.Limits
+	limit(&c.MaxEntries, 1000)
+	limit(&l.Concurrent, 16)
+	limit(&l.ConcurrentPerOrigin, 4)
+	limit(&l.PerMinute, 120)
+	limit(&l.PerOriginPerMinute, 30)
+	l.RetryInterval = cmp.Or(l.RetryInterval, time.Second)
+	c.RevalidateAfter = cmp.Or(c.RevalidateAfter, time.Hour)
 	if c.OriginBound == nil {
 		c.OriginBound = defaultOriginBound
 	}
 	if c.Transport == nil {
 		c.Transport = &Transport{}
 	}
+}
+
+func (c *Config) check() error {
+	if c.Profile != "" && c.Profile != ProfileMCP {
+		return errors.New("Profile " + string(c.Profile) + " does not exist")
+	}
+	if c.StaleIfError < 0 || c.StaleIfError > maxStaleIfError {
+		return errors.New("StaleIfError must be between 0 and 24 hours")
+	}
 	return nil
 }
 
-// Plugin is the plugin. Create it with [New].
+// Plugin is the cimd plugin, which has no endpoints. Create it with [New].
 type Plugin struct {
 	betterauth.Base
 
@@ -149,7 +147,10 @@ type Plugin struct {
 
 // New returns the plugin. Mistakes in the configuration are reported by
 // betterauth.New.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.applyDefaults()
+	return &Plugin{config: c}
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return discoveryID }
@@ -159,12 +160,12 @@ const discoveryID = "cimd"
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if err := p.config.complete(); err != nil {
+	if err := p.config.check(); err != nil {
 		return err
 	}
 	auth := reg.Auth()
 	reg.OnInit(func(context.Context) error {
-		provider, ok := oauthprovider.Find(auth)
+		provider, ok := auth.Plugin[*oauthprovider.Plugin]()
 		if !ok {
 			return errors.New("cimd: the oauthprovider or the mcp plugin is required")
 		}

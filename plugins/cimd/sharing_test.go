@@ -363,7 +363,7 @@ func TestCached(t *testing.T) {
 		now := time.Now()
 		if err := e.DB().Insert(t.Context(), &client{
 			ClientID: clientID, DiscoveryID: ptr("cimd"), Name: ptr("Before"), RedirectURIs: []string{callback}, AuthMethod: ptr("none"),
-			ApplicationType: ptr("native"), GrantTypes: oauthprovider.Strings{"authorization_code"}, ResponseTypes: oauthprovider.Strings{"code"}, CreatedAt: &now, UpdatedAt: &now,
+			ApplicationType: ptr(oauthprovider.ApplicationNative), GrantTypes: oauthprovider.Strings{"authorization_code"}, ResponseTypes: oauthprovider.Strings{"code"}, CreatedAt: &now, UpdatedAt: &now,
 		}); err != nil {
 			t.Fatal(err)
 		}

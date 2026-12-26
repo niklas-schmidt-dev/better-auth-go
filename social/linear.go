@@ -16,10 +16,10 @@ func Linear(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "linear",
 		name: "Linear",
-		endpoints: Endpoints{
-			Authorization: "https://linear.app/oauth/authorize",
-			Token:         "https://api.linear.app/oauth/token",
-			UserInfo:      "https://api.linear.app/graphql",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://linear.app/oauth/authorize",
+			TokenURL:         "https://api.linear.app/oauth/token",
+			UserInfoURL:      "https://api.linear.app/graphql",
 		},
 		scopes:   []string{"read"},
 		features: loginHint,
@@ -29,7 +29,7 @@ func Linear(c Config) oauth.Provider {
 }
 
 func linearProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
-	auth, err := bearer(ctx, p.endpoints.UserInfo, t)
+	auth, err := bearer(ctx, p.endpoints.UserInfoURL, t)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func linearProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoints.UserInfo, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoints.UserInfoURL, strings.NewReader(string(body)))
 	if err != nil {
 		return nil, err
 	}

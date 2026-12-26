@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/flight"
 )
 
 // indexSpec is an index that the schema asks for.
@@ -488,20 +489,15 @@ func (t *tableIndexes) inTx() error {
 // ensure creates the table-level indexes. Concurrent callers share the work,
 // which goes on when they give up and ends with Close.
 func (t *tableIndexes) ensure(ctx context.Context) error {
-	done := t.flight.DoChan("", func() (any, error) {
+	_, err := flight.Do(ctx, &t.flight, "", func(context.Context) (struct{}, error) {
 		err := t.createTable(t.owner.ctx)
 		t.mu.Lock()
 		t.failure = err
 		t.mu.Unlock()
 		t.complete.Store(err == nil)
-		return nil, err
+		return struct{}{}, err
 	})
-	select {
-	case r := <-done:
-		return r.Err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return err
 }
 
 func (t *tableIndexes) createTable(ctx context.Context) error {

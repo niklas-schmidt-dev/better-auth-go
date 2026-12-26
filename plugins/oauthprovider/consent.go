@@ -15,7 +15,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-// ConsentInput is the input of API.Consent.
+// ConsentInput is the decision of the user on the consent page.
 type ConsentInput struct {
 	Accept bool `json:"accept" doc:"Accept or deny user consent for a set of scopes"`
 	// Scope and Claims limit the consent to a part of the request.
@@ -56,16 +56,16 @@ func (ClaimsParam) JSONSchema() *bind.Schema {
 func missingQuery() error { return badRequest(codeInvalidRequest, "missing oauth query") }
 
 // consent stores the user's decision and continues the authorization request.
-func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *ConsentInput) (*RedirectResult, error) {
+func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *ConsentInput) (RedirectResult, error) {
 	f := flowOf(r)
 	if f == nil || len(f.query) == 0 {
-		return nil, missingQuery()
+		return RedirectResult{}, missingQuery()
 	}
 	q := f.query
 	get := func(name string) string { v, _ := q.Get(name); return v }
 	clientID := get("client_id")
 	if clientID == "" {
-		return nil, badRequest(codeInvalidClient, "client_id is required")
+		return RedirectResult{}, badRequest(codeInvalidClient, "client_id is required")
 	}
 	requested := []string{}
 	if scope, given := q.Get("scope"); given {
@@ -74,7 +74,7 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 	scopes := requested
 	if in.Scope != nil {
 		if scopes = splitScopes(*in.Scope); !containsAll(requested, scopes) {
-			return nil, badRequest(codeInvalidRequest, "Scope not originally requested")
+			return RedirectResult{}, badRequest(codeInvalidRequest, "Scope not originally requested")
 		}
 	}
 	supported := p.supportedClaims()
@@ -83,7 +83,7 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 	if in.Claims != nil {
 		accepted := parseClaims(in.Claims.Value).userInfoClaims(supported)
 		if !containsAll(claims, accepted) {
-			return nil, badRequest(codeInvalidRequest, "Claim not originally requested")
+			return RedirectResult{}, badRequest(codeInvalidRequest, "Claim not originally requested")
 		}
 		claims = accepted
 	}
@@ -100,9 +100,9 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 			return p.resume(ctx, r, q, resumption{})
 		}
 	}
-	reference, err := p.consentReference(ctx, &Interaction{Request: r, User: &s.User, Session: &s.Session, Scopes: scopes})
+	reference, err := p.consentReference(ctx, Interaction{User: &s.User, Session: &s.Session, Scopes: scopes})
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	var resources Strings
 	for _, v := range values(q, "resource") {
@@ -111,7 +111,7 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 	if err := p.saveConsent(ctx, &Consent{
 		ClientID: clientID, UserID: &s.User.ID, ReferenceID: ptr(reference), Scopes: scopes, UserInfo: append(Strings{}, claims...), Resources: resources,
 	}); err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 
 	q = withoutPrompt(q, promptConsent)
@@ -121,7 +121,7 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 	if in.Claims != nil {
 		rest, err := wanted.restricted(claims)
 		if err != nil {
-			return nil, err
+			return RedirectResult{}, err
 		}
 		if q.Del("claims"); rest != "" {
 			q.Set("claims", rest)
@@ -134,7 +134,7 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 	return p.resume(ctx, r, q, resumption{postLoginDone: f.postLogin != "" && f.postLogin == s.Session.ID})
 }
 
-func (p *Plugin) denied(ctx context.Context, r *betterauth.Request, clientID string, q netx.Query) (*RedirectResult, error) {
+func (p *Plugin) denied(ctx context.Context, r *betterauth.Request, clientID string, q netx.Query) (RedirectResult, error) {
 	const description = "User denied access"
 	uri, _ := q.Get("redirect_uri")
 	if uri = p.trustedRedirect(ctx, clientID, uri); uri == "" {
@@ -142,7 +142,7 @@ func (p *Plugin) denied(ctx context.Context, r *betterauth.Request, clientID str
 		return p.errorPage(r, codeAccessDenied, description)
 	}
 	state, _ := q.Get("state")
-	return &RedirectResult{Redirect: true, URL: errorURL(uri, codeAccessDenied, description, &state, p.issuer(r), false)}, nil
+	return RedirectResult{Redirect: true, URL: errorURL(uri, codeAccessDenied, description, &state, p.issuer(r), false)}, nil
 }
 
 // saveConsent replaces an earlier decision about the same client and reference.
@@ -163,7 +163,7 @@ func (p *Plugin) saveConsent(ctx context.Context, c *Consent) error {
 	})
 }
 
-// ContinueInput is the input of API.Continue. One of the three says which page
+// ContinueInput takes an authorization request up again. One of the three says which page
 // the user returns from.
 type ContinueInput struct {
 	Selected  *bool   `json:"selected" doc:"Confirms an account has been selected and authorization can proceed."`
@@ -173,13 +173,13 @@ type ContinueInput struct {
 }
 
 // proceed continues an authorization request after a page of the application.
-func (p *Plugin) proceed(ctx context.Context, r *betterauth.Request, in *ContinueInput) (*RedirectResult, error) {
+func (p *Plugin) proceed(ctx context.Context, r *betterauth.Request, in *ContinueInput) (RedirectResult, error) {
 	if !is(in.Selected) && !is(in.Created) && !is(in.PostLogin) {
-		return nil, badRequest(codeInvalidRequest, "Missing parameters")
+		return RedirectResult{}, badRequest(codeInvalidRequest, "Missing parameters")
 	}
 	f := flowOf(r)
 	if f == nil || len(f.query) == 0 {
-		return nil, missingQuery()
+		return RedirectResult{}, missingQuery()
 	}
 	answerJSON(r)
 	switch {

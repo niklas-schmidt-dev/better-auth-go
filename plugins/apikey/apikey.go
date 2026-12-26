@@ -24,10 +24,13 @@
 //	key, err := keys.Verify(ctx, apikey.VerifyInput{Key: token})
 //	if errors.Is(err, apikey.ErrRateLimited) { ... }
 //
-// A server can have several kinds of keys, see Config.Additional.
+// A key acts for its owner. It ends with the account, also when the owner of the
+// address takes that over, and does not work while the admin plugin bans the user. A
+// server can have several kinds of keys, see [Config].
 package apikey
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,8 +46,20 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// Config configures one kind of key.
+// Config configures the plugin. Most servers have one kind of key, whose settings
+// are those of the embedded [Kind]:
+//
+//	apikey.Config{Prefix: "acme_", EnableSessions: true}
 type Config struct {
+	Kind
+	// Additional kinds of keys, each with an ID.
+	Additional []Kind
+	// Table renames the table and its columns or adds some.
+	Table db.TableOptions
+}
+
+// Kind configures one kind of key.
+type Kind struct {
 	// ID names the configuration. It is stored with every key. Without one it
 	// is "default", which applies if a client does not name any.
 	ID string
@@ -54,17 +69,17 @@ type Config struct {
 	// Prefix is put in front of keys whose creator does not choose another one.
 	Prefix string
 	// KeyLength is the number of random characters after the prefix, 64 by
-	// default.
+	// default. A session needs a key of at least that length.
 	KeyLength int
-	// Generate replaces the random letters. The key has to contain the prefix.
-	Generate func(ctx context.Context, length int, prefix string) (string, error)
-	// DisableHashing stores keys as they are. Whoever reads the database can
-	// then use them.
-	DisableHashing bool
+	// GenerateKey replaces the random letters. The key has to begin with the prefix.
+	GenerateKey func(ctx context.Context, prefix string) (string, error)
+	// Storage is how keys are stored: secret.Hashed, which is the default,
+	// secret.HashedBy or secret.Plain. Whoever reads the database can use plain
+	// keys.
+	Storage secret.Storage
 	// StartLength is how many characters are stored in the clear, so that users
-	// recognize a key, 6 by default. DisableStart stores none.
-	StartLength  int
-	DisableStart bool
+	// recognize a key, 6 by default and negative for none.
+	StartLength int
 
 	RequireName     bool
 	MinNameLength   int // default 1
@@ -81,8 +96,10 @@ type Config struct {
 	MinExpiresIn        time.Duration // default 1 day
 	MaxExpiresIn        time.Duration // default 365 days
 
-	// RateLimit applies to keys that are created without a limit of their own.
-	RateLimit RateLimit
+	// RateLimit is how often a key can be used if it is created without a limit of
+	// its own, 10 times a day by default. A negative Max turns off the limits of all
+	// keys. Func is not supported.
+	RateLimit betterauth.RateLimitRule
 
 	// Permissions are those of keys that are created without any.
 	// PermissionsFunc computes them for a user or organization.
@@ -96,26 +113,20 @@ type Config struct {
 	// Headers may contain the key, "x-api-key" by default.
 	Headers []string
 	// FromRequest finds the key in a request instead, or returns "". See
-	// [BearerToken].
+	// [BearerToken]. It gets the request, since that may be one to the application.
 	FromRequest func(r *http.Request) string
 	// Validate rejects keys before they are looked up, for example by a
 	// checksum.
 	Validate func(ctx context.Context, key string) (bool, error)
 
-	// Storage says where the keys are.
-	Storage Storage
-	// Store is used instead of the secondary storage of the server.
-	Store db.KV
+	// Location says where the keys are.
+	Location Location
+	// SecondaryStorage is used instead of that of the server.
+	SecondaryStorage db.KV
 	// DeferUpdates counts uses after the response if the keys are only in
 	// secondary storage, and removes expired keys then. It has no effect
 	// without betterauth.Advanced.RunInBackground.
 	DeferUpdates bool
-
-	// Additional configurations, each with an ID. They cannot have Additional
-	// or Table themselves.
-	Additional []Config
-	// Table renames the table and its columns or adds some.
-	Table db.TableOptions
 }
 
 // Owner is the kind of owner of a key.
@@ -130,41 +141,34 @@ const (
 	OwnerOrganization
 )
 
-// Storage says where keys are stored.
-type Storage uint8
+// Location says where keys are.
+type Location uint8
 
 const (
-	// Database is the default.
-	Database Storage = iota
-	// SecondaryStorage only uses secondary storage. Several servers that verify
+	// InDatabase is the default.
+	InDatabase Location = iota
+	// InSecondaryStorage only uses secondary storage. Several servers that verify
 	// the same key at the same time can exceed its limits.
-	SecondaryStorage
-	// DatabaseAndSecondaryStorage reads from secondary storage and falls back to
-	// the database, which counts uses.
-	DatabaseAndSecondaryStorage
+	InSecondaryStorage
+	// InBoth reads from secondary storage and falls back to the database, which
+	// counts uses.
+	InBoth
 )
-
-// RateLimit is how often a key can be used.
-type RateLimit struct {
-	Disabled bool
-	Window   time.Duration // default 1 day
-	Max      int           // default 10
-}
 
 // API holds the endpoints of the plugin. Called from Go without headers, they act
 // for the UserID in their input.
 type API struct {
-	CreateKey *betterauth.Endpoint[CreateInput, *CreatedKey]
-	GetKey    *betterauth.Endpoint[GetInput, *Key]
-	ListKeys  *betterauth.Endpoint[ListInput, *ListResult]
-	UpdateKey *betterauth.Endpoint[UpdateInput, *Key]
-	DeleteKey *betterauth.Endpoint[DeleteInput, betterauth.SuccessResult]
-	// VerifyKey is [Plugin.Verify] as an operation with hooks. It is not
+	Create *betterauth.Endpoint[CreateInput, CreatedKey]
+	Get    *betterauth.Endpoint[GetInput, Key]
+	List   *betterauth.Endpoint[ListInput, ListResult]
+	Update *betterauth.Endpoint[UpdateInput, Key]
+	Delete *betterauth.Endpoint[DeleteInput, betterauth.SuccessResult]
+	// Verify is [Plugin.Verify] as an operation with hooks. It is not
 	// reachable over HTTP.
-	VerifyKey *betterauth.Endpoint[VerifyInput, *VerifyResult]
-	// DeleteExpiredKeys is not reachable over HTTP. The plugin also does this
+	Verify *betterauth.Endpoint[VerifyInput, VerifyResult]
+	// DeleteExpired is not reachable over HTTP. The plugin also does this
 	// by itself from time to time.
-	DeleteExpiredKeys *betterauth.Endpoint[betterauth.None, *DeleteExpiredResult]
+	DeleteExpired *betterauth.Endpoint[betterauth.None, DeleteExpiredResult]
 }
 
 // Plugin is the API key plugin. Create it with [New].
@@ -183,13 +187,15 @@ type Plugin struct {
 	cleanedAt   atomic.Int64
 }
 
-// configuration is a Config with defaults.
+// configuration is a Kind with defaults.
 type configuration struct {
-	Config
+	Kind
 	// only is set for a single configuration without an ID, which accepts keys
 	// of any.
 	only bool
-	kv   db.KV
+	// unlimited is set if RateLimit turns off all limits.
+	unlimited bool
+	kv        db.KV
 }
 
 const defaultID = "default"
@@ -209,7 +215,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if err := p.configure(); err != nil {
 		return err
 	}
-	limit := RateLimit{}.withDefaults()
+	limit := defaultLimit
 	if len(p.all) == 1 {
 		limit = p.all[0].RateLimit
 	}
@@ -218,20 +224,30 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.Errors(errorCodes...)
 	reg.Before(func(r *betterauth.Request) bool { key, _ := p.sessionKey(r); return key != "" }, p.signIn)
 	reg.Endpoints(&p.API)
+	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: func(ctx context.Context, u *betterauth.User) error {
+		return p.removeAll(ctx, u.ID)
+	}}})
+	reg.OnClaim(func(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+		user, err := u.Load(ctx)
+		if err != nil {
+			return err
+		}
+		return p.removeAll(ctx, user.ID)
+	})
 	reg.OnInit(func(context.Context) error {
 		var err error
 		if p.extra, err = p.Auth().DB().ExtraColumns[Key](); err != nil {
 			return err
 		}
 		for _, c := range p.all {
-			if c.Storage == Database {
+			if c.Location == InDatabase {
 				continue
 			}
-			if c.kv = p.Auth().KV(); c.Store != nil {
-				c.kv = db.RedactKV(c.Store)
+			if c.kv = p.Auth().KV(); c.SecondaryStorage != nil {
+				c.kv = db.RedactKV(c.SecondaryStorage)
 			}
 			if c.kv == nil {
-				return fmt.Errorf("configuration %q keeps keys in secondary storage, but there is none; set Store or betterauth.Config.SecondaryStorage", c.ID)
+				return fmt.Errorf("configuration %q keeps keys in secondary storage, but there is none; set SecondaryStorage here or in betterauth.Config", c.ID)
 			}
 		}
 		return nil
@@ -241,10 +257,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 
 // configure fills in defaults and finds mistakes.
 func (p *Plugin) configure() error {
-	list := append([]Config{p.config}, p.config.Additional...)
+	list := append([]Kind{p.config.Kind}, p.config.Additional...)
 	seen := map[string]bool{}
 	for i, in := range list {
-		c := &configuration{Config: in, only: len(list) == 1 && in.ID == ""}
+		c := &configuration{Kind: in, only: len(list) == 1 && in.ID == ""}
 		c.ID = strings.TrimSpace(in.ID)
 		if c.ID == "" {
 			if i > 0 {
@@ -256,15 +272,18 @@ func (p *Plugin) configure() error {
 			return fmt.Errorf("configuration ID %q is used twice", c.ID)
 		}
 		seen[c.ID] = true
-		if i > 0 && (in.Additional != nil || in.Table.Name != "" || in.Table.Columns != nil || in.Table.Extra != nil) {
-			return fmt.Errorf("configuration %q: Additional and Table belong to the first configuration", c.ID)
-		}
 		c.applyDefaults()
 		if c.MinNameLength > c.MaxNameLength || c.MinPrefixLength > c.MaxPrefixLength || c.MinExpiresIn > c.MaxExpiresIn {
 			return fmt.Errorf("configuration %q: a minimum is greater than its maximum", c.ID)
 		}
-		if c.ExpiresIn < 0 || c.RateLimit.Window < 0 || c.RateLimit.Max < 0 || c.KeyLength < 0 {
-			return fmt.Errorf("configuration %q: a value is negative", c.ID)
+		if c.ExpiresIn < 0 || c.RateLimit.Window < 0 || c.KeyLength < 0 {
+			return fmt.Errorf("configuration %q: ExpiresIn, KeyLength and RateLimit.Window must not be negative", c.ID)
+		}
+		if c.RateLimit.Func != nil {
+			return fmt.Errorf("configuration %q: RateLimit.Func is not supported; keys have limits of their own", c.ID)
+		}
+		if !secret.Searchable(c.Storage) {
+			return fmt.Errorf("configuration %q: Storage must be secret.Hashed, secret.HashedBy or secret.Plain, since keys are looked up", c.ID)
 		}
 		p.all = append(p.all, c)
 		if c.ID == defaultID {
@@ -274,33 +293,32 @@ func (p *Plugin) configure() error {
 	return nil
 }
 
-func (l RateLimit) withDefaults() RateLimit {
-	def(&l.Window, 24*time.Hour)
-	def(&l.Max, 10)
-	return l
-}
-
-func def[T comparable](v *T, fallback T) {
-	if *v == *new(T) {
-		*v = fallback
-	}
-}
+// defaultLimit is what keys get that name no other limit.
+var defaultLimit = betterauth.RateLimitRule{Window: 24 * time.Hour, Max: 10}
 
 func (c *configuration) applyDefaults() {
-	def(&c.KeyLength, 64)
-	def(&c.StartLength, 6)
-	def(&c.MinNameLength, 1)
-	def(&c.MaxNameLength, 32)
-	def(&c.MinPrefixLength, 1)
-	def(&c.MaxPrefixLength, 32)
-	def(&c.MinExpiresIn, 24*time.Hour)
-	def(&c.MaxExpiresIn, 365*24*time.Hour)
-	c.RateLimit = c.RateLimit.withDefaults()
+	c.KeyLength = cmp.Or(c.KeyLength, 64)
+	c.StartLength = cmp.Or(c.StartLength, 6)
+	c.MinNameLength = cmp.Or(c.MinNameLength, 1)
+	c.MaxNameLength = cmp.Or(c.MaxNameLength, 32)
+	c.MinPrefixLength = cmp.Or(c.MinPrefixLength, 1)
+	c.MaxPrefixLength = cmp.Or(c.MaxPrefixLength, 32)
+	c.MinExpiresIn = cmp.Or(c.MinExpiresIn, 24*time.Hour)
+	c.MaxExpiresIn = cmp.Or(c.MaxExpiresIn, 365*24*time.Hour)
+	if c.unlimited = c.RateLimit.Max < 0; c.unlimited {
+		c.RateLimit.Max = 0 // the row of a key still names a number
+	}
+	c.RateLimit.Max = cmp.Or(c.RateLimit.Max, defaultLimit.Max)
+	c.RateLimit.Window = cmp.Or(c.RateLimit.Window, defaultLimit.Window)
+	if c.Storage == nil {
+		c.Storage = secret.Hashed
+	}
 	if len(c.Headers) == 0 {
 		c.Headers = []string{"x-api-key"}
 	}
-	if c.Generate == nil {
-		c.Generate = func(_ context.Context, length int, prefix string) (string, error) {
+	if c.GenerateKey == nil {
+		length := c.KeyLength
+		c.GenerateKey = func(_ context.Context, prefix string) (string, error) {
 			return prefix + secret.RandomStringFrom(length, secret.Lower+secret.Upper), nil
 		}
 	}
@@ -320,11 +338,8 @@ func (p *Plugin) resolve(ctx context.Context, id string) (*configuration, error)
 }
 
 func (p *Plugin) lookup(id string) *configuration {
-	if id == "" {
-		id = defaultID
-	}
 	for _, c := range p.all {
-		if c.ID == id {
+		if c.ID == cmp.Or(id, defaultID) {
 			return c
 		}
 	}
@@ -333,9 +348,7 @@ func (p *Plugin) lookup(id string) *configuration {
 
 // same reports whether two IDs mean the same configuration.
 func same(a, b string) bool {
-	def(&a, defaultID)
-	def(&b, defaultID)
-	return a == b
+	return cmp.Or(a, defaultID) == cmp.Or(b, defaultID)
 }
 
 // find returns the key in a request, or "".
@@ -384,16 +397,16 @@ func (p *Plugin) DeleteExpired(ctx context.Context) (int, error) {
 	return p.Auth().DB().Delete[Key](ctx, db.Lt("expiresAt", time.Now()), db.Ne("expiresAt", nil))
 }
 
-// DeleteExpiredResult is the output of DeleteExpiredKeys.
+// DeleteExpiredResult is the output of [API.DeleteExpired].
 type DeleteExpiredResult struct {
 	Success bool    `json:"success"`
 	Error   *string `json:"error"`
 }
 
-func (p *Plugin) deleteExpired(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (*DeleteExpiredResult, error) {
+func (p *Plugin) deleteExpired(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (DeleteExpiredResult, error) {
 	if _, err := p.DeleteExpired(ctx); err != nil {
 		p.Auth().Logger().ErrorContext(ctx, "failed to delete expired API keys", "error", err)
-		return &DeleteExpiredResult{Error: new("Failed to delete expired API keys")}, nil
+		return DeleteExpiredResult{Error: new("Failed to delete expired API keys")}, nil
 	}
-	return &DeleteExpiredResult{Success: true}, nil
+	return DeleteExpiredResult{Success: true}, nil
 }

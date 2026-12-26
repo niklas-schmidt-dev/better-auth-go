@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/flight"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
@@ -121,7 +122,7 @@ func (a *Auth) linkSocialAccount(ctx context.Context, r *Request, in *LinkSocial
 	target, err := r.OAuth().Start(ctx, p, &OAuthState{
 		CallbackURL: in.CallbackURL, ErrorURL: in.ErrorCallbackURL, RequestSignUp: in.RequestSignUp,
 		Link: r.OAuth().NewLink(r.Session()), ClientData: in.AdditionalData,
-	}, oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: in.AdditionalParams.values()})
+	}, oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: in.AdditionalParams.Query()})
 	if err != nil {
 		return LinkSocialResult{}, err
 	}
@@ -374,21 +375,11 @@ func (a *Auth) refreshAccount(ctx context.Context, provider oauth.Provider, acc 
 	if db.InTransaction(ctx) {
 		return a.refreshOnce(ctx, p, acc, cookie)
 	}
-	ch := a.refreshes.DoChan(acc.ID+"\x00"+deref(acc.RefreshToken), func() (any, error) {
-		// One caller that gives up must not take the others down.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	return flight.Do(ctx, &a.refreshes, acc.ID+"\x00"+deref(acc.RefreshToken), func(ctx context.Context) (*refreshed, error) {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		return a.refreshOnce(ctx, p, acc, cookie)
 	})
-	select {
-	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		return res.Val.(*refreshed), nil
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
-	}
 }
 
 func (a *Auth) refreshOnce(ctx context.Context, p oauth.Refresher, acc *Account, cookie bool) (*refreshed, error) {

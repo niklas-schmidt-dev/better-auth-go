@@ -2,10 +2,11 @@ package apikey
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
-	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
 )
 
 // Permissions of organization members on the keys of their organization. Add
@@ -18,27 +19,19 @@ const (
 	KeyDelete access.Permission = "apiKey:delete"
 )
 
-// organizations is what this plugin needs from the organization plugin.
-type organizations interface {
-	betterauth.Plugin
-	// AuthorizeMember reports whether the user is a member of the organization,
-	// and whether one of the member's roles satisfies the rule.
-	AuthorizeMember(ctx context.Context, organizationID, userID string, rule access.Rule) (member, allowed bool, err error)
-}
-
 // authorize checks what a user may do with the keys of an organization.
 func (p *Plugin) authorize(ctx context.Context, organizationID, userID string, permission access.Permission) error {
-	plugin, ok := p.Auth().Plugin[organizations]()
+	plugin, ok := p.Auth().Plugin[*organization.Plugin]()
 	if !ok {
 		return ErrOrganizationsRequired.WithStatus(http.StatusInternalServerError)
 	}
-	member, allowed, err := plugin.AuthorizeMember(ctx, organizationID, userID, permission)
+	m, err := plugin.Membership(ctx, organizationID, userID)
 	switch {
+	case errors.Is(err, organization.ErrNotMember):
+		return ErrNotMember.WithStatus(http.StatusForbidden)
 	case err != nil:
 		return err
-	case !member:
-		return ErrNotMember.WithStatus(http.StatusForbidden)
-	case !allowed:
+	case !m.IsCreator() && !m.Allows(permission):
 		return ErrInsufficientPermissions.WithStatus(http.StatusForbidden)
 	}
 	return nil

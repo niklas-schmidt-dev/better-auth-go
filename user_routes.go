@@ -112,6 +112,18 @@ func (a *Auth) updateUser(ctx context.Context, r *Request, in *UpdateUserInput) 
 	if in.Image.Present() {
 		set["image"] = in.Image.Any()
 	}
+	// The answer renews the cookies, which must not extend a session that was
+	// revoked and is only in the cookie cache.
+	if a.stateful && a.config.Session.CookieCache.Enabled && !r.IsTransient(&r.Session().Session) {
+		r.session = nil
+		s, err := r.Authenticate(ctx, AuthenticateOptions{DisableCookieCache: true, DisableRefresh: true})
+		if s == nil && err == nil {
+			err = errUnauthorized // the cookies are gone
+		}
+		if err != nil {
+			return StatusResult{}, err
+		}
+	}
 	current := *r.Session()
 	updated, err := a.Users.Update(ctx, current.User.ID, set)
 	switch {

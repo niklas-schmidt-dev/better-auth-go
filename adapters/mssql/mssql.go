@@ -98,6 +98,8 @@ func (dialect) Classify(err error) sqldb.Class {
 		return sqldb.Conflict
 	case 1222: // lock timeout
 		return sqldb.Busy
+	case 208: // invalid object name
+		return sqldb.NoTable
 	}
 	return sqldb.Permanent
 }

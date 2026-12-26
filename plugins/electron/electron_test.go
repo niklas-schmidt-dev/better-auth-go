@@ -194,8 +194,8 @@ func TestExchange(t *testing.T) {
 	if _, err := s.Verifications.Get(t.Context(), "electron:"+code); err != db.ErrNotFound {
 		t.Errorf("the code is still there: %v", err)
 	}
-	s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, electron.ErrInvalidToken)
-	s.Client().Post(t, "/electron/token", exchange("unknown")).WantError(t, 404, electron.ErrInvalidToken)
+	s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, betterauth.ErrInvalidToken)
+	s.Client().Post(t, "/electron/token", exchange("unknown")).WantError(t, 404, betterauth.ErrInvalidToken)
 	s.Client().Post(t, "/electron/token", exchange("")).Want(t, 400)
 }
 
@@ -244,7 +244,7 @@ func TestExpiredCode(t *testing.T) {
 		s := newSite(t)
 		_, code := s.code(t)
 		time.Sleep(5*time.Minute + time.Second)
-		s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, electron.ErrInvalidToken)
+		s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, betterauth.ErrInvalidToken)
 	})
 }
 
@@ -267,7 +267,7 @@ func TestRevokedSession(t *testing.T) {
 	s := newSite(t)
 	browser, code := s.code(t)
 	browser.Post(t, "/sign-out", body{}).Want(t, 200)
-	r := s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, electron.ErrInvalidToken)
+	r := s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, betterauth.ErrInvalidToken)
 	if len(r.Cookies()) != 0 {
 		t.Errorf("%v", r.Cookies())
 	}
@@ -295,7 +295,7 @@ func TestRefusedCodes(t *testing.T) {
 		status int
 		want   *betterauth.Error
 	}{
-		"no source session": {change: body{"sourceSessionTokenHash": nil}, status: 404, want: electron.ErrInvalidToken},
+		"no source session": {change: body{"sourceSessionTokenHash": nil}, status: 404, want: betterauth.ErrInvalidToken},
 		"no state":          {change: body{"state": nil}, status: 400, want: electron.ErrStateMismatch},
 		"other state":       {change: body{"state": "def"}, status: 400, want: electron.ErrStateMismatch},
 		"no challenge":      {change: body{"codeChallenge": nil}, status: 400, want: electron.ErrMissingCodeChallenge},
@@ -327,11 +327,11 @@ func TestRefusedCodes(t *testing.T) {
 				t.Errorf("%v", r.Cookies())
 			}
 			// An attempt uses the code up.
-			s.Client().Post(t, "/electron/token", exchange("code "+name)).WantError(t, 404, electron.ErrInvalidToken)
+			s.Client().Post(t, "/electron/token", exchange("code "+name)).WantError(t, 404, betterauth.ErrInvalidToken)
 		})
 	}
 	s.put(t, "broken", "{")
-	s.Client().Post(t, "/electron/token", exchange("broken")).WantError(t, 500, electron.ErrInvalidToken)
+	s.Client().Post(t, "/electron/token", exchange("broken")).WantError(t, 500, betterauth.ErrInvalidToken)
 }
 
 func TestDeletedUser(t *testing.T) {

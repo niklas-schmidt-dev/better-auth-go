@@ -24,7 +24,7 @@ func Example() {
 		LoginPage:   "/login",
 		ConsentPage: "/consent",
 		Scopes:      append(oauthprovider.DefaultScopes(), "files:read"),
-		Resources:   []oauthprovider.ResourceConfig{{Identifier: files, Name: "Files", AccessTokenTTL: 10 * time.Minute}},
+		Resources:   []oauthprovider.ResourceConfig{{Identifier: files, Name: "Files", AccessTokenExpiresIn: 10 * time.Minute}},
 		AuthorizeClient: func(_ context.Context, a oauthprovider.ClientAction) (bool, error) {
 			return a.User != nil && a.User.Email == "admin@example.com", nil
 		},
@@ -56,7 +56,7 @@ func Example() {
 	mux := http.NewServeMux()
 	mux.Handle("/api/auth/", auth)
 	mux.Handle("/.well-known/", auth)
-	mux.Handle("/files/", verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/files/", verifier.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, _ := oauth.AccessTokenFrom(r.Context())
 		fmt.Fprintf(w, "files of %s for %s", token.Subject, token.ClientID)
 	})))

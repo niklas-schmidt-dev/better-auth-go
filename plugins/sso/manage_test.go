@@ -234,7 +234,7 @@ func TestRegisterSAML(t *testing.T) {
 func TestInvalidServiceProviderMetadata(t *testing.T) {
 	t.Parallel()
 	calls := 0
-	s := start(t, sso.Config{GuardMutation: func(context.Context, *sso.Mutation) error { calls++; return nil }})
+	s := start(t, sso.Config{GuardMutation: func(context.Context, sso.Mutation) error { calls++; return nil }})
 	owner := s.register(t, s.samlInput(nil, nil))
 	before := s.provider(t, "saml")
 	consumer := func(prefix, binding, url string) string {
@@ -336,6 +336,17 @@ func TestProviderLimit(t *testing.T) {
 				t.Errorf("message %q", r.Message())
 			}
 		})
+	}
+}
+
+func TestNoProviderLimit(t *testing.T) {
+	t.Parallel()
+	for _, c := range []sso.Config{{MaxProviders: -1}, {MaxProvidersFunc: func(context.Context, *betterauth.User) (int, error) { return -1, nil }}} {
+		s := start(t, c)
+		owner := s.SignIn(t)
+		for i := range 12 {
+			owner.Post(t, "/sso/register", oidc(nil, object{"providerId": fmt.Sprint("p", i)})).Want(t, 200)
+		}
 	}
 }
 

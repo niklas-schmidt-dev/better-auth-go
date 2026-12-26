@@ -83,7 +83,7 @@ func (p *Plugin) Redeem(ctx context.Context, rd Redemption) (*Redeemed, error) {
 	}
 	user, err := p.Auth().Users.Get(ctx, *code.UserID)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, serverError(ErrUserNotFound)
+		return nil, serverError(betterauth.ErrUserNotFound)
 	}
 	if err != nil {
 		return nil, err
@@ -113,9 +113,9 @@ type TokenResult struct {
 	Scope       string `json:"scope"`
 }
 
-func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInput) (*TokenResult, error) {
+func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInput) (TokenResult, error) {
 	if err := p.validateClient(ctx, in.ClientID); err != nil {
-		return nil, err
+		return TokenResult{}, err
 	}
 	res, err := p.Redeem(ctx, Redemption{
 		DeviceCode: in.DeviceCode,
@@ -125,20 +125,20 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 				return owned, protocolError(http.StatusBadRequest, "invalid_grant", "Client ID mismatch")
 			}
 			if g := p.config.Grant; g != nil && g.CheckSession != nil {
-				return owned, g.CheckSession(ctx, r, code)
+				return owned, g.CheckSession(ctx, code)
 			}
 			return owned, nil
 		},
 	})
 	if err != nil {
-		return nil, err
+		return TokenResult{}, err
 	}
 	s, err := p.Auth().Sessions.Create(ctx, betterauth.SessionParams{UserID: res.User.ID})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
-		return nil, serverError(ErrSessionNotCreated)
+		return TokenResult{}, serverError(betterauth.ErrFailedToCreateSession)
 	}
 	if err != nil {
-		return nil, err
+		return TokenResult{}, err
 	}
 	// The device keeps the token itself, so there are no cookies.
 	r.SetNewSession(&betterauth.SessionUser{Session: *s, User: *res.User})
@@ -146,5 +146,5 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 	if res.Code.Scope != nil {
 		scope = *res.Code.Scope
 	}
-	return &TokenResult{AccessToken: s.Token, TokenType: "Bearer", ExpiresIn: int(time.Until(s.ExpiresAt) / time.Second), Scope: scope}, nil
+	return TokenResult{AccessToken: s.Token, TokenType: "Bearer", ExpiresIn: int(time.Until(s.ExpiresAt) / time.Second), Scope: scope}, nil
 }

@@ -30,10 +30,10 @@ func Apple(c AppleConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "apple",
 		name: "Apple",
-		endpoints: Endpoints{
-			Authorization: "https://appleid.apple.com/auth/authorize",
-			Token:         "https://appleid.apple.com/auth/token",
-			Keys:          "https://appleid.apple.com/auth/keys",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://appleid.apple.com/auth/authorize",
+			TokenURL:         "https://appleid.apple.com/auth/token",
+			KeysURL:          "https://appleid.apple.com/auth/keys",
 		},
 		scopes:    []string{"email", "name"},
 		features:  pkce | needsSecret,

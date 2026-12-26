@@ -327,6 +327,10 @@ func TestCookieCache(t *testing.T) {
 			if c, ok := r.Cookie(tokenCookie); !ok || c.MaxAge > 0 {
 				t.Errorf("cookie %+v", c)
 			}
+			r = browser.Clone().Post(t, "/update-user", map[string]any{"name": "New Name"}).Want(t, http.StatusUnauthorized)
+			if c, ok := r.Cookie(dataCookie); !ok || c.MaxAge > 0 {
+				t.Errorf("cookie %+v", c)
+			}
 			if currentSession(t, browser, "?disableCookieCache=true") != nil || currentSession(t, browser, "") != nil {
 				t.Error("the store was not believed")
 			}

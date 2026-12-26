@@ -10,8 +10,8 @@
 //	)
 //
 //	var (
-//		control = access.New(organization.DefaultControl, ProjectCreate, ProjectDelete)
-//		editor  = control.MustRole(organization.MemberRole, ProjectCreate)
+//		control = access.New(organization.Statements(), ProjectCreate, ProjectDelete)
+//		editor  = control.MustRole(organization.MemberRole(), ProjectCreate)
 //		owner   = control.MustRole(control) // everything
 //	)
 //
@@ -172,10 +172,10 @@ func (r *Role) Authorize(rules ...Rule) error {
 // Roles maps names to roles.
 type Roles map[string]*Role
 
-// Allow reports whether one of the named roles satisfies the rule by itself.
+// Allows reports whether one of the named roles satisfies all rules by itself.
 // Unknown names are ignored.
-func (rs Roles) Allow(names []string, rule Rule) bool {
-	return slices.ContainsFunc(names, func(name string) bool { return rs[name].Allows(rule) })
+func (rs Roles) Allows(names []string, rules ...Rule) bool {
+	return slices.ContainsFunc(names, func(name string) bool { return rs[name].Allows(rules...) })
 }
 
 // ErrDenied matches every [*DeniedError].
@@ -267,4 +267,34 @@ func (s Statements) allow(resource string, actions ...string) error {
 		return &DeniedError{Resource: resource}
 	}
 	return nil
+}
+
+// Requested are the permissions that a client asks about with the has-permission
+// endpoint of the admin or organization plugin. [Request] makes one in Go.
+type Requested struct {
+	_ struct{} `check:"xor"`
+	// Legacy is what old clients send. It is never granted.
+	Legacy      *LegacyPermissions
+	Permissions *RequestedPermissions
+}
+
+// RequestedPermissions is the current form of [Requested].
+type RequestedPermissions struct {
+	Permissions Statements `json:"permissions"`
+}
+
+// LegacyPermissions has the member that RequestedPermissions replaced.
+type LegacyPermissions struct {
+	Permission Statements `json:"permission"`
+}
+
+// Request asks for all of the permissions.
+func Request(sets ...Set) Requested {
+	return Requested{Permissions: &RequestedPermissions{Permissions: Of(sets...)}}
+}
+
+// Answer tells a client whether it has the permissions it [Requested].
+type Answer struct {
+	Error   *string `json:"error"` // always null, but clients expect the member
+	Success bool    `json:"success"`
 }

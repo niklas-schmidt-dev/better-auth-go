@@ -370,7 +370,7 @@ func TestOpenAPI(t *testing.T) {
 	t.Parallel()
 	docs := openapi.New(openapi.Config{})
 	start(t, scim.Config{}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, docs) })
-	document, err := docs.API.GenerateSchema.Call(t.Context(), betterauth.None{})
+	document, err := docs.API.Document.Call(t.Context(), betterauth.None{})
 	if err != nil {
 		t.Fatal(err)
 	}

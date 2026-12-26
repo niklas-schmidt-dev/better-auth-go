@@ -12,6 +12,7 @@
 package onetimetoken
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -25,28 +26,21 @@ import (
 // Config configures the plugin.
 type Config struct {
 	ExpiresIn time.Duration // default 3 minutes
-	// ServerOnly refuses to generate tokens over HTTP. The application calls
-	// API.Generate.
-	ServerOnly bool
-	// NoSessionCookie returns the session of a token without signing the browser
-	// in.
-	NoSessionCookie bool
+	// DisableClientRequests refuses to generate tokens over HTTP. The application
+	// calls [API.Generate].
+	DisableClientRequests bool
+	// DisableSessionCookie returns the session of a token without signing the
+	// browser in.
+	DisableSessionCookie bool
 	// Header adds a token as header set-ott to every response that starts a
 	// session.
 	Header bool
 
-	// NewToken replaces the random tokens.
-	NewToken func(ctx context.Context, s *betterauth.SessionUser) (string, error)
-	Storage  Storage
-}
-
-// Storage is the form in which tokens are stored. The zero value stores them as
-// they are.
-type Storage struct {
-	// Hashed stores the SHA-256 hash.
-	Hashed bool
-	// Hash is a custom one-way function.
-	Hash func(ctx context.Context, token string) (string, error)
+	// GenerateToken replaces the random tokens. Whoever guesses one gets the session.
+	GenerateToken func(ctx context.Context, s *betterauth.SessionUser) (string, error)
+	// Storage is how tokens are stored: secret.Plain, which is the default,
+	// secret.Hashed or secret.HashedBy.
+	Storage secret.Storage
 }
 
 const (
@@ -59,7 +53,7 @@ type API struct {
 	// Generate returns a token for the session of the request.
 	Generate *betterauth.Endpoint[betterauth.None, GenerateResult]
 	// Verify exchanges a token for its session.
-	Verify *betterauth.Endpoint[VerifyInput, *betterauth.GetSessionResult]
+	Verify *betterauth.Endpoint[VerifyInput, betterauth.GetSessionResult]
 }
 
 // Plugin is the one-time-token plugin. Create it with [New].
@@ -73,8 +67,9 @@ type Plugin struct {
 
 // New returns the plugin. A value belongs to one server.
 func New(c Config) *Plugin {
-	if c.ExpiresIn == 0 {
-		c.ExpiresIn = 3 * time.Minute
+	c.ExpiresIn = cmp.Or(c.ExpiresIn, 3*time.Minute)
+	if c.Storage == nil {
+		c.Storage = secret.Plain
 	}
 	p := &Plugin{config: c}
 	p.API.Generate = betterauth.NewEndpoint(betterauth.Spec{
@@ -95,11 +90,11 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.ExpiresIn < 0 {
 		return errors.New("ExpiresIn must be positive")
 	}
-	if p.config.Storage.Hashed && p.config.Storage.Hash != nil {
-		return errors.New("Storage: Hashed and Hash exclude each other")
+	if !secret.Searchable(p.config.Storage) {
+		return errors.New("Storage must be secret.Plain, secret.Hashed or secret.HashedBy, since tokens are looked up")
 	}
 	reg.Endpoints(&p.API)
-	if p.config.ServerOnly {
+	if p.config.DisableClientRequests {
 		// Calls from Go do not pass here, also if they are made on behalf of a
 		// request.
 		reg.Middleware(betterauth.Paths(path+"generate"), func(_ context.Context, r *betterauth.Request) error {
@@ -117,23 +112,17 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 type remoteKey struct{}
 
 func (p *Plugin) identifier(ctx context.Context, token string) (string, error) {
-	var err error
-	switch s := &p.config.Storage; {
-	case s.Hash != nil:
-		token, err = s.Hash(ctx, token)
-	case s.Hashed:
-		token = secret.HashBase64URL(token)
-	}
-	return "one-time-token:" + token, err
+	stored, err := p.config.Storage.Seal(ctx, p.Auth().Keys(), token)
+	return "one-time-token:" + stored, err
 }
 
 // create stores a new token. The error is betterauth.ErrCancelWrite if a hook
 // refuses that.
 func (p *Plugin) create(ctx context.Context, s *betterauth.SessionUser) (string, error) {
 	token := ""
-	if p.config.NewToken != nil {
+	if p.config.GenerateToken != nil {
 		var err error
-		if token, err = p.config.NewToken(ctx, s); err != nil {
+		if token, err = p.config.GenerateToken(ctx, s); err != nil {
 			return "", err
 		}
 	} else {
@@ -148,7 +137,7 @@ func (p *Plugin) create(ctx context.Context, s *betterauth.SessionUser) (string,
 	})
 }
 
-// GenerateResult is the output of API.Generate.
+// GenerateResult is the output of [API.Generate].
 type GenerateResult struct {
 	Token string `json:"token"`
 }
@@ -164,41 +153,41 @@ func (p *Plugin) generate(ctx context.Context, r *betterauth.Request, _ *bettera
 	return GenerateResult{Token: token}, err
 }
 
-// VerifyInput is the input of API.Verify.
+// VerifyInput is the input of [API.Verify].
 type VerifyInput struct {
 	Token string `json:"token" doc:"The token to verify. Eg: \"some-token\""`
 }
 
-func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyInput) (*betterauth.GetSessionResult, error) {
+func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyInput) (betterauth.GetSessionResult, error) {
 	id, err := p.identifier(ctx, in.Token)
 	if err != nil {
-		return nil, err
+		return betterauth.GetSessionResult{}, err
 	}
 	v, err := p.Auth().Verifications.Take(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.StatusError(http.StatusBadRequest, "Invalid token")
+		return betterauth.GetSessionResult{}, betterauth.StatusError(http.StatusBadRequest, "Invalid token")
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.GetSessionResult{}, err
 	}
 	s, err := p.Auth().Sessions.Get(ctx, v.Value)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.StatusError(http.StatusBadRequest, "Session not found")
+		return betterauth.GetSessionResult{}, betterauth.StatusError(http.StatusBadRequest, "Session not found")
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.GetSessionResult{}, err
 	}
-	if !p.config.NoSessionCookie {
+	if !p.config.DisableSessionCookie {
 		if err := r.StartSession(ctx, s); err != nil {
-			return nil, err
+			return betterauth.GetSessionResult{}, err
 		}
 	}
 	// The browser keeps the cookies of an expired session until its next request,
 	// which ends it like in the browser it came from.
 	if s.Session.ExpiresAt.Before(time.Now()) {
-		return nil, betterauth.StatusError(http.StatusBadRequest, "Session expired")
+		return betterauth.GetSessionResult{}, betterauth.StatusError(http.StatusBadRequest, "Session expired")
 	}
-	return &betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)}, nil
+	return p.Auth().PublicSessionUser(s), nil
 }
 
 // announce adds a token to a response that starts a session. The sign-in stands

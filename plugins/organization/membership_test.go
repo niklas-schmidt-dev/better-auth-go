@@ -2,6 +2,7 @@ package organization_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -13,10 +14,10 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
 )
 
-func TestRequirePermission(t *testing.T) {
+func TestRequireMember(t *testing.T) {
 	t.Parallel()
 	const createProject access.Permission = "project:create"
-	a := start(t, organization.Config{Control: access.New(organization.DefaultControl, createProject), DynamicRoles: organization.DynamicRoles{Enabled: true}})
+	a := start(t, organization.Config{Control: access.New(organization.Statements(), createProject), DynamicRoles: organization.DynamicRoles{Enabled: true}})
 	o := a.create(t, a.owner, "acme")
 	bob, carol, outsider := a.person(t, "bob@example.com"), a.person(t, "carol@example.com"), a.person(t, "outsider@example.com")
 	a.join(t, o.ID, bob, "admin")
@@ -32,12 +33,12 @@ func TestRequirePermission(t *testing.T) {
 			t.Error("the handler does not know who called")
 			return
 		}
-		fmt.Fprintf(w, "%s %s %t", m.Organization.Slug, m.Member.Role, m.Can(createProject))
+		fmt.Fprintf(w, "%s %s %t", m.Organization.Slug, m.Member.Role, m.Allows(createProject))
 	})
-	mux.Handle("GET /home", a.org.RequireMember(show))
-	mux.Handle("GET /invite", a.org.RequirePermission(organization.CanInvite)(show))
-	mux.Handle("GET /build", a.org.RequirePermission(access.Any(organization.CanDeleteOrganization, createProject))(show))
-	mux.Handle("GET /{org}/home", a.org.RequireIn(func(r *http.Request) string { return r.PathValue("org") })(show))
+	mux.Handle("GET /home", a.org.RequireMember()(show))
+	mux.Handle("GET /invite", a.org.RequireMember(organization.InvitationCreate)(show))
+	mux.Handle("GET /build", a.org.RequireMember(access.Any(organization.Delete, createProject))(show))
+	mux.Handle("GET /{org}/home", a.org.RequireMemberOf(func(r *http.Request) string { return r.PathValue("org") })(show))
 
 	for _, tt := range []struct {
 		by     *person
@@ -89,15 +90,19 @@ func (p *billing) Register(reg *betterauth.Registry) error {
 	id := func(r *betterauth.Request) string { return r.Input().(*invoicesInput).OrganizationID }
 	p.invoices = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listInvoices", Methods: []string{http.MethodGet}, Path: "/billing/invoices",
-		Use: []betterauth.Middleware{betterauth.NeedSession, organization.RequireRole(id, p.roles...)},
-	}, func(_ context.Context, r *betterauth.Request, _ *invoicesInput) (*organization.Member, error) {
-		return organization.VerifiedMember(r), nil
+		Use: []betterauth.Middleware{betterauth.NeedSession, organization.NeedRole(id, p.roles...)},
+	}, func(ctx context.Context, _ *betterauth.Request, _ *invoicesInput) (*organization.Member, error) {
+		m, ok := organization.MembershipFrom(ctx)
+		if !ok || m.Organization == nil {
+			return nil, errors.New("the handler does not know who called")
+		}
+		return m.Member, nil
 	})
 	reg.Endpoint(p.invoices)
 	return nil
 }
 
-func TestRequireRole(t *testing.T) {
+func TestNeedRole(t *testing.T) {
 	t.Parallel()
 	p := &billing{roles: []string{"admin", "billing"}}
 	a := start(t, organization.Config{}, func(c *betterauth.Config) { c.Plugins = append(c.Plugins, p) })
@@ -129,31 +134,31 @@ func TestRequireRole(t *testing.T) {
 	b.SignIn(t).Get(t, "/billing/invoices?organizationId=x").Want(t, http.StatusBadRequest)
 }
 
-func TestAuthorizeMember(t *testing.T) {
+func TestMembership(t *testing.T) {
 	t.Parallel()
 	const createKey access.Permission = "apiKey:create"
-	control := access.New(organization.DefaultControl, createKey)
+	control := access.New(organization.Statements(), createKey)
 	a := start(t, organization.Config{Control: control, Roles: access.Roles{
-		"owner": organization.OwnerRole, "admin": control.MustRole(organization.AdminRole, createKey), "member": organization.MemberRole,
+		"owner": organization.OwnerRole(), "admin": control.MustRole(organization.AdminRole(), createKey), "member": organization.MemberRole(),
 	}})
 	o := a.create(t, a.owner, "acme")
-	for email, tt := range map[string]struct {
-		roles           []string
-		member, allowed bool
+	admin, member := a.person(t, "admin@example.com"), a.person(t, "member@example.com")
+	a.join(t, o.ID, admin, "member", "admin")
+	a.join(t, o.ID, member, "member")
+	for _, tt := range []struct {
+		p                *person
+		allowed, creator bool
 	}{
-		"admin@example.com": {[]string{"member", "admin"}, true, true}, "member@example.com": {[]string{"member"}, true, false}, "outsider@example.com": {},
+		{admin, true, false}, {member, false, false},
+		{a.owner, false, true}, // the role does not name the permission
 	} {
-		p := a.person(t, email)
-		if tt.roles != nil {
-			a.join(t, o.ID, p, tt.roles...)
-		}
-		if member, allowed, err := a.org.AuthorizeMember(t.Context(), o.ID, p.ID, createKey); member != tt.member || allowed != tt.allowed || err != nil {
-			t.Errorf("%s: member %t, allowed %t, %v", email, member, allowed, err)
+		m, err := a.org.Membership(t.Context(), o.ID, tt.p.ID)
+		if err != nil || m.Allows(createKey) != tt.allowed || m.IsCreator() != tt.creator || !m.Allows() {
+			t.Errorf("%s: %+v, %v", tt.p.Email, m, err)
 		}
 	}
-	// The role does not name the permission, but creators may do everything.
-	if _, allowed, err := a.org.AuthorizeMember(t.Context(), o.ID, a.owner.ID, createKey); !allowed || err != nil {
-		t.Errorf("the owner: %t, %v", allowed, err)
+	if m, err := a.org.Membership(t.Context(), o.ID, a.person(t, "outsider@example.com").ID); !errors.Is(err, organization.ErrNotMember) {
+		t.Errorf("outsider: %+v, %v", m, err)
 	}
 }
 

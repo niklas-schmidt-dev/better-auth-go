@@ -758,7 +758,7 @@ func TestMiddleware(t *testing.T) {
 				_, _ = io.WriteString(w, "hello "+token.Subject)
 			})
 		}
-		srv := httptest.NewServer(v.Middleware(next))
+		srv := httptest.NewServer(v.RequireToken(next))
 		t.Cleanup(srv.Close)
 		return srv
 	}

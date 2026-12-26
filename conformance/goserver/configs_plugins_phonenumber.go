@@ -21,14 +21,14 @@ func init() {
 	register("phone-number", func(env *Environment) betterauth.Config {
 		return withPlugins(env, phonenumber.New(phonenumber.Config{
 			Send: send(env, "phone-otp"), SendReset: send(env, "phone-reset-otp"),
-			SignUp: &phonenumber.SignUp{Email: func(n string) string {
-				return strings.Replace(n, "+", "", 1) + "@phone.example.com"
+			SignUp: &phonenumber.SignUp{GenerateEmail: func(_ context.Context, n string) (string, error) {
+				return strings.Replace(n, "+", "", 1) + "@phone.example.com", nil
 			}},
 			OnVerify: func(_ context.Context, u *betterauth.User) error {
-				env.Send("phone-verified", Message{"phoneNumber": phonenumber.Of(u)})
+				env.Send("phone-verified", Message{"phoneNumber": phonenumber.PhoneNumber(u)})
 				return nil
 			},
-			Valid: func(_ context.Context, n string) (bool, error) { return number.MatchString(n), nil },
+			Validate: func(_ context.Context, n string) (bool, error) { return number.MatchString(n), nil },
 		}))
 	})
 	register("phone-number-strict", func(env *Environment) betterauth.Config {

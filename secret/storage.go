@@ -149,3 +149,10 @@ func Searchable(s Storage) bool {
 	_, hashed := s.(hashedBy)
 	return hashed || s == Storage(Plain) || s == Storage(Hashed)
 }
+
+// Reversible reports whether [Storage.Open] is known to return the value, which
+// holds for [Plain], [Encrypted] and [EncryptedBy].
+func Reversible(s Storage) bool {
+	_, encrypted := s.(encryptedBy)
+	return encrypted || s == Storage(Plain) || s == Storage(Encrypted)
+}

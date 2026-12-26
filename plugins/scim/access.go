@@ -78,7 +78,7 @@ const batchSize = 50
 // Users. All transactions lock them in the same order, so that they never wait for
 // each other in a circle.
 func (p *Plugin) lockUsers(ctx context.Context, domain string, scimUserIDs []string) error {
-	rows, err := findIn[UserRow](ctx, p.db(), "id", unique(scimUserIDs), db.Eq("provisioningDomainId", domain))
+	rows, err := findIn[userRow](ctx, p.db(), "id", unique(scimUserIDs), db.Eq("provisioningDomainId", domain))
 	if err != nil {
 		return err
 	}
@@ -88,15 +88,15 @@ func (p *Plugin) lockUsers(ctx context.Context, domain string, scimUserIDs []str
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	subjects, err := findIn[SubjectRow](ctx, p.db(), "userId", ids)
+	subjects, err := findIn[subjectRow](ctx, p.db(), "userId", ids)
 	if err != nil {
 		return err
 	}
 	if len(subjects) != len(ids) {
 		return errors.New("scim: a User has no subject")
 	}
-	slices.SortFunc(subjects, func(a, b SubjectRow) int { return cmp.Compare(a.UserID, b.UserID) })
-	at := now()
+	slices.SortFunc(subjects, func(a, b subjectRow) int { return cmp.Compare(a.UserID, b.UserID) })
+	at := js.Now()
 	for i := range subjects {
 		if _, err := p.lockSubject(ctx, &subjects[i], at); err != nil {
 			return err
@@ -109,7 +109,7 @@ func (p *Plugin) lockUsers(ctx context.Context, domain string, scimUserIDs []str
 // be locked. Its queries are per batch, not per user.
 func (p *Plugin) reconcileUsers(ctx context.Context, domain string, scimUserIDs []string) error {
 	for batch := range slices.Chunk(unique(scimUserIDs), batchSize) {
-		rows, err := p.db().Find[UserRow](ctx, db.In("id", batch), db.Eq("provisioningDomainId", domain), db.NoLimit())
+		rows, err := p.db().Find[userRow](ctx, db.In("id", batch), db.Eq("provisioningDomainId", domain), db.NoLimit())
 		if err != nil {
 			return err
 		}
@@ -140,7 +140,7 @@ func (p *Plugin) reconcileAccess(ctx context.Context, domain string, userIDs []s
 	if err != nil {
 		return err
 	}
-	stored, err := p.db().Find[GrantRow](ctx, db.In("userId", userIDs), inDomain, db.NoLimit())
+	stored, err := p.db().Find[grantRow](ctx, db.In("userId", userIDs), inDomain, db.NoLimit())
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (p *Plugin) reconcileAccess(ctx context.Context, domain string, userIDs []s
 	if err != nil {
 		return err
 	}
-	sourcesOfUser, storedOfUser := map[string][]UserRow{}, map[string][]GrantRow{}
+	sourcesOfUser, storedOfUser := map[string][]userRow{}, map[string][]grantRow{}
 	for _, u := range sources {
 		sourcesOfUser[u.UserID] = append(sourcesOfUser[u.UserID], u)
 	}
@@ -163,16 +163,16 @@ func (p *Plugin) reconcileAccess(ctx context.Context, domain string, userIDs []s
 	return nil
 }
 
-// grant is a GrantRow with the Group it comes from.
+// grant is a grantRow with the Group it comes from.
 type grant struct {
-	GrantRow
+	grantRow
 	group GroupSource
 }
 
 // grants returns the roles that active Users get from their Groups, by user.
-func (p *Plugin) grants(ctx context.Context, domain string, sources []UserRow) (map[string][]grant, error) {
+func (p *Plugin) grants(ctx context.Context, domain string, sources []userRow) (map[string][]grant, error) {
 	mapRoles := p.config.Projection.MapRoles
-	active := map[string]*UserRow{}
+	active := map[string]*userRow{}
 	for i := range sources {
 		if sources[i].Active {
 			active[sources[i].ID] = &sources[i]
@@ -181,7 +181,7 @@ func (p *Plugin) grants(ctx context.Context, domain string, sources []UserRow) (
 	if mapRoles == nil || len(active) == 0 {
 		return nil, nil
 	}
-	members, err := findIn[MemberRow](ctx, p.db(), "scimUserId", slices.Sorted(maps.Keys(active)))
+	members, err := findIn[memberRow](ctx, p.db(), "scimUserId", slices.Sorted(maps.Keys(active)))
 	if err != nil {
 		return nil, err
 	}
@@ -189,11 +189,11 @@ func (p *Plugin) grants(ctx context.Context, domain string, sources []UserRow) (
 	for i := range members {
 		groupIDs[i] = members[i].GroupID
 	}
-	rows, err := findIn[GroupRow](ctx, p.db(), "id", unique(groupIDs), db.Eq("provisioningDomainId", domain))
+	rows, err := findIn[groupRow](ctx, p.db(), "id", unique(groupIDs), db.Eq("provisioningDomainId", domain))
 	if err != nil {
 		return nil, err
 	}
-	groups := make(map[string]*GroupRow, len(rows))
+	groups := make(map[string]*groupRow, len(rows))
 	for i := range rows {
 		groups[rows[i].ID] = &rows[i]
 	}
@@ -232,7 +232,7 @@ func (p *Plugin) grants(ctx context.Context, domain string, sources []UserRow) (
 				continue
 			}
 			value := cmp.Or(source.ExternalID, source.DisplayName)
-			out[u.UserID] = append(out[u.UserID], grant{group: source, GrantRow: GrantRow{
+			out[u.UserID] = append(out[u.UserID], grant{group: source, grantRow: grantRow{
 				ConnectionID: u.ConnectionID, ProvisioningDomainID: domain, SCIMUserID: u.ID, UserID: u.UserID,
 				SourceKind: "group", SourceID: g.ID, SourceValue: &value, Role: role,
 				Key: scopedKey("scim-projection-grant", u.ConnectionID, u.ID, "group", g.ID, role),
@@ -243,7 +243,7 @@ func (p *Plugin) grants(ctx context.Context, domain string, sources []UserRow) (
 }
 
 // applyAccess stores the grants of a user and hands the state to the application.
-func (p *Plugin) applyAccess(ctx context.Context, domain, userID string, sources []UserRow, stored []GrantRow, wanted []grant) error {
+func (p *Plugin) applyAccess(ctx context.Context, domain, userID string, sources []userRow, stored []grantRow, wanted []grant) error {
 	keep := make(map[string]bool, len(wanted))
 	for i := range wanted {
 		keep[wanted[i].Key] = true
@@ -256,14 +256,14 @@ func (p *Plugin) applyAccess(ctx context.Context, domain, userID string, sources
 			obsolete = append(obsolete, key)
 		}
 	}
-	if err := deleteIn[GrantRow](ctx, p.db(), "grantKey", obsolete, db.Eq("userId", userID), db.Eq("provisioningDomainId", domain)); err != nil {
+	if err := deleteIn[grantRow](ctx, p.db(), "grantKey", obsolete, db.Eq("userId", userID), db.Eq("provisioningDomainId", domain)); err != nil {
 		return err
 	}
-	at := now()
+	at := js.Now()
 	for i := range wanted {
 		if g := &wanted[i]; keep[g.Key] {
 			g.CreatedAt, g.UpdatedAt = at, at
-			if err := p.db().Insert(ctx, &g.GrantRow); err != nil {
+			if err := p.db().Insert(ctx, &g.grantRow); err != nil {
 				return err
 			}
 		}
@@ -275,7 +275,7 @@ func (p *Plugin) applyAccess(ctx context.Context, domain, userID string, sources
 	slices.SortFunc(wanted, func(a, b grant) int { return cmp.Compare(a.Key, b.Key) })
 	state := AccessState{
 		ProvisioningDomainID: domain, UserID: userID, Sources: sourcesOf(sources), Grants: make([]Grant, len(wanted)),
-		Active: slices.ContainsFunc(sources, func(u UserRow) bool { return u.Active }),
+		Active: slices.ContainsFunc(sources, func(u userRow) bool { return u.Active }),
 	}
 	for i := range wanted {
 		state.Grants[i] = Grant{Role: wanted[i].Role, Group: wanted[i].group}
@@ -297,7 +297,7 @@ func (p *Plugin) nextBatch(ctx context.Context, domain, cursor string) (*domainB
 	if cursor != "" {
 		where = append(where, db.Gt("userId", cursor))
 	}
-	rows, err := p.db().Find[UserRow](ctx, where...)
+	rows, err := p.db().Find[userRow](ctx, where...)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -326,21 +326,21 @@ type ReconcileResult struct {
 	Batches              int    `json:"batches"`
 }
 
-func newReconcile(p *Plugin) *betterauth.Endpoint[ReconcileInput, *ReconcileResult] {
+func newReconcile(p *Plugin) *betterauth.Endpoint[ReconcileInput, ReconcileResult] {
 	return betterauth.NewEndpoint(betterauth.Spec{
 		Name: "reconcileSCIMProjection", Methods: []string{http.MethodPost},
 	}, p.reconcileDomain)
 }
 
 // reconcileDomain computes the access of all users of a domain again.
-func (p *Plugin) reconcileDomain(ctx context.Context, _ *betterauth.Request, in *ReconcileInput) (*ReconcileResult, error) {
+func (p *Plugin) reconcileDomain(ctx context.Context, _ *betterauth.Request, in *ReconcileInput) (ReconcileResult, error) {
 	if err := p.checkTransactions(ctx); err != nil {
-		return nil, err
+		return ReconcileResult{}, err
 	}
 	if p.config.Projection.Reconcile == nil {
-		return nil, errors.New("scim: Config.Projection is not set")
+		return ReconcileResult{}, errors.New("scim: Config.Projection is not set")
 	}
-	out := &ReconcileResult{ProvisioningDomainID: in.ProvisioningDomainID}
+	out := ReconcileResult{ProvisioningDomainID: in.ProvisioningDomainID}
 	for cursor := ""; ; {
 		b, err := p.nextBatch(ctx, in.ProvisioningDomainID, cursor)
 		if err != nil || b == nil {
@@ -353,7 +353,7 @@ func (p *Plugin) reconcileDomain(ctx context.Context, _ *betterauth.Request, in 
 			return p.reconcileUsers(ctx, in.ProvisioningDomainID, b.scimUserIDs)
 		})
 		if err != nil {
-			return nil, err
+			return ReconcileResult{}, err
 		}
 		out.Batches++
 		out.ReconciledUsers += len(b.userIDs)

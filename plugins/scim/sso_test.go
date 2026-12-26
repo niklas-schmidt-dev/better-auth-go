@@ -58,7 +58,7 @@ func TestSSO(t *testing.T) {
 	const external = "directory-user-1"
 	trace := &tracer{Opener: memory.New()}
 	var f *fixture
-	resolve := func(ctx context.Context, id *sso.Identity) (sso.Resolution, error) {
+	resolve := func(ctx context.Context, id sso.Identity) (sso.Resolution, error) {
 		link, err := f.scim.LinkedUser(ctx, "workforce", id.Account.AccountID)
 		if errors.Is(err, db.ErrNotFound) {
 			return sso.Resolution{Refusal: &sso.Refusal{Code: "SCIM_USER_NOT_ACTIVE", Message: "This directory user is not active"}}, nil

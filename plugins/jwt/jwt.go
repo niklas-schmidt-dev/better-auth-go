@@ -30,6 +30,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Config configures the plugin. The zero value signs with an EdDSA key that
@@ -82,8 +83,9 @@ type Keys struct {
 	// GracePeriod is how long an expired key stays published, so that tokens it
 	// has signed remain valid. The default is 30 days; a negative value is none.
 	GracePeriod time.Duration
-	// StorePlaintext does not encrypt private keys in the database.
-	StorePlaintext bool
+	// Storage is the form of private keys in the database, secret.Encrypted by
+	// default. A hash cannot be used.
+	Storage secret.Storage
 
 	// Store replaces the table jwks.
 	Store KeyStore
@@ -109,14 +111,14 @@ const (
 
 // API holds the endpoints of the plugin.
 type API struct {
-	// GetJWKS returns the published keys.
-	GetJWKS *betterauth.Endpoint[betterauth.None, *jose.KeySet]
-	// GetToken returns a token for the session of the request.
-	GetToken *betterauth.Endpoint[betterauth.None, *TokenResult]
-	// SignJWT and VerifyJWT are not reachable over HTTP. In Go, Sign and Verify
+	// KeySet returns the published keys.
+	KeySet *betterauth.Endpoint[betterauth.None, jose.KeySet]
+	// Token returns a token for the session of the request.
+	Token *betterauth.Endpoint[betterauth.None, TokenResult]
+	// Sign and Verify are not reachable over HTTP. [Plugin.Sign] and [Plugin.Verify]
 	// do the same with less ceremony.
-	SignJWT   *betterauth.Endpoint[SignJWTInput, *TokenResult]
-	VerifyJWT *betterauth.Endpoint[VerifyJWTInput, *VerifyJWTResult]
+	Sign   *betterauth.Endpoint[SignInput, TokenResult]
+	Verify *betterauth.Endpoint[VerifyInput, VerifyResult]
 }
 
 // Plugin is the jwt plugin. Create it with [New].
@@ -142,10 +144,9 @@ func New(c Config) *Plugin {
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "jwt" }
 
-// Config returns the configuration with defaults filled in, except that Issuer
-// and Audience stay empty if they follow the server's URL. It must not be
-// changed.
-func (p *Plugin) Config() *Config { return &p.config }
+// Config returns a copy of the configuration with defaults filled in, except that
+// Issuer and Audience stay empty if they follow the server's URL.
+func (p *Plugin) Config() Config { return p.config }
 
 // Algorithms returns the algorithms tokens may be signed with, the default one
 // first.
@@ -189,6 +190,9 @@ func (c *Config) applyDefaults() {
 		k.Algorithm = jose.EdDSA
 	}
 	k.Path = cmp.Or(k.Path, defaultPath)
+	if k.Storage == nil {
+		k.Storage = secret.Encrypted
+	}
 	k.GracePeriod = max(cmp.Or(k.GracePeriod, defaultGracePeriod), 0)
 	c.ExpiresIn = cmp.Or(c.ExpiresIn, 15*time.Minute)
 }
@@ -211,6 +215,9 @@ func (c *Config) check() error {
 	}
 	if !strings.HasPrefix(k.Path, "/") || strings.Contains(k.Path, "..") {
 		return fmt.Errorf("Keys.Path %q must start with a slash and not contain two dots", k.Path)
+	}
+	if secret.Searchable(k.Storage) && !secret.Reversible(k.Storage) {
+		return errors.New("Keys.Storage must not hash, since the keys have to be read again")
 	}
 	if k.RotationInterval < 0 {
 		return errors.New("Keys.RotationInterval must not be negative")

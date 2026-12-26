@@ -19,21 +19,26 @@ const (
 
 // document is the part of an OpenID Connect discovery document that matters.
 type document struct {
-	Issuer                string   `json:"issuer"`
-	AuthorizationEndpoint string   `json:"authorization_endpoint"`
-	TokenEndpoint         string   `json:"token_endpoint"`
-	UserInfoEndpoint      string   `json:"userinfo_endpoint"`
-	EndSessionEndpoint    string   `json:"end_session_endpoint"`
-	KeysURI               string   `json:"jwks_uri"`
-	Algorithms            []string `json:"id_token_signing_alg_values_supported"`
+	Issuer                string           `json:"issuer"`
+	AuthorizationEndpoint string           `json:"authorization_endpoint"`
+	TokenEndpoint         string           `json:"token_endpoint"`
+	UserInfoEndpoint      string           `json:"userinfo_endpoint"`
+	EndSessionEndpoint    string           `json:"end_session_endpoint"`
+	KeysURI               string           `json:"jwks_uri"`
+	Algorithms            []jose.Algorithm `json:"id_token_signing_alg_values_supported"`
+}
+
+func (d *document) endpoints() oauth.Endpoints {
+	return oauth.Endpoints{
+		AuthorizationURL: d.AuthorizationEndpoint, TokenURL: d.TokenEndpoint, UserInfoURL: d.UserInfoEndpoint,
+		KeysURL: d.KeysURI, EndSessionURL: d.EndSessionEndpoint,
+	}
 }
 
 // endpoints is what a provider knows once it is usable.
 type endpoints struct {
-	client     oauth.Client
-	userInfo   string
-	endSession string
-	issuer     string
+	client oauth.Client
+	issuer string
 	// oidc is true if the provider signs ID tokens, which are then named by sub.
 	oidc bool
 	// idToken is nil if ID tokens cannot be verified.
@@ -45,10 +50,8 @@ func (p *provider) fixed() *endpoints {
 	c := &p.cfg
 	return &endpoints{
 		client: oauth.Client{
-			ID: c.ClientID, Secret: c.ClientSecret, RedirectURI: c.RedirectURI, Auth: c.Auth,
-			AuthorizationEndpoint: c.AuthorizationURL, TokenEndpoint: c.TokenURL,
+			ID: c.ClientID, Secret: c.ClientSecret, RedirectURI: c.RedirectURI, Auth: c.Auth, Endpoints: c.Endpoints,
 		},
-		userInfo: c.UserInfoURL, endSession: c.EndSessionURL,
 	}
 }
 
@@ -77,24 +80,17 @@ func (p *provider) load(ctx context.Context) (*endpoints, error) {
 		}
 		return nil, fetchErr
 	}
-	set := func(to *string, value string) {
-		if *to == "" {
-			*to = value
-		}
-	}
-	set(&state.client.AuthorizationEndpoint, doc.AuthorizationEndpoint)
-	set(&state.client.TokenEndpoint, doc.TokenEndpoint)
-	set(&state.userInfo, doc.UserInfoEndpoint)
-	set(&state.endSession, doc.EndSessionEndpoint)
+	urls := c.Endpoints.Or(doc.endpoints())
+	state.client.Endpoints = urls
 	state.issuer, state.oidc = doc.Issuer, len(doc.Algorithms) > 0
-	if doc.KeysURI != "" && doc.Issuer != "" {
-		rules, err := p.idTokenRules(doc)
+	if urls.KeysURL != "" && doc.Issuer != "" {
+		rules, err := p.idTokenRules(doc, urls.KeysURL)
 		if err != nil {
 			return nil, err
 		}
 		state.idToken = rules
 	}
-	if state.client.AuthorizationEndpoint == "" || state.client.TokenEndpoint == "" && c.Exchange == nil {
+	if urls.AuthorizationURL == "" || urls.TokenURL == "" && c.Exchange == nil {
 		return nil, errors.New("the document has no authorization or token endpoint")
 	}
 	if c.RequireVerifiedIDToken && state.idToken == nil {
@@ -103,14 +99,14 @@ func (p *provider) load(ctx context.Context) (*endpoints, error) {
 	return state, nil
 }
 
-func (p *provider) idTokenRules(doc *document) (*oauth.IDTokenRules, error) {
+func (p *provider) idTokenRules(doc *document, keysURL string) (*oauth.IDTokenRules, error) {
 	base, err := netx.ParseURL(p.cfg.DiscoveryURL)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := base.Resolve(doc.KeysURI)
+	keys, err := base.Resolve(keysURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid jwks_uri %q", doc.KeysURI)
+		return nil, fmt.Errorf("invalid jwks_uri %q", keysURL)
 	}
 	opts := jose.RemoteOptions{Client: p.http}
 	if keys.Origin() != "" && keys.Origin() == base.Origin() {
@@ -119,9 +115,7 @@ func (p *provider) idTokenRules(doc *document) (*oauth.IDTokenRules, error) {
 	}
 	rules := &oauth.IDTokenRules{
 		Keys: jose.NewRemoteKeySet(keys.String(), opts), Issuers: []string{doc.Issuer}, Audiences: []string{p.cfg.ClientID},
-	}
-	for _, alg := range doc.Algorithms {
-		rules.Algorithms = append(rules.Algorithms, jose.Algorithm(alg))
+		Algorithms: doc.Algorithms,
 	}
 	return rules, nil
 }

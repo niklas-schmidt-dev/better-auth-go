@@ -2,7 +2,6 @@ package onetimetoken_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -144,15 +143,15 @@ func TestStorage(t *testing.T) {
 	fixed := func(context.Context, *betterauth.SessionUser) (string, error) { return "123456", nil }
 	for _, tt := range []struct {
 		name, stored string
-		storage      onetimetoken.Storage
+		storage      secret.Storage
 	}{
-		{"plain", "123456", onetimetoken.Storage{}},
-		{"hashed", secret.HashBase64URL("123456"), onetimetoken.Storage{Hashed: true}},
-		{"custom", "123456hashed", onetimetoken.Storage{Hash: func(_ context.Context, s string) (string, error) { return s + "hashed", nil }}},
+		{"plain", "123456", nil},
+		{"hashed", secret.HashBase64URL("123456"), secret.Hashed},
+		{"custom", "123456hashed", secret.HashedBy(func(_ context.Context, s string) (string, error) { return s + "hashed", nil })},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			srv, _ := newServer(t, onetimetoken.Config{NewToken: fixed, Storage: tt.storage})
+			srv, _ := newServer(t, onetimetoken.Config{GenerateToken: fixed, Storage: tt.storage})
 			if token := generate(t, srv.SignIn(t)); token != "123456" {
 				t.Errorf("token %q", token)
 			}
@@ -166,9 +165,9 @@ func TestStorage(t *testing.T) {
 	}
 }
 
-func TestServerOnly(t *testing.T) {
+func TestDisableClientRequests(t *testing.T) {
 	t.Parallel()
-	srv, p := newServer(t, onetimetoken.Config{ServerOnly: true})
+	srv, p := newServer(t, onetimetoken.Config{DisableClientRequests: true})
 	c := srv.SignIn(t)
 	refused(t, c.Get(t, "/one-time-token/generate"), "Client requests are disabled")
 	srv.Client().Get(t, "/one-time-token/generate").Want(t, 401)
@@ -189,7 +188,7 @@ func TestServerOnly(t *testing.T) {
 
 func TestNoSessionCookie(t *testing.T) {
 	t.Parallel()
-	srv, _ := newServer(t, onetimetoken.Config{NoSessionCookie: true})
+	srv, _ := newServer(t, onetimetoken.Config{DisableSessionCookie: true})
 	r := verify(t, srv.Client(), generate(t, srv.SignIn(t))).Want(t, 200)
 	if len(r.Cookies()) != 0 || r.Decode[betterauth.GetSessionResult](t).Session.Token == "" {
 		t.Errorf("cookies %v, body %s", r.Cookies(), r.Body)
@@ -240,7 +239,7 @@ func TestHeader(t *testing.T) {
 // An application may answer without a token of its own.
 func TestEmptyToken(t *testing.T) {
 	t.Parallel()
-	srv, _ := newServer(t, onetimetoken.Config{NewToken: func(context.Context, *betterauth.SessionUser) (string, error) { return "", nil }})
+	srv, _ := newServer(t, onetimetoken.Config{GenerateToken: func(context.Context, *betterauth.SessionUser) (string, error) { return "", nil }})
 	if r := srv.SignIn(t).Get(t, "/one-time-token/generate").Want(t, 200); string(r.Body) != `{"token":""}` {
 		t.Errorf("reply %s", r.Body)
 	}
@@ -248,8 +247,7 @@ func TestEmptyToken(t *testing.T) {
 
 func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
-	hash := func(context.Context, string) (string, error) { return "", errors.New("unused") }
-	for _, c := range []onetimetoken.Config{{ExpiresIn: -1}, {Storage: onetimetoken.Storage{Hashed: true, Hash: hash}}} {
+	for _, c := range []onetimetoken.Config{{ExpiresIn: -1}, {Storage: secret.Encrypted}} {
 		if _, err := betterauth.New(t.Context(), betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{onetimetoken.New(c)}}); err == nil {
 			t.Errorf("%+v was accepted", c)
 		}

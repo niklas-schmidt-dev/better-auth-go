@@ -25,19 +25,19 @@ func ParseQuery(s string) Query {
 			continue
 		}
 		name, value, _ := strings.Cut(pair, "=")
-		q = append(q, Param{unescape(name), unescape(value)})
+		q = append(q, Param{UnescapeForm(name), UnescapeForm(value)})
 	}
 	return q
 }
 
-func unescape(s string) string {
-	return js.ToWellFormed(percentDecode(strings.ReplaceAll(s, "+", " ")))
-}
-
-// Params builds a Query from names and values in turn.
+// Params builds a Query from names and values in turn. It panics if the last name
+// has no value.
 func Params(namesAndValues ...string) Query {
+	if len(namesAndValues)%2 != 0 {
+		panic("netx: Params needs a value for every name")
+	}
 	q := make(Query, 0, len(namesAndValues)/2)
-	for i := 0; i+1 < len(namesAndValues); i += 2 {
+	for i := 0; i < len(namesAndValues); i += 2 {
 		q = append(q, Param{namesAndValues[i], namesAndValues[i+1]})
 	}
 	return q
@@ -51,6 +51,12 @@ func (q Query) Get(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Has reports whether a parameter exists.
+func (q Query) Has(name string) bool {
+	_, ok := q.Get(name)
+	return ok
 }
 
 // Add appends a parameter.
@@ -109,6 +115,7 @@ func (q Query) String() string {
 }
 
 func appendForm(buf []byte, s string) []byte {
+	s = js.ToWellFormed(s)
 	for i := range len(s) {
 		if s[i] == ' ' {
 			buf = append(buf, '+')
@@ -117,6 +124,16 @@ func appendForm(buf []byte, s string) []byte {
 		buf = appendEncoded(buf, s[i], formSet)
 	}
 	return buf
+}
+
+// EscapeForm escapes a name or value of a query string or form body like
+// [Query.String]. It differs from [url.QueryEscape] in two characters: it escapes
+// '~' and leaves '*' alone.
+func EscapeForm(s string) string { return string(appendForm(nil, s)) }
+
+// UnescapeForm decodes a single name or value. A broken escape stays as it is.
+func UnescapeForm(s string) string {
+	return js.ToWellFormed(percentDecode(strings.ReplaceAll(s, "+", " ")))
 }
 
 // EscapeComponent escapes a query value or path segment like the JavaScript
@@ -143,7 +160,8 @@ func AppendQuery(target string, params Query) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if relative && u.Origin() != ownOrigin {
+	// A path that begins with two slashes would name a host.
+	if relative && (u.Origin() != ownOrigin || strings.HasPrefix(u.Path, "//")) {
 		return "", errAmbiguousURL
 	}
 	if len(params) == 0 {

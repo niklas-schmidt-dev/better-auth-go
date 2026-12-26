@@ -29,21 +29,21 @@ type Extension struct {
 	// assertions, by the name of the token_endpoint_auth_method.
 	ClientAuth map[string]ClientAuthenticator
 	// Metadata returns members to add to a discovery document.
-	Metadata func(ctx context.Context, in *MetadataInput) (map[string]any, error)
+	Metadata func(ctx context.Context, in MetadataInput) (map[string]any, error)
 	// AccessTokenClaims, IDTokenClaims and UserInfoClaims return claims to add.
 	// Access token claims of opaque tokens are computed again whenever the token
 	// is introspected, without GrantType and SessionID, and must not depend on
 	// them.
-	AccessTokenClaims func(ctx context.Context, in *ClaimsInput) (map[string]any, error)
-	IDTokenClaims     func(ctx context.Context, in *ClaimsInput) (map[string]any, error)
-	UserInfoClaims    func(ctx context.Context, in *UserInfoInput) (map[string]any, error)
+	AccessTokenClaims func(ctx context.Context, in ClaimsInput) (map[string]any, error)
+	IDTokenClaims     func(ctx context.Context, in ClaimsInput) (map[string]any, error)
+	UserInfoClaims    func(ctx context.Context, in UserInfoInput) (map[string]any, error)
 	// Discoveries find clients that nobody has registered.
 	Discoveries []*ClientDiscovery
 }
 
 // GrantHandler implements a grant type. It authenticates the client, checks the
 // grant and issues tokens, all with the methods of g.
-type GrantHandler func(ctx context.Context, g *Grant) (*TokenResponse, error)
+type GrantHandler func(ctx context.Context, g *Grant) (TokenResponse, error)
 
 // ClientAuthenticator verifies assertions of a client.
 type ClientAuthenticator struct {
@@ -54,14 +54,13 @@ type ClientAuthenticator struct {
 	// for the whole verification: after checking the signature it has to call
 	// [Plugin.ConsumeAssertion], which checks audience and lifetime and refuses
 	// replays.
-	Authenticate func(ctx context.Context, a *Assertion) (*AssertedClient, error)
+	Authenticate func(ctx context.Context, a Assertion) (*AssertedClient, error)
 }
 
 // Assertion is a client assertion that has not been verified.
 type Assertion struct {
-	Request *betterauth.Request
-	Token   string
-	Type    string
+	Token string
+	Type  string
 	// ClientID is the client_id parameter, if there was one.
 	ClientID string
 	// Audience is the URL of the endpoint. The assertion must be made for it.
@@ -77,7 +76,6 @@ type AssertedClient struct {
 
 // MetadataInput describes a discovery document.
 type MetadataInput struct {
-	Request *betterauth.Request
 	// OpenID distinguishes openid-configuration from oauth-authorization-server.
 	OpenID bool
 	// Document is what the provider says itself. It must not be changed.
@@ -131,20 +129,26 @@ type ClientDiscovery struct {
 	// Resolve returns the client. existing is the stored one, if this discovery
 	// has found it before. Without a client the next discovery is asked, but a
 	// client that is stored is not used without its discovery.
-	Resolve func(ctx context.Context, r *betterauth.Request, clientID string, existing *Client) (*Client, error)
+	Resolve func(ctx context.Context, clientID string, existing *Client) (*Client, error)
 	// Transport fetches the keys at the jwks_uri of a client. Clients choose that
 	// URL, so it must not connect to private addresses. Without it such clients
 	// cannot use private_key_jwt.
 	Transport http.RoundTripper
 	// AllowKeysURI accepts a jwks_uri whose origin is neither trusted nor that of
 	// the client id. Without it they are refused.
-	AllowKeysURI func(ctx context.Context, clientID, keysURI string) (bool, error)
+	AllowKeysURI func(ctx context.Context, k ClientKeysURI) (bool, error)
 	// KeysStaleIfError is how long after they were fetched keys remain usable
 	// while their server has temporary problems, at most one day. The minimum is
 	// ten minutes.
 	KeysStaleIfError time.Duration
 	// Metadata is added to the discovery documents.
 	Metadata map[string]any
+}
+
+// ClientKeysURI is a client with the URL of its keys.
+type ClientKeysURI struct {
+	ClientID string
+	URI      string
 }
 
 const maxStaleIfError = 24 * time.Hour
@@ -157,16 +161,16 @@ func (d *ClientDiscovery) staleIfError() time.Duration {
 }
 
 const (
-	authNone          = "none"
-	authBasic         = "client_secret_basic"
-	authPost          = "client_secret_post"
-	authPrivateKeyJWT = "private_key_jwt"
+	authNone          = string(oauth.AuthNone)
+	authBasic         = string(oauth.AuthBasic)
+	authPost          = string(oauth.AuthPost)
+	authPrivateKeyJWT = string(oauth.AuthPrivateKeyJWT)
 )
 
 var confidentialMethods = []string{authBasic, authPost, authPrivateKeyJWT}
 
 // Extend adds an extension. Companion plugins call it in a function given to
-// Registry.OnInit, after [Find].
+// Registry.OnInit, after they have found the provider.
 func (p *Plugin) Extend(e *Extension) error {
 	if slices.Contains(p.extensions, e) {
 		return nil

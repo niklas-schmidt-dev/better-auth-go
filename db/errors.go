@@ -8,6 +8,10 @@ var (
 	// ErrUnique reports a violated primary key or unique index. Drivers wrap
 	// their native error so that errors.Is(err, ErrUnique) holds.
 	ErrUnique = errors.New("db: unique constraint violated")
+	// ErrNoTable reports that a table of the schema does not exist in the database,
+	// because no migration has created it yet. SQL drivers wrap their native error
+	// like for ErrUnique.
+	ErrNoTable = errors.New("db: table does not exist")
 	// ErrNoTransactions is returned by Driver.Begin of a backend that cannot
 	// roll back.
 	ErrNoTransactions = errors.New("db: driver has no transactions")

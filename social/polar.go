@@ -7,10 +7,10 @@ func Polar(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "polar",
 		name: "Polar",
-		endpoints: Endpoints{
-			Authorization: "https://polar.sh/oauth2/authorize",
-			Token:         "https://api.polar.sh/v1/oauth2/token",
-			UserInfo:      "https://api.polar.sh/v1/oauth2/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://polar.sh/oauth2/authorize",
+			TokenURL:         "https://api.polar.sh/v1/oauth2/token",
+			UserInfoURL:      "https://api.polar.sh/v1/oauth2/userinfo",
 		},
 		scopes:   []string{"openid", "profile", "email"},
 		features: pkce | prompt,

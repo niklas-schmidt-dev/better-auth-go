@@ -219,21 +219,21 @@ type tenantInput struct {
 func (*issuing) ID() string { return "issuing" }
 
 func (i *issuing) Register(reg *betterauth.Registry) error {
-	reg.OnInit(func(context.Context) error { i.p, _ = oauthprovider.Find(reg.Auth()); return nil })
-	issue := func(ctx context.Context, r *betterauth.Request, in oauthprovider.ClientCredentials) (*oauthprovider.TokenResponse, error) {
+	reg.OnInit(func(context.Context) error { i.p, _ = reg.Auth().Plugin[*oauthprovider.Plugin](); return nil })
+	issue := func(ctx context.Context, r *betterauth.Request, in oauthprovider.ClientCredentials) (oauthprovider.TokenResponse, error) {
 		c, err := i.p.AuthenticateClient(ctx, r, in, oauthprovider.ClientAuthOptions{})
 		if err != nil {
-			return nil, err
+			return oauthprovider.TokenResponse{}, err
 		}
 		return i.p.IssueTokens(ctx, r, "urn:example:issue", oauthprovider.Issue{Client: c.Client, Scopes: []string{"read"}, Resources: []string{api}})
 	}
 	reg.Endpoint(
 		betterauth.NewEndpoint(betterauth.Spec{Name: "issue", Methods: []string{"POST"}, Path: "/test/issue"},
-			func(ctx context.Context, r *betterauth.Request, in *oauthprovider.ClientCredentials) (*oauthprovider.TokenResponse, error) {
+			func(ctx context.Context, r *betterauth.Request, in *oauthprovider.ClientCredentials) (oauthprovider.TokenResponse, error) {
 				return issue(ctx, r, *in)
 			}),
 		betterauth.NewEndpoint(betterauth.Spec{Name: "issueForTenant", Methods: []string{"POST"}, Path: "/test/{tenant}/issue"},
-			func(ctx context.Context, r *betterauth.Request, in *tenantInput) (*oauthprovider.TokenResponse, error) {
+			func(ctx context.Context, r *betterauth.Request, in *tenantInput) (oauthprovider.TokenResponse, error) {
 				return issue(ctx, r, in.ClientCredentials)
 			}),
 	)

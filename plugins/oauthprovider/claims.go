@@ -44,7 +44,7 @@ func (p *Plugin) withoutReserved(ctx context.Context, kind string, claims map[st
 // accessTokenClaims returns the custom claims of an access token, for a JWT that
 // is issued as well as for an opaque token that is introspected. The precedence,
 // from low to high: extensions, the grant, the configuration, the resources.
-func (p *Plugin) accessTokenClaims(ctx context.Context, in *ClaimsInput, grant, resource map[string]any) (map[string]any, error) {
+func (p *Plugin) accessTokenClaims(ctx context.Context, in ClaimsInput, grant, resource map[string]any) (map[string]any, error) {
 	claims, err := p.extensionClaims(ctx, func(e *Extension) (map[string]any, error) {
 		if e.AccessTokenClaims == nil {
 			return nil, nil

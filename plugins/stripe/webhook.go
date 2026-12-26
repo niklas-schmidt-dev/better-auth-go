@@ -79,7 +79,7 @@ func (p *Plugin) handle(ctx context.Context, e *stripeapi.Event) error {
 	return nil
 }
 
-func call(ctx context.Context, f func(context.Context, *SubscriptionEvent) error, e *SubscriptionEvent) error {
+func call(ctx context.Context, f func(context.Context, SubscriptionEvent) error, e SubscriptionEvent) error {
 	if f == nil {
 		return nil
 	}
@@ -189,7 +189,7 @@ func (p *Plugin) completed(ctx context.Context, e *stripeapi.Event, session *str
 		} else if row == nil {
 			continue // another event was faster, so what Stripe said may be old
 		}
-		event := &SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan}
+		event := SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan}
 		if sub.TrialStart != 0 && sub.TrialEnd != 0 {
 			if err := call(ctx, plan.Trial.OnStart, event); err != nil {
 				return err
@@ -220,7 +220,7 @@ func (p *Plugin) created(ctx context.Context, e *stripeapi.Event) error {
 	if err != nil || row == nil {
 		return err
 	}
-	if err := call(ctx, p.config.Subscriptions.OnCreate, &SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan}); err != nil {
+	if err := call(ctx, p.config.Subscriptions.OnCreate, SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan}); err != nil {
 		return err
 	}
 	missed, err := optional(p.Auth().Verifications.Take(ctx, missedPrefix+sub.ID))
@@ -454,13 +454,13 @@ func (p *Plugin) updated(ctx context.Context, e *stripeapi.Event, reload bool) e
 			reload = true
 			continue
 		}
-		return p.announce(ctx, row, &SubscriptionEvent{Event: e, Subscription: stored, Stripe: sub, Plan: plan})
+		return p.announce(ctx, row, SubscriptionEvent{Event: e, Subscription: stored, Stripe: sub, Plan: plan})
 	}
 	return errContention
 }
 
 // announce calls the functions of the application for a change of row.
-func (p *Plugin) announce(ctx context.Context, row *Subscription, event *SubscriptionEvent) error {
+func (p *Plugin) announce(ctx context.Context, row *Subscription, event SubscriptionEvent) error {
 	c, status := &p.config.Subscriptions, event.Subscription.Status
 	if status == Active && ending(event.Stripe) && !row.Ending() {
 		if err := call(ctx, c.OnCancel, event); err != nil {
@@ -556,5 +556,5 @@ func (p *Plugin) deleted(ctx context.Context, e *stripeapi.Event) error {
 	if err != nil {
 		p.Auth().Logger().ErrorContext(ctx, "could not load the plan of a subscription that has ended", "subscription", sub.ID, "error", err)
 	}
-	return call(ctx, p.config.Subscriptions.OnDelete, &SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan})
+	return call(ctx, p.config.Subscriptions.OnDelete, SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan})
 }

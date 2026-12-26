@@ -120,14 +120,25 @@ func TestDynamicRole(t *testing.T) {
 func TestRoles(t *testing.T) {
 	t.Parallel()
 	roles := access.Roles{"editor": editor, "admin": control.MustRole(uiHide)}
-	if !roles.Allow([]string{"unknown", "admin"}, uiHide) {
+	if !roles.Allows([]string{"unknown", "admin"}, uiHide) {
 		t.Error("second role is ignored")
 	}
-	if roles.Allow([]string{"editor", "admin"}, access.All(uiHide, projectCreate)) {
+	if roles.Allows([]string{"editor", "admin"}, access.All(uiHide, projectCreate)) {
 		t.Error("roles are combined, but one role has to satisfy the rule alone")
 	}
-	if roles.Allow([]string{"unknown"}, uiView) || roles.Allow(nil, uiView) {
+	if roles.Allows([]string{"editor"}) || roles.Allows([]string{"editor"}, projectCreate, uiHide) {
+		t.Error("the rules are not all needed, or none are")
+	}
+	if roles.Allows([]string{"unknown"}, uiView) || roles.Allows(nil, uiView) {
 		t.Error("unknown role allows something")
+	}
+}
+
+func TestRequest(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(access.Request(projectCreate, uiView).Permissions, json.Deterministic(true))
+	if want := `{"permissions":{"project":["create"],"ui":["view"]}}`; err != nil || string(b) != want {
+		t.Errorf("got %s, %v, want %s", b, err, want)
 	}
 }
 

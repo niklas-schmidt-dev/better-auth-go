@@ -22,16 +22,16 @@ func init() {
 	})
 	register("organization-limits", func(env *Environment) betterauth.Config {
 		return withPlugins(env, organization.New(organization.Config{
-			SendInvitation:      sendInvitation(env),
-			AllowCreation:       func(_ context.Context, u *betterauth.User) (bool, error) { return u.Name != "Mallory", nil },
-			MaxOrganizations:    2,
-			MaxMembers:          2,
-			MaxInvitations:      2,
-			InvitationExpiresIn: time.Hour,
-			CreatorRole:         "admin",
-			ReplaceInvitations:  true,
-			EmailVerification:   organization.VerifyAlways,
-			DisableDeletion:     true,
+			SendInvitation:           sendInvitation(env),
+			AllowCreation:            func(_ context.Context, u *betterauth.User) (bool, error) { return u.Name != "Mallory", nil },
+			MaxOrganizations:         2,
+			MaxMembers:               2,
+			MaxInvitations:           2,
+			InvitationExpiresIn:      time.Hour,
+			CreatorRole:              "admin",
+			ReplaceInvitations:       true,
+			RequireEmailVerification: betterauth.On,
+			DisableDeletion:          true,
 			Tables: organization.Tables{
 				Organization: db.TableOptions{Name: "company", Extra: []*db.Column{{Name: "region", Kind: db.KindString}}},
 				Member:       db.TableOptions{Extra: []*db.Column{{Name: "title", Kind: db.KindString, Nullable: true}}},
@@ -42,7 +42,7 @@ func init() {
 		full := fullOrganization(env)
 		c := withPlugins(env, organization.New(organization.Config{
 			Control: full.Control, Roles: full.Roles, SendInvitation: full.SendInvitation,
-			Teams:        organization.Teams{Enabled: true, NoDefaultTeam: true, AllowRemovingAll: true},
+			Teams:        organization.Teams{Enabled: true, DisableDefaultTeam: true, AllowRemovingAll: true},
 			DynamicRoles: organization.DynamicRoles{Enabled: true},
 			Tables: organization.Tables{
 				ActiveOrganizationID: "active_org", ActiveTeamID: "active_team",
@@ -86,13 +86,13 @@ const (
 )
 
 func fullOrganization(env *Environment) organization.Config {
-	control := access.New(organization.DefaultControl, createProject, shareProject, deleteProject)
+	control := access.New(organization.Statements(), createProject, shareProject, deleteProject)
 	return organization.Config{
 		Control: control,
 		Roles: access.Roles{
 			"owner":  control.MustRole(control),
-			"admin":  control.MustRole(organization.AdminRole, createProject, shareProject),
-			"member": control.MustRole(organization.MemberRole, createProject),
+			"admin":  control.MustRole(organization.AdminRole(), createProject, shareProject),
+			"member": control.MustRole(organization.MemberRole(), createProject),
 		},
 		Teams:          organization.Teams{Enabled: true, Max: 3, MaxMembers: 2},
 		DynamicRoles:   organization.DynamicRoles{Enabled: true, Max: 2},

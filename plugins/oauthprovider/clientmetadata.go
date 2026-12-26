@@ -9,12 +9,7 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
-)
-
-const (
-	appWeb    = "web"
-	appNative = "native"
-	appInfer  = "infer"
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
 // ClientMetadata is what a client says about itself (RFC 7591 §2). nil means
@@ -33,11 +28,11 @@ type ClientMetadata struct {
 	SoftwareStatement      *string  `json:"software_statement,omitzero" doc:"JWT containing metadata values about the client software as claims"`
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris,omitzero" check:"min=1,optional" each:"redirecturi" doc:"List of allowed logout redirect uris"`
 	// BackchannelLogoutURI receives a signed logout token when a session ends.
-	BackchannelLogoutURI             *string  `json:"backchannel_logout_uri,omitzero" check:"safeurl"`
-	BackchannelLogoutSessionRequired *bool    `json:"backchannel_logout_session_required,omitzero"`
-	ApplicationType                  *string  `json:"application_type,omitzero" check:"oneof=web native" doc:"OIDC application type used to classify redirect URI policy"`
-	GrantTypes                       []string `json:"grant_types,omitzero" check:"min=1,optional" each:"trim,min=1" doc:"Grant types the client may use at the token endpoint"`
-	ResponseTypes                    []string `json:"response_types,omitzero" check:"optional" each:"oneof=code" doc:"Response types the client may use at the authorization endpoint"`
+	BackchannelLogoutURI             *string          `json:"backchannel_logout_uri,omitzero" check:"safeurl"`
+	BackchannelLogoutSessionRequired *bool            `json:"backchannel_logout_session_required,omitzero"`
+	ApplicationType                  *ApplicationType `json:"application_type,omitzero" check:"oneof=web native" doc:"OIDC application type used to classify redirect URI policy"`
+	GrantTypes                       []string         `json:"grant_types,omitzero" check:"min=1,optional" each:"trim,min=1" doc:"Grant types the client may use at the token endpoint"`
+	ResponseTypes                    []string         `json:"response_types,omitzero" check:"optional" each:"oneof=code" doc:"Response types the client may use at the authorization endpoint"`
 }
 
 // ClientAuthMetadata says how a client authenticates. It is fixed when the client
@@ -70,7 +65,8 @@ func (k *ClientKeys) encode() (string, error) {
 	return string(b), err
 }
 
-// RegisterInput is the input of API.Register, a registration request of RFC 7591.
+// RegisterInput is a registration request of RFC 7591. Anybody can send one, so it has
+// no members for what only the operator decides.
 type RegisterInput struct {
 	ClientMetadata
 	ClientAuthMetadata
@@ -88,7 +84,8 @@ func (in *RegisterInput) Validate() error {
 	return nil
 }
 
-// CreateClientInput is the input of API.CreateClient.
+// CreateClientInput describes a client that will belong to the signed-in user or to the
+// reference of the session.
 type CreateClientInput struct {
 	ClientMetadata
 	ClientAuthMetadata
@@ -105,7 +102,8 @@ type ClientSettings struct {
 	Metadata map[string]any `json:"metadata,omitzero" check:"optional" doc:"Additional metadata for the application"`
 }
 
-// AdminCreateClientInput is the input of API.AdminCreateClient.
+// AdminCreateClientInput describes a client with the settings that only the operator
+// chooses. It can only be created from Go.
 type AdminCreateClientInput struct {
 	ClientMetadata
 	ClientAuthMetadata
@@ -115,13 +113,14 @@ type AdminCreateClientInput struct {
 	SubjectType *string       `json:"subject_type,omitzero" check:"oneof=public pairwise"`
 }
 
-// UpdateClientInput is the input of API.UpdateClient.
+// UpdateClientInput changes a client. What Update leaves out stays as it is.
 type UpdateClientInput struct {
 	ClientID string         `json:"client_id"`
 	Update   ClientMetadata `json:"update"`
 }
 
-// AdminUpdateClientInput is the input of API.AdminUpdateClient.
+// AdminUpdateClientInput changes a client together with the settings of the operator,
+// which is only possible from Go.
 type AdminUpdateClientInput struct {
 	ClientID string            `json:"client_id"`
 	Update   AdminClientUpdate `json:"update"`
@@ -228,12 +227,12 @@ type ClientInfo struct {
 	UserID          *string `json:"user_id,omitzero" doc:"ID of the user who registered the client, null if registered anonymously"`
 	IssuedAt        *int64  `json:"client_id_issued_at,omitzero" doc:"Creation timestamp of this client"`
 
-	Name     *string  `json:"client_name,omitzero"`
-	URI      *string  `json:"client_uri,omitzero"`
-	LogoURI  *string  `json:"logo_uri,omitzero"`
-	Contacts []string `json:"contacts,omitzero"`
-	TermsURI *string  `json:"tos_uri,omitzero"`
-	Policy   *string  `json:"policy_uri,omitzero"`
+	Name      *string  `json:"client_name,omitzero"`
+	URI       *string  `json:"client_uri,omitzero"`
+	LogoURI   *string  `json:"logo_uri,omitzero"`
+	Contacts  []string `json:"contacts,omitzero"`
+	TermsURI  *string  `json:"tos_uri,omitzero"`
+	PolicyURI *string  `json:"policy_uri,omitzero"`
 
 	Keys              jsontext.Value `json:"jwks,omitzero"`
 	KeysURI           *string        `json:"jwks_uri,omitzero"`
@@ -241,14 +240,14 @@ type ClientInfo struct {
 	SoftwareVersion   *string        `json:"software_version,omitzero"`
 	SoftwareStatement *string        `json:"software_statement,omitzero"`
 
-	RedirectURIs                     []string `json:"redirect_uris"`
-	PostLogoutRedirectURIs           []string `json:"post_logout_redirect_uris,omitzero"`
-	BackchannelLogoutURI             *string  `json:"backchannel_logout_uri,omitzero"`
-	BackchannelLogoutSessionRequired *bool    `json:"backchannel_logout_session_required,omitzero"`
-	AuthMethod                       *string  `json:"token_endpoint_auth_method,omitzero"`
-	GrantTypes                       []string `json:"grant_types,omitzero"`
-	ResponseTypes                    []string `json:"response_types,omitzero"`
-	ApplicationType                  *string  `json:"application_type,omitzero"`
+	RedirectURIs                     []string         `json:"redirect_uris"`
+	PostLogoutRedirectURIs           []string         `json:"post_logout_redirect_uris,omitzero"`
+	BackchannelLogoutURI             *string          `json:"backchannel_logout_uri,omitzero"`
+	BackchannelLogoutSessionRequired *bool            `json:"backchannel_logout_session_required,omitzero"`
+	AuthMethod                       *string          `json:"token_endpoint_auth_method,omitzero"`
+	GrantTypes                       []string         `json:"grant_types,omitzero"`
+	ResponseTypes                    []string         `json:"response_types,omitzero"`
+	ApplicationType                  *ApplicationType `json:"application_type,omitzero"`
 
 	Disabled         *bool   `json:"disabled,omitzero" doc:"Whether the client is disabled"`
 	SkipConsent      *bool   `json:"skip_consent,omitzero"`
@@ -267,7 +266,7 @@ type ClientInfo struct {
 }
 
 // info returns the public form of a client, without its secret.
-func (c *Client) info() *ClientInfo {
+func (c *Client) info() ClientInfo {
 	unix := func(t *time.Time) *int64 {
 		if t == nil {
 			return nil
@@ -275,15 +274,21 @@ func (c *Client) info() *ClientInfo {
 		n := (t.UnixMilli() + 500) / 1000
 		return &n
 	}
-	i := &ClientInfo{
+	i := ClientInfo{
 		ClientID: c.ClientID, UserID: c.UserID, IssuedAt: unix(c.CreatedAt), Name: c.Name, URI: c.URI, LogoURI: c.Icon,
-		Contacts: c.Contacts, TermsURI: c.Terms, Policy: c.Policy, KeysURI: c.KeysURI, SoftwareID: c.SoftwareID,
+		Contacts: c.Contacts, TermsURI: c.Terms, PolicyURI: c.Policy, KeysURI: c.KeysURI, SoftwareID: c.SoftwareID,
 		SoftwareVersion: c.SoftwareVersion, SoftwareStatement: c.SoftwareStatement, RedirectURIs: c.RedirectURIs,
 		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs, BackchannelLogoutURI: c.BackchannelLogoutURI,
 		BackchannelLogoutSessionRequired: c.BackchannelLogoutSessionRequired, AuthMethod: c.AuthMethod, GrantTypes: c.GrantTypes,
 		ResponseTypes: c.ResponseTypes, ApplicationType: c.ApplicationType, Disabled: c.Disabled, SkipConsent: c.SkipConsent,
 		EnableEndSession: c.EnableEndSession, RequirePKCE: c.RequirePKCE, DPoPBound: c.DPoPBound, SubjectType: c.SubjectType,
 		ReferenceID: c.ReferenceID, Metadata: withoutReservedMetadata(c.Metadata),
+	}
+	// Pages show them to users. Rows may be older than the check.
+	for name, link := range map[string]**string{"client_uri": &i.URI, "logo_uri": &i.LogoURI, "tos_uri": &i.TermsURI, "policy_uri": &i.PolicyURI} {
+		if !safeLink(name, text(*link)) {
+			*link = nil
+		}
 	}
 	if c.Scopes != nil {
 		scope := strings.Join(c.Scopes, " ")
@@ -299,7 +304,7 @@ func (c *Client) info() *ClientInfo {
 }
 
 // adminInfo is info with the scopes for the client_credentials grant.
-func (c *Client) adminInfo() *ClientInfo {
+func (c *Client) adminInfo() ClientInfo {
 	i := c.info()
 	i.MachineScopes = append([]string{}, c.MachineScopes...)
 	return i
@@ -352,9 +357,9 @@ func (s *clientSpec) apply(m *ClientMetadata) {
 	}
 }
 
-func (s *clientSpec) complete(applicationType string) error {
+func (s *clientSpec) complete(applicationType ApplicationType) error {
 	if s.GrantTypes == nil {
-		s.GrantTypes = []string{"authorization_code"}
+		s.GrantTypes = []string{oauth.GrantAuthorizationCode}
 	}
 	if len(s.GrantTypes) == 0 {
 		return badRequest(codeInvalidMetadata, "grant_types must contain at least one grant type")
@@ -366,7 +371,7 @@ func (s *clientSpec) complete(applicationType string) error {
 	if s.ApplicationType == nil && applicationType != "" {
 		s.ApplicationType = &applicationType
 	}
-	if s.ResponseTypes == nil && slices.Contains(s.GrantTypes, "authorization_code") {
+	if s.ResponseTypes == nil && slices.Contains(s.GrantTypes, oauth.GrantAuthorizationCode) {
 		s.ResponseTypes = []string{"code"}
 	}
 	return nil

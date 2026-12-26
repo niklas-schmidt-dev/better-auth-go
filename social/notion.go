@@ -3,6 +3,7 @@ package social
 import (
 	"net/http"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -11,13 +12,13 @@ func Notion(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "notion",
 		name: "Notion",
-		endpoints: Endpoints{
-			Authorization: "https://api.notion.com/v1/oauth/authorize",
-			Token:         "https://api.notion.com/v1/oauth/token",
-			UserInfo:      "https://api.notion.com/v1/users/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://api.notion.com/v1/oauth/authorize",
+			TokenURL:         "https://api.notion.com/v1/oauth/token",
+			UserInfoURL:      "https://api.notion.com/v1/users/me",
 		},
 		features:    loginHint,
-		authorize:   oauth.AuthorizationOptions{Fixed: oauth.NewParams("owner", "user")},
+		authorize:   oauth.AuthorizationOptions{Fixed: netx.Params("owner", "user")},
 		auth:        oauth.AuthBasic,
 		refreshAuth: oauth.AuthPost,
 		subject:     id("id"),

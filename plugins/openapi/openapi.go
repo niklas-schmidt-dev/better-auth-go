@@ -43,7 +43,7 @@ type Config struct {
 // Theme is a theme of Scalar, which renders the reference page.
 type Theme string
 
-// The themes.
+// Themes for Config.Theme.
 const (
 	ThemeDefault    Theme = "default"
 	ThemeAlternate  Theme = "alternate"
@@ -61,13 +61,13 @@ const (
 
 // API holds the endpoints of the plugin.
 type API struct {
-	// GenerateSchema returns the document.
-	GenerateSchema *betterauth.Endpoint[betterauth.None, *Document]
+	// Document returns the document.
+	Document *betterauth.Endpoint[betterauth.None, Document]
 	// Reference returns the page.
 	Reference *betterauth.Endpoint[betterauth.None, *betterauth.Response]
 }
 
-// Plugin is the OpenAPI plugin.
+// Plugin is the OpenAPI plugin. Create it with [New].
 type Plugin struct {
 	betterauth.Base
 	// API holds the endpoints, for calls from Go.
@@ -82,10 +82,14 @@ func New(c Config) *Plugin {
 	c.Path = cmp.Or(c.Path, "/reference")
 	c.Theme = cmp.Or(c.Theme, ThemeDefault)
 	p := &Plugin{config: c}
-	p.API.GenerateSchema = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Document = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "generateOpenAPISchema", Methods: []string{http.MethodGet}, Path: "/open-api/generate-schema",
-	}, func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (*Document, error) {
-		return p.Document(r.BaseURL())
+	}, func(_ context.Context, r *betterauth.Request, _ *betterauth.None) (Document, error) {
+		d, err := p.Document(r.BaseURL())
+		if err != nil {
+			return Document{}, err
+		}
+		return *d, nil
 	})
 	p.API.Reference = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "openAPIReference", Methods: []string{http.MethodGet}, Path: p.config.Path,

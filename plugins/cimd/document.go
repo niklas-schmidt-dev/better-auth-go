@@ -12,6 +12,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
 )
 
@@ -62,7 +63,7 @@ var documentPlan = bind.MustFor[oauthprovider.ClientDocument]()
 var (
 	defaultOriginBound = []string{"post_logout_redirect_uris"}
 	informative        = []string{"client_uri", "logo_uri", "tos_uri", "policy_uri"}
-	sharedSecret       = []string{"client_secret_post", "client_secret_basic", "client_secret_jwt"}
+	sharedSecret       = []string{string(oauth.AuthPost), string(oauth.AuthBasic), "client_secret_jwt"}
 )
 
 var byteOrderMark = []byte("\ufeff")
@@ -107,7 +108,7 @@ func (c *Config) ParseDocument(clientID string, data []byte) (doc *oauthprovider
 		return nil, nil, err
 	}
 	members, _ := raw.(map[string]any)
-	if err := c.check(clientID, doc, members); err != nil {
+	if err := c.checkDocument(clientID, doc, members); err != nil {
 		return nil, nil, err
 	}
 	doc.Extra = nil
@@ -130,7 +131,7 @@ func forbidden(member string) error {
 	return fmt.Errorf("metadata document MUST NOT contain %q", member)
 }
 
-func (c *Config) check(clientID string, doc *oauthprovider.ClientDocument, members map[string]any) error {
+func (c *Config) checkDocument(clientID string, doc *oauthprovider.ClientDocument, members map[string]any) error {
 	mcp := c.Profile == ProfileMCP
 	switch {
 	case doc.ClientID != clientID:
@@ -171,9 +172,9 @@ func checkAuthentication(doc *oauthprovider.ClientDocument, members map[string]a
 		switch method := *doc.AuthMethod; {
 		case slices.Contains(sharedSecret, method):
 			return fmt.Errorf("symmetric auth method %q is prohibited for Client ID Metadata Document clients", method)
-		case method != "none" && method != "private_key_jwt":
+		case method != string(oauth.AuthNone) && method != string(oauth.AuthPrivateKeyJWT):
 			return errors.New(`token_endpoint_auth_method must be "none" or "private_key_jwt" for Client ID Metadata Document clients`)
-		case method == "private_key_jwt" && doc.Keys == nil && (doc.KeysURI == nil || *doc.KeysURI == ""):
+		case method == string(oauth.AuthPrivateKeyJWT) && doc.Keys == nil && (doc.KeysURI == nil || *doc.KeysURI == ""):
 			return errors.New("private_key_jwt requires either jwks or jwks_uri in the metadata document")
 		}
 	}

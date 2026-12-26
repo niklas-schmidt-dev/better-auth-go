@@ -7,10 +7,10 @@ func HuggingFace(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "huggingface",
 		name: "Hugging Face",
-		endpoints: Endpoints{
-			Authorization: "https://huggingface.co/oauth/authorize",
-			Token:         "https://huggingface.co/oauth/token",
-			UserInfo:      "https://huggingface.co/oauth/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://huggingface.co/oauth/authorize",
+			TokenURL:         "https://huggingface.co/oauth/token",
+			UserInfoURL:      "https://huggingface.co/oauth/userinfo",
 		},
 		scopes:   []string{"openid", "profile", "email"},
 		features: pkce,

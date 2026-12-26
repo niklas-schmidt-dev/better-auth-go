@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,17 +21,29 @@ import (
 type DiscoveryCode string
 
 const (
+	// DiscoveryTimeout and DiscoveryNotFound are about the request for the
+	// document, and DiscoveryUnexpectedFailure is anything else that went wrong
+	// with it.
 	DiscoveryTimeout           DiscoveryCode = "discovery_timeout"
 	DiscoveryNotFound          DiscoveryCode = "discovery_not_found"
-	DiscoveryInvalidJSON       DiscoveryCode = "discovery_invalid_json"
-	DiscoveryInvalidURL        DiscoveryCode = "discovery_invalid_url"
-	DiscoveryUntrustedOrigin   DiscoveryCode = "discovery_untrusted_origin"
-	DiscoveryPrivateHost       DiscoveryCode = "discovery_private_host"
-	DiscoveryRedirect          DiscoveryCode = "oidc_endpoint_redirect"
-	DiscoveryIssuerMismatch    DiscoveryCode = "issuer_mismatch"
-	DiscoveryIncomplete        DiscoveryCode = "discovery_incomplete"
-	DiscoveryUnsupportedAuth   DiscoveryCode = "unsupported_token_auth_method"
 	DiscoveryUnexpectedFailure DiscoveryCode = "discovery_unexpected_error"
+	// DiscoveryInvalidJSON is a document that cannot be read, DiscoveryIncomplete
+	// one without a required member, and DiscoveryIssuerMismatch that of another
+	// issuer.
+	DiscoveryInvalidJSON    DiscoveryCode = "discovery_invalid_json"
+	DiscoveryIncomplete     DiscoveryCode = "discovery_incomplete"
+	DiscoveryIssuerMismatch DiscoveryCode = "issuer_mismatch"
+	// DiscoveryInvalidURL is an endpoint that is no HTTP URL.
+	DiscoveryInvalidURL DiscoveryCode = "discovery_invalid_url"
+	// DiscoveryUntrustedOrigin is an endpoint whose origin is not in the trusted
+	// origins of the server, and DiscoveryPrivateHost one in a private network.
+	DiscoveryUntrustedOrigin DiscoveryCode = "discovery_untrusted_origin"
+	DiscoveryPrivateHost     DiscoveryCode = "discovery_private_host"
+	// DiscoveryRedirect is an endpoint that redirects, which is not followed.
+	DiscoveryRedirect DiscoveryCode = "oidc_endpoint_redirect"
+	// DiscoveryUnsupportedAuth is a provider without a method of client
+	// authentication that this server knows.
+	DiscoveryUnsupportedAuth DiscoveryCode = "unsupported_token_auth_method"
 )
 
 // DiscoveryError is an endpoint of an OpenID Connect provider that cannot be
@@ -96,21 +109,21 @@ func discoveryURL(issuer string) string {
 const discoveryLimit = 10 * time.Second
 
 // discover fills in the endpoints that known lacks from the discovery document
-// of the issuer. It goes to known.DiscoveryEndpoint, if that is set. All of them
+// of the issuer. It goes to known.DiscoveryURL, if that is set. All of them
 // need a trusted origin.
 func (p *Plugin) discover(ctx context.Context, issuer string, known *OIDCConfig, trusts func(string) bool) (*OIDCConfig, error) {
 	c := *known
-	if c.DiscoveryEndpoint == "" {
-		c.DiscoveryEndpoint = discoveryURL(issuer)
+	if c.DiscoveryURL == "" {
+		c.DiscoveryURL = discoveryURL(issuer)
 	}
-	u, err := parseEndpoint(discoveryEndpoint, c.DiscoveryEndpoint)
+	u, err := parseEndpoint(discoveryEndpoint, c.DiscoveryURL)
 	if err != nil {
 		return nil, err
 	}
 	if !trusts(u.String()) {
 		return nil, &DiscoveryError{Code: DiscoveryUntrustedOrigin, Message: fmt.Sprintf("The main discovery endpoint \"%s\" is not trusted by your trusted origins configuration.", u)}
 	}
-	doc, err := p.fetchDiscovery(ctx, c.DiscoveryEndpoint, trusts)
+	doc, err := p.fetchDiscovery(ctx, c.DiscoveryURL, trusts)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +131,9 @@ func (p *Plugin) discover(ctx context.Context, issuer string, known *OIDCConfig,
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range []struct{ own, found *string }{
-		{&c.Issuer, &found.Issuer}, {&c.AuthorizationEndpoint, &found.AuthorizationEndpoint}, {&c.TokenEndpoint, &found.TokenEndpoint},
-		{&c.JWKSEndpoint, &found.JWKSEndpoint}, {&c.UserInfoEndpoint, &found.UserInfoEndpoint}, {&c.TokenEndpointAuth, &found.TokenEndpointAuth},
-	} {
-		if *e.own == "" {
-			*e.own = *e.found
-		}
-	}
+	c.Issuer = cmp.Or(c.Issuer, found.Issuer)
+	c.Endpoints = c.Endpoints.Or(found.Endpoints)
+	c.TokenEndpointAuth = cmp.Or(c.TokenEndpointAuth, found.TokenEndpointAuth)
 	return &c, nil
 }
 
@@ -192,8 +200,8 @@ func readDiscovery(doc map[string]any, issuer string, trusts func(string) bool) 
 		name string
 		to   *string
 	}{
-		{"token_endpoint", &c.TokenEndpoint}, {"authorization_endpoint", &c.AuthorizationEndpoint}, {"jwks_uri", &c.JWKSEndpoint},
-		{"userinfo_endpoint", &c.UserInfoEndpoint},
+		{"token_endpoint", &c.TokenURL}, {"authorization_endpoint", &c.AuthorizationURL}, {"jwks_uri", &c.KeysURL},
+		{"userinfo_endpoint", &c.UserInfoURL},
 		{"revocation_endpoint", &unused}, {"end_session_endpoint", &unused}, {"introspection_endpoint", &unused},
 	} {
 		if str(e.name) == "" {
@@ -230,21 +238,21 @@ func resolveEndpoint(name, endpoint, issuer string) (string, error) {
 
 // chooseAuth selects how to authenticate at the token endpoint. private_key_jwt
 // is only chosen if there is nothing else, since it needs a key.
-func chooseAuth(supported any) string {
+func chooseAuth(supported any) oauth.AuthMethod {
 	list, _ := supported.([]any)
-	for _, method := range []string{AuthBasic, AuthPost, AuthPrivateKeyJWT} {
-		if slices.ContainsFunc(list, func(v any) bool { return js.String(v) == method }) {
+	for _, method := range []oauth.AuthMethod{oauth.AuthBasic, oauth.AuthPost, oauth.AuthPrivateKeyJWT} {
+		if slices.ContainsFunc(list, func(v any) bool { return js.String(v) == string(method) }) {
 			return method
 		}
 	}
-	return AuthBasic
+	return oauth.AuthBasic
 }
 
 // checkEndpoints refuses internal hosts in the endpoints that are set.
 func (c *OIDCConfig) checkEndpoints(trusts func(string) bool, names ...string) error {
 	for _, e := range []struct{ name, url string }{
-		{authorizationEndpoint, c.AuthorizationEndpoint}, {tokenEndpoint, c.TokenEndpoint}, {userInfoEndpoint, c.UserInfoEndpoint},
-		{jwksEndpoint, c.JWKSEndpoint}, {discoveryEndpoint, c.DiscoveryEndpoint},
+		{authorizationEndpoint, c.AuthorizationURL}, {tokenEndpoint, c.TokenURL}, {userInfoEndpoint, c.UserInfoURL},
+		{jwksEndpoint, c.KeysURL}, {discoveryEndpoint, c.DiscoveryURL},
 	} {
 		if e.url == "" || len(names) > 0 && !slices.Contains(names, e.name) {
 			continue
@@ -259,7 +267,7 @@ func (c *OIDCConfig) checkEndpoints(trusts func(string) bool, names ...string) e
 // complete returns the configuration with all endpoints a flow needs. Providers
 // that were stored without some are discovered at every sign-in.
 func (p *Plugin) complete(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig) (*OIDCConfig, error) {
-	if c.TokenEndpoint == "" || c.JWKSEndpoint == "" || c.AuthorizationEndpoint == "" {
+	if c.TokenURL == "" || c.KeysURL == "" || c.AuthorizationURL == "" {
 		var err error
 		if c, err = p.discover(ctx, provider.Issuer, c, r.TrustsURL); err != nil {
 			return nil, err

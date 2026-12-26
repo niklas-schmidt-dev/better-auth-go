@@ -39,6 +39,10 @@ type OAuthState struct {
 	RequestSignUp bool
 	// Link is set if the flow adds an account to a signed-in user.
 	Link *OAuthLink
+	// Provider names the provider that the user was sent to: its id, or with a
+	// prefix one that has a callback endpoint of its own, such as "sso:acme". It is
+	// empty for a flow that began on a TypeScript server.
+	Provider string
 
 	// State, CodeVerifier, Nonce and ExpiresAt belong to the protocol. They are
 	// filled in when the state is saved.
@@ -84,6 +88,11 @@ type (
 	}
 )
 
+// stateProvider is the member of the server data that holds OAuthState.Provider.
+// The TypeScript server keeps members it does not know, and a client cannot set
+// them.
+const stateProvider = "oauthProvider"
+
 // oauthStateMembers cannot be set through client data.
 var oauthStateMembers = map[string]bool{
 	"callbackURL": true, "codeVerifier": true, "errorURL": true, "newUserURL": true, "expiresAt": true,
@@ -96,6 +105,11 @@ func (st *OAuthState) MarshalJSON() ([]byte, error) {
 		CallbackURL: st.CallbackURL, CodeVerifier: st.CodeVerifier, ErrorURL: st.ErrorURL, NewUserURL: st.NewUserURL,
 		ExpiresAt: float64(st.ExpiresAt.UnixMilli()), State: st.State, RequestSignUp: st.RequestSignUp, Nonce: st.Nonce,
 		ServerData: st.ServerData, ClientData: maps.Clone(st.ClientData),
+	}
+	if st.Provider != "" {
+		v.ServerData = map[string]any{}
+		maps.Copy(v.ServerData, st.ServerData)
+		v.ServerData[stateProvider] = st.Provider
 	}
 	if l := st.Link; l != nil {
 		v.Link = &oauthLinkJSON{l.Email, l.UserID, l.SealedSession}
@@ -115,6 +129,12 @@ func (st *OAuthState) UnmarshalJSON(b []byte) error {
 		State: v.State, CodeVerifier: v.CodeVerifier, Nonce: v.Nonce, ExpiresAt: time.UnixMilli(int64(v.ExpiresAt)).UTC(),
 		ServerData: v.ServerData, ClientData: v.ClientData,
 	}
+	if provider, ok := st.ServerData[stateProvider].(string); ok {
+		st.Provider = provider
+		if delete(st.ServerData, stateProvider); len(st.ServerData) == 0 {
+			st.ServerData = nil
+		}
+	}
 	if v.Link != nil {
 		st.Link = &OAuthLink{UserID: js.String(v.Link.UserID), Email: v.Link.Email, SealedSession: v.Link.SealedSession}
 	}
@@ -129,7 +149,7 @@ func (st *OAuthState) UnmarshalJSON(b []byte) error {
 // this:
 //
 //	flow := r.OAuth()
-//	st, err := flow.Load(ctx, in.State, betterauth.OAuthStateOptions{})
+//	st, err := flow.Load(ctx, in.State, betterauth.OAuthStateOptions{Provider: provider.ID()})
 //	if err != nil {
 //		return nil, flow.RedirectError("", err)
 //	}
@@ -171,8 +191,12 @@ func (f OAuthFlow) AddData(name string, value any) {
 	r.SetValue(oauthDataKey{}, data)
 }
 
-// OAuthStateOptions are for flows that are not plain redirects of the browser.
+// OAuthStateOptions say how a state is kept and checked.
 type OAuthStateOptions struct {
+	// Provider makes Load refuse the state of a flow with another provider, see
+	// [OAuthState.Provider]. A callback that leaves it empty, because its URL does
+	// not name a provider, has to look at the state itself.
+	Provider string
 	// Cookie replaces the key of the cookie, such as "relay_state".
 	Cookie string
 	// DisableCookieCheck accepts a user whose browser did not send the cookie of a
@@ -182,9 +206,14 @@ type OAuthStateOptions struct {
 	DisableCookieCheck bool
 }
 
-// Save stores st until the user returns. It sets State and, if they
-// are empty, CodeVerifier and ExpiresAt, and adds the data of AddData.
-// Pass State on to the provider.
+// accepts reports whether the flow of st may end at the callback that asks.
+func (o *OAuthStateOptions) accepts(st *OAuthState) bool {
+	return o.Provider == "" || st.Provider == "" || o.Provider == st.Provider
+}
+
+// Save stores st until the user returns. It sets State and, if they are empty,
+// CodeVerifier and ExpiresAt, and adds the data of AddData. Pass State on to the
+// provider, and set st.Provider, so that no other callback accepts the state.
 func (f OAuthFlow) Save(ctx context.Context, st *OAuthState, opts OAuthStateOptions) error {
 	r := f.r
 	st.State = secret.RandomString(32)
@@ -277,7 +306,7 @@ func (r *Request) takeOAuthState(ctx context.Context, state string, opts OAuthSt
 	if err := st.UnmarshalJSON([]byte(stored.Value)); err != nil {
 		return nil, fmt.Errorf("stored state: %w", err)
 	}
-	if st.State != "" && !secret.Equal(st.State, state) {
+	if st.State != "" && !secret.Equal(st.State, state) || !opts.accepts(st) {
 		return refuse(st, "the state belongs to another flow")
 	}
 	c := r.NewCookie(cmp.Or(opts.Cookie, "state"), 0)
@@ -322,7 +351,7 @@ func (r *Request) takeOAuthStateCookie(state string, opts OAuthStateOptions) (*O
 	if err != nil {
 		return nil, &OAuthError{Code: OAuthStateInvalid, Err: err}
 	}
-	if st.State == "" || !secret.Equal(st.State, state) {
+	if st.State == "" || !secret.Equal(st.State, state) || !opts.accepts(st) {
 		return nil, &OAuthError{Code: OAuthStateMismatch, ErrorURL: st.ErrorURL, Err: errors.New("the state belongs to another flow")}
 	}
 	if err := r.ExpireCookie(c); err != nil {
@@ -359,13 +388,14 @@ func (f OAuthFlow) Start(ctx context.Context, p oauth.Provider, st *OAuthState, 
 	if st.CallbackURL == "" {
 		return nil, ErrCallbackURLRequired.WithStatus(http.StatusBadRequest)
 	}
+	st.Provider = p.ID()
 	if p.Policy().RequireNonce {
 		st.Nonce = secret.RandomString(32)
 	}
-	if err := r.OAuth().Save(ctx, st, OAuthStateOptions{}); err != nil {
+	if err := f.Save(ctx, st, OAuthStateOptions{}); err != nil {
 		return nil, err
 	}
-	req.State, req.CodeVerifier, req.Nonce, req.RedirectURI = st.State, st.CodeVerifier, st.Nonce, r.OAuth().RedirectURI(p)
+	req.State, req.CodeVerifier, req.Nonce, req.RedirectURI = st.State, st.CodeVerifier, st.Nonce, f.RedirectURI(p)
 	return p.AuthorizationURL(ctx, req)
 }
 

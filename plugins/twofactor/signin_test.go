@@ -21,6 +21,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/phonenumber"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/username"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func TestChallenge(t *testing.T) {
@@ -261,7 +262,7 @@ func TestTrustedDevice(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				srv := newServer(t, twofactor.Config{TrustDeviceFor: age, ChallengeExpiresIn: 15 * time.Minute})
+				srv := newServer(t, twofactor.Config{TrustedDeviceExpiresIn: age, ChallengeExpiresIn: 15 * time.Minute})
 				enableOTP(t, srv.SignIn(t))
 				want := age
 				if want == 0 {
@@ -550,7 +551,7 @@ func TestBackupCodes(t *testing.T) {
 		verifyBackup(t, other, setup.BackupCodes[0]).Want(t, 200)
 	})
 	t.Run("damaged", func(t *testing.T) {
-		srv := newServer(t, twofactor.Config{BackupCodes: twofactor.BackupCodes{Plaintext: true}})
+		srv := newServer(t, twofactor.Config{BackupCodes: twofactor.BackupCodes{Storage: secret.Plain}})
 		srv.enrolled(t)
 		srv.updateFactor(t, db.Patch{"backupCodes": "no list"})
 		if _, err := srv.plugin.API.ViewBackupCodes.Call(t.Context(), twofactor.ViewBackupCodesInput{UserID: srv.user(t).ID}); err == nil {
@@ -562,29 +563,26 @@ func TestBackupCodes(t *testing.T) {
 
 func TestBackupCodeStorage(t *testing.T) {
 	t.Parallel()
-	custom := twofactor.BackupCodes{
-		Count: 4, Length: 6,
-		Encrypt: func(_ context.Context, s string) (string, error) {
-			return base64.StdEncoding.EncodeToString([]byte(s)) + ":custom", nil
-		},
-		Decrypt: func(_ context.Context, s string) (string, error) {
-			b, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(s, ":custom"))
-			return string(b), err
-		},
+	decode := func(_ context.Context, s string) (string, error) {
+		b, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(s, ":custom"))
+		return string(b), err
 	}
+	custom := twofactor.BackupCodes{Count: 4, Length: 6, Storage: secret.EncryptedBy(func(_ context.Context, s string) (string, error) {
+		return base64.StdEncoding.EncodeToString([]byte(s)) + ":custom", nil
+	}, decode)}
 	for _, tt := range []struct {
 		name   string
 		config twofactor.BackupCodes
 		open   func(srv *server, stored string) (string, error)
 	}{
-		{"plain", twofactor.BackupCodes{Plaintext: true}, func(_ *server, s string) (string, error) { return s, nil }},
+		{"plain", twofactor.BackupCodes{Storage: secret.Plain}, func(_ *server, s string) (string, error) { return s, nil }},
 		{"encrypted", twofactor.BackupCodes{}, func(srv *server, s string) (string, error) { return srv.Keys().Decrypt(s) }},
-		{"custom", custom, func(_ *server, s string) (string, error) { return custom.Decrypt(context.Background(), s) }},
-		{"generated", twofactor.BackupCodes{Plaintext: true, Generate: func() ([]string, error) { return []string{"one", "two", "three"}, nil }}, func(_ *server, s string) (string, error) { return s, nil }},
+		{"custom", custom, func(_ *server, s string) (string, error) { return decode(context.Background(), s) }},
+		{"generated", twofactor.BackupCodes{Storage: secret.Plain, Generate: func(context.Context) ([]string, error) { return []string{"one", "two", "three"}, nil }}, func(_ *server, s string) (string, error) { return s, nil }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			srv := newServer(t, twofactor.Config{BackupCodes: tt.config, SkipVerification: true})
+			srv := newServer(t, twofactor.Config{BackupCodes: tt.config, DisableSetupVerification: true})
 			stored := func() (codes []string) {
 				t.Helper()
 				raw, err := tt.open(srv, srv.factor(t).BackupCodes)

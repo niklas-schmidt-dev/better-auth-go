@@ -13,6 +13,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
@@ -29,7 +30,7 @@ type ClientIDInput struct {
 	ClientID string `json:"client_id"`
 }
 
-// PreloginInput is the input of API.GetClientPrelogin.
+// PreloginInput asks for a client before the user has signed in.
 type PreloginInput struct {
 	ClientID string `json:"client_id"`
 	// Query is what the page was opened with. It allows only a look at the client
@@ -37,23 +38,19 @@ type PreloginInput struct {
 	Query *string `json:"oauth_query"`
 }
 
-const (
-	actionConfigureScopes = "configure-client-credentials-scopes"
-)
-
-func (p *Plugin) authorizeClient(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser, action, clientID string) error {
+func (p *Plugin) authorizeClient(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser, action Action, clientID string) error {
 	switch {
 	case s == nil:
 		return bare(http.StatusUnauthorized)
 	case r.Trusted():
 		return bare(http.StatusBadRequest)
 	case p.config.AuthorizeClient == nil:
-		if action == actionConfigureScopes {
+		if action == ActionConfigureScopes {
 			return bare(http.StatusUnauthorized) // too powerful to be a default
 		}
 		return nil
 	}
-	ok, err := p.config.AuthorizeClient(ctx, ClientAction{Request: r, User: &s.User, Session: &s.Session, Action: action, ClientID: clientID})
+	ok, err := p.config.AuthorizeClient(ctx, ClientAction{User: &s.User, Session: &s.Session, Action: action, ClientID: clientID})
 	if err == nil && !ok {
 		err = bare(http.StatusUnauthorized)
 	}
@@ -79,12 +76,12 @@ func session(ctx context.Context, r *betterauth.Request) (*betterauth.SessionUse
 }
 
 // ownClient returns a client the user may do something with.
-func (p *Plugin) ownClient(ctx context.Context, r *betterauth.Request, action, clientID string) (*Client, error) {
+func (p *Plugin) ownClient(ctx context.Context, r *betterauth.Request, action Action, clientID string) (*Client, error) {
 	s := r.Session()
 	if err := p.authorizeClient(ctx, r, s, action, clientID); err != nil {
 		return nil, err
 	}
-	if action != "read" {
+	if action != ActionRead {
 		if err := p.refuseTrusted(clientID); err != nil {
 			return nil, err
 		}
@@ -103,48 +100,48 @@ func (p *Plugin) ownClient(ctx context.Context, r *betterauth.Request, action, c
 	return c, err
 }
 
-func (p *Plugin) createClient(ctx context.Context, r *betterauth.Request, in *CreateClientInput) (*ClientInfo, error) {
+func (p *Plugin) createClient(ctx context.Context, r *betterauth.Request, in *CreateClientInput) (ClientInfo, error) {
 	s := r.Session()
-	if err := p.authorizeClient(ctx, r, s, "create", ""); err != nil {
-		return nil, err
+	if err := p.authorizeClient(ctx, r, s, ActionCreate, ""); err != nil {
+		return ClientInfo{}, err
 	}
 	n := newClient{source: managed, spec: &clientSpec{ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata}}
 	if err := p.setOwner(ctx, &n, s); err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	return p.create(ctx, r, n)
 }
 
-func (p *Plugin) adminCreateClient(ctx context.Context, r *betterauth.Request, in *AdminCreateClientInput) (*ClientInfo, error) {
+func (p *Plugin) adminCreateClient(ctx context.Context, r *betterauth.Request, in *AdminCreateClientInput) (ClientInfo, error) {
 	s, err := session(ctx, r)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
-	if err := p.authorizeClient(ctx, r, s, "create", ""); err != nil {
-		return nil, err
+	if err := p.authorizeClient(ctx, r, s, ActionCreate, ""); err != nil {
+		return ClientInfo{}, err
 	}
 	n := newClient{source: managed, machineScopes: normalScopes(in.MachineScopes), resources: Resources(in.Resources).list(), spec: &clientSpec{
 		ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata, subjectType: in.SubjectType, skipConsent: in.SkipConsent,
 		enableEndSession: in.EnableEndSession, requirePKCE: in.RequirePKCE, metadata: in.Metadata,
 	}}
 	if err := p.setOwner(ctx, &n, s); err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	grants := in.GrantTypes
 	if grants == nil {
 		grants = []string{oauth.GrantAuthorizationCode}
 	}
 	if err := p.checkMachineScopes(n.machineScopes, grants, text(in.AuthMethod)); err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	if len(n.machineScopes) > 0 {
-		if err := p.authorizeClient(ctx, r, s, actionConfigureScopes, ""); err != nil {
-			return nil, err
+		if err := p.authorizeClient(ctx, r, s, ActionConfigureScopes, ""); err != nil {
+			return ClientInfo{}, err
 		}
 	}
 	for _, id := range unique(n.resources) {
-		if err := p.authorizeResource(ctx, r, s, "link", id); err != nil {
-			return nil, err
+		if err := p.authorizeResource(ctx, r, s, ActionLink, id); err != nil {
+			return ClientInfo{}, err
 		}
 	}
 	return p.create(ctx, r, n)
@@ -177,48 +174,48 @@ func (p *Plugin) checkMachineScopes(scopes, grants []string, method string) erro
 	return nil
 }
 
-func (p *Plugin) getClient(ctx context.Context, r *betterauth.Request, in *ClientQuery) (*ClientInfo, error) {
-	c, err := p.ownClient(ctx, r, "read", in.ClientID)
+func (p *Plugin) getClient(ctx context.Context, r *betterauth.Request, in *ClientQuery) (ClientInfo, error) {
+	c, err := p.ownClient(ctx, r, ActionRead, in.ClientID)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	return c.info(), nil
 }
 
 // publicInfo is what everybody may know about a client.
-func (p *Plugin) publicInfo(ctx context.Context, clientID string) (*ClientInfo, error) {
+func (p *Plugin) publicInfo(ctx context.Context, clientID string) (ClientInfo, error) {
 	c, err := p.Client(ctx, clientID)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	if c == nil || is(c.Disabled) {
-		return nil, notFound("client not found")
+		return ClientInfo{}, notFound("client not found")
 	}
 	public := Client{ClientID: c.ClientID, Name: c.Name, URI: c.URI, Contacts: c.Contacts, Icon: c.Icon, Terms: c.Terms, Policy: c.Policy}
 	return public.info(), nil
 }
 
-func (p *Plugin) getPublicClient(ctx context.Context, _ *betterauth.Request, in *ClientQuery) (*ClientInfo, error) {
+func (p *Plugin) getPublicClient(ctx context.Context, _ *betterauth.Request, in *ClientQuery) (ClientInfo, error) {
 	return p.publicInfo(ctx, in.ClientID)
 }
 
-func (p *Plugin) getClientPrelogin(ctx context.Context, _ *betterauth.Request, in *PreloginInput) (*ClientInfo, error) {
+func (p *Plugin) getClientPrelogin(ctx context.Context, _ *betterauth.Request, in *PreloginInput) (ClientInfo, error) {
 	if !p.config.AllowPrelogin {
-		return nil, bare(http.StatusBadRequest)
+		return ClientInfo{}, bare(http.StatusBadRequest)
 	}
 	q := netx.ParseQuery(text(in.Query))
 	if !verifyQuery(p.Auth().Keys(), q) {
-		return nil, Error(http.StatusUnauthorized, "invalid_signature", "")
+		return ClientInfo{}, Error(http.StatusUnauthorized, "invalid_signature", "")
 	}
 	if id, _ := q.Get("client_id"); id != in.ClientID {
-		return nil, Error(http.StatusUnauthorized, codeInvalidClient, "client_id does not match the signed oauth_query")
+		return ClientInfo{}, Error(http.StatusUnauthorized, codeInvalidClient, "client_id does not match the signed oauth_query")
 	}
 	return p.publicInfo(ctx, in.ClientID)
 }
 
-func (p *Plugin) listClients(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]*ClientInfo, error) {
+func (p *Plugin) listClients(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]ClientInfo, error) {
 	s := r.Session()
-	if err := p.authorizeClient(ctx, r, s, "list", ""); err != nil {
+	if err := p.authorizeClient(ctx, r, s, ActionList, ""); err != nil {
 		return nil, err
 	}
 	of := db.Eq("userId", s.User.ID)
@@ -235,53 +232,53 @@ func (p *Plugin) listClients(ctx context.Context, r *betterauth.Request, _ *bett
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*ClientInfo, len(rows))
+	out := make([]ClientInfo, len(rows))
 	for i := range rows {
 		out[i] = rows[i].info()
 	}
 	return out, nil
 }
 
-func (p *Plugin) updateClient(ctx context.Context, r *betterauth.Request, in *UpdateClientInput) (*ClientInfo, error) {
-	c, err := p.ownClient(ctx, r, "update", in.ClientID)
+func (p *Plugin) updateClient(ctx context.Context, r *betterauth.Request, in *UpdateClientInput) (ClientInfo, error) {
+	c, err := p.ownClient(ctx, r, ActionUpdate, in.ClientID)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	if c, err = p.changeClient(ctx, r, c, &AdminClientUpdate{ClientMetadata: in.Update}); err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	return c.info(), nil
 }
 
 // adminUpdateClient also lets somebody who is allowed to configure scopes do that
 // for clients of others, but nothing else.
-func (p *Plugin) adminUpdateClient(ctx context.Context, r *betterauth.Request, in *AdminUpdateClientInput) (*ClientInfo, error) {
+func (p *Plugin) adminUpdateClient(ctx context.Context, r *betterauth.Request, in *AdminUpdateClientInput) (ClientInfo, error) {
 	s, err := session(ctx, r)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
-	if err := p.authorizeClient(ctx, r, s, "update", in.ClientID); err != nil {
-		return nil, err
+	if err := p.authorizeClient(ctx, r, s, ActionUpdate, in.ClientID); err != nil {
+		return ClientInfo{}, err
 	}
 	if err := p.refuseTrusted(in.ClientID); err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	c, err := p.Client(ctx, in.ClientID)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	if c == nil {
-		return nil, notFound("client not found")
+		return ClientInfo{}, notFound("client not found")
 	}
 	owns, err := p.owns(ctx, s, c)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	rest := in.Update
 	rest.MachineScopes = nil
 	onlyScopes := in.Update.MachineScopes != nil && reflect.ValueOf(rest).IsZero()
 	if !owns && !onlyScopes {
-		return nil, bare(http.StatusUnauthorized)
+		return ClientInfo{}, bare(http.StatusUnauthorized)
 	}
 	if in.Update.MachineScopes != nil {
 		in.Update.MachineScopes = normalScopes(in.Update.MachineScopes)
@@ -290,23 +287,23 @@ func (p *Plugin) adminUpdateClient(ctx context.Context, r *betterauth.Request, i
 			grants = c.GrantTypes
 		}
 		// The order of these checks decides which error is reported.
-		authorize := func() error { return p.authorizeClient(ctx, r, s, actionConfigureScopes, in.ClientID) }
+		authorize := func() error { return p.authorizeClient(ctx, r, s, ActionConfigureScopes, in.ClientID) }
 		if !owns {
 			if err := authorize(); err != nil {
-				return nil, err
+				return ClientInfo{}, err
 			}
 		}
 		if err := p.checkMachineScopes(in.Update.MachineScopes, grants, method); err != nil {
-			return nil, err
+			return ClientInfo{}, err
 		}
 		if owns && len(in.Update.MachineScopes) > 0 {
 			if err := authorize(); err != nil {
-				return nil, err
+				return ClientInfo{}, err
 			}
 		}
 	}
 	if c, err = p.changeClient(ctx, r, c, &in.Update); err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	return c.adminInfo(), nil
 }
@@ -384,28 +381,28 @@ func (c *Client) patch(given *ClientMetadata) db.Patch {
 	return set
 }
 
-func (p *Plugin) rotateSecret(ctx context.Context, r *betterauth.Request, in *ClientIDInput) (*ClientInfo, error) {
-	c, err := p.ownClient(ctx, r, "rotate", in.ClientID)
+func (p *Plugin) rotateSecret(ctx context.Context, r *betterauth.Request, in *ClientIDInput) (ClientInfo, error) {
+	c, err := p.ownClient(ctx, r, ActionRotate, in.ClientID)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	if c.Public() || text(c.Secret) == "" {
-		return nil, badRequest(codeInvalidClient, "secret rotation is only available for clients using client_secret authentication")
+		return ClientInfo{}, badRequest(codeInvalidClient, "secret rotation is only available for clients using client_secret authentication")
 	}
-	plain, err := generated(ctx, p.config.Generate.ClientSecret)
+	plain, err := generated(ctx, p.config.GenerateClientSecret)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	stored, err := p.storeSecret(ctx, plain)
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	updated, err := p.Auth().DB().Update[Client](ctx, db.Patch{"clientSecret": stored, "updatedAt": seconds()}, db.Eq("clientId", c.ClientID))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, Error(http.StatusInternalServerError, codeInvalidClient, "unable to update client")
+		return ClientInfo{}, Error(http.StatusInternalServerError, codeInvalidClient, "unable to update client")
 	}
 	if err != nil {
-		return nil, err
+		return ClientInfo{}, err
 	}
 	i := updated.info()
 	i.Secret = p.config.Prefix.ClientSecret + plain
@@ -413,7 +410,7 @@ func (p *Plugin) rotateSecret(ctx context.Context, r *betterauth.Request, in *Cl
 }
 
 func (p *Plugin) deleteClient(ctx context.Context, r *betterauth.Request, in *ClientIDInput) (none betterauth.None, err error) {
-	c, err := p.ownClient(ctx, r, "delete", in.ClientID)
+	c, err := p.ownClient(ctx, r, ActionDelete, in.ClientID)
 	if err != nil {
 		return none, err
 	}
@@ -421,7 +418,7 @@ func (p *Plugin) deleteClient(ctx context.Context, r *betterauth.Request, in *Cl
 	return none, err
 }
 
-// RotateKeysInput is the input of API.RotateKeys.
+// RotateKeysInput replaces the keys of a client that has neither a session nor a secret.
 type RotateKeysInput struct {
 	// ClientAssertion is signed with a current key and made for this endpoint.
 	ClientAssertion     string     `json:"client_assertion"`
@@ -429,7 +426,7 @@ type RotateKeysInput struct {
 	Keys                ClientKeys `json:"jwks"`
 }
 
-// RotateKeysResult is the output of API.RotateKeys.
+// RotateKeysResult holds the keys that count from now on.
 type RotateKeysResult struct {
 	ClientID string      `json:"client_id"`
 	Keys     *ClientKeys `json:"jwks"`
@@ -442,12 +439,12 @@ var rotateKeysErrors = fieldCodes{fields: map[string]fieldCode{
 }}
 
 // rotateKeys replaces the keys of a client that proves to have one of them.
-func (p *Plugin) rotateKeys(ctx context.Context, r *betterauth.Request, in *RotateKeysInput) (*RotateKeysResult, error) {
+func (p *Plugin) rotateKeys(ctx context.Context, r *betterauth.Request, in *RotateKeysInput) (RotateKeysResult, error) {
 	if !p.config.AllowKeyRotation {
-		return nil, Error(http.StatusForbidden, codeAccessDenied, "Client key rotation is disabled")
+		return RotateKeysResult{}, Error(http.StatusForbidden, codeAccessDenied, "Client key rotation is disabled")
 	}
 	if err := in.Keys.check(); err != nil {
-		return nil, err
+		return RotateKeysResult{}, err
 	}
 	c, err := p.verifyAssertion(ctx, r, assertionCheck{
 		token: in.ClientAssertion, kind: in.ClientAssertionType, audience: endpointURL(r, pathRotateKeys), endpointOnly: true,
@@ -462,21 +459,21 @@ func (p *Plugin) rotateKeys(ctx context.Context, r *betterauth.Request, in *Rota
 		},
 	})
 	if err != nil {
-		return nil, err
+		return RotateKeysResult{}, err
 	}
 	keys, err := in.Keys.encode()
 	if err != nil {
-		return nil, err
+		return RotateKeysResult{}, err
 	}
 	// Only if the keys are still those the assertion was checked with.
 	_, err = p.Auth().DB().Update[Client](ctx, db.Patch{"jwks": keys, "updatedAt": time.Now()}, db.Eq("clientId", c.ClientID), db.Eq("jwks", *c.Keys))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, Error(http.StatusConflict, codeInvalidRequest, "client keys changed while rotating; retry with a fresh client assertion")
+		return RotateKeysResult{}, Error(http.StatusConflict, codeInvalidRequest, "client keys changed while rotating; retry with a fresh client assertion")
 	}
-	return &RotateKeysResult{ClientID: c.ClientID, Keys: &in.Keys}, err
+	return RotateKeysResult{ClientID: c.ClientID, Keys: &in.Keys}, err
 }
 
-// ResourceInput is the input of API.CreateResource.
+// ResourceInput describes a new resource. Its identifier is the audience of its tokens.
 type ResourceInput struct {
 	Identifier string `json:"identifier" check:"min=1"`
 	ResourceUpdate
@@ -485,19 +482,19 @@ type ResourceInput struct {
 // ResourceUpdate holds the settings of a resource. Absent ones stay as they are,
 // null ones follow the configuration.
 type ResourceUpdate struct {
-	Name            *string                   `json:"name,omitzero"`
-	AccessTokenTTL  opt.Value[int64]          `json:"accessTokenTtl,omitzero" check:"int,positive"`
-	RefreshTokenTTL opt.Value[int64]          `json:"refreshTokenTtl,omitzero" check:"int,positive"`
-	Algorithm       opt.Value[string]         `json:"signingAlgorithm,omitzero" check:"oneof=EdDSA ES256 ES512 PS256 RS256"`
-	KeyID           opt.Value[string]         `json:"signingKeyId,omitzero"`
-	AllowedScopes   opt.Value[[]string]       `json:"allowedScopes,omitzero"`
-	Claims          opt.Value[map[string]any] `json:"customClaims,omitzero"`
-	DPoPRequired    *bool                     `json:"dpopBoundAccessTokensRequired,omitzero"`
-	Disabled        *bool                     `json:"disabled,omitzero"`
-	Metadata        opt.Value[map[string]any] `json:"metadata,omitzero"`
+	Name                  *string                   `json:"name,omitzero"`
+	AccessTokenExpiresIn  opt.Value[int64]          `json:"accessTokenTtl,omitzero" check:"int,positive"`
+	RefreshTokenExpiresIn opt.Value[int64]          `json:"refreshTokenTtl,omitzero" check:"int,positive"`
+	Algorithm             opt.Value[jose.Algorithm] `json:"signingAlgorithm,omitzero" check:"oneof=EdDSA ES256 ES512 PS256 RS256"`
+	KeyID                 opt.Value[string]         `json:"signingKeyId,omitzero"`
+	AllowedScopes         opt.Value[[]string]       `json:"allowedScopes,omitzero"`
+	Claims                opt.Value[map[string]any] `json:"customClaims,omitzero"`
+	DPoPRequired          *bool                     `json:"dpopBoundAccessTokensRequired,omitzero"`
+	Disabled              *bool                     `json:"disabled,omitzero"`
+	Metadata              opt.Value[map[string]any] `json:"metadata,omitzero"`
 }
 
-// UpdateResourceInput is the input of API.UpdateResource.
+// UpdateResourceInput changes the settings of a resource.
 type UpdateResourceInput struct {
 	ResourcePath
 	// NewIdentifier is accepted and ignored: an identifier cannot change.
@@ -526,7 +523,7 @@ func unescaped(s string) string {
 }
 
 // adminSession authorizes an action on a resource.
-func (p *Plugin) adminSession(ctx context.Context, r *betterauth.Request, action, identifier string) error {
+func (p *Plugin) adminSession(ctx context.Context, r *betterauth.Request, action Action, identifier string) error {
 	s, err := session(ctx, r)
 	if err != nil {
 		return err
@@ -542,18 +539,18 @@ func (p *Plugin) findResource(ctx context.Context, identifier string) (*Resource
 	return res, err
 }
 
-func (p *Plugin) createResource(ctx context.Context, r *betterauth.Request, in *ResourceInput) (*Resource, error) {
-	if err := p.adminSession(ctx, r, "create", ""); err != nil {
-		return nil, err
+func (p *Plugin) createResource(ctx context.Context, r *betterauth.Request, in *ResourceInput) (Resource, error) {
+	if err := p.adminSession(ctx, r, ActionCreate, ""); err != nil {
+		return Resource{}, err
 	}
 	if problem, err := p.checkIdentifier(ctx, in.Identifier); err != nil {
-		return nil, err
+		return Resource{}, err
 	} else if problem != "" {
-		return nil, badRequest(codeInvalidTarget, problem)
+		return Resource{}, badRequest(codeInvalidTarget, problem)
 	}
 	c := ResourceConfig{Identifier: in.Identifier, Name: text(in.Name), DPoPRequired: is(in.DPoPRequired), Disabled: is(in.Disabled)}
 	row := c.row()
-	row.AccessTokenTTL, row.RefreshTokenTTL = in.AccessTokenTTL.Ptr(), in.RefreshTokenTTL.Ptr()
+	row.AccessTokenExpiresIn, row.RefreshTokenExpiresIn = in.AccessTokenExpiresIn.Ptr(), in.RefreshTokenExpiresIn.Ptr()
 	row.Algorithm, row.KeyID = in.Algorithm.Ptr(), in.KeyID.Ptr()
 	row.AllowedScopes, row.Claims, row.Metadata = in.AllowedScopes.Or(nil), in.Claims.Or(nil), in.Metadata.Or(nil)
 	if in.Name != nil {
@@ -561,40 +558,44 @@ func (p *Plugin) createResource(ctx context.Context, r *betterauth.Request, in *
 	}
 	err := p.Auth().DB().Insert(ctx, row)
 	if errors.Is(err, db.ErrUnique) {
-		return nil, badRequest(codeInvalidRequest, "resource "+in.Identifier+" already exists")
+		return Resource{}, badRequest(codeInvalidRequest, "resource "+in.Identifier+" already exists")
 	}
 	if err != nil {
-		return nil, err
+		return Resource{}, err
 	}
 	p.resources.forget(row.Identifier)
-	return row, nil
+	return *row, nil
 }
 
 func (p *Plugin) listResources(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]Resource, error) {
-	if err := p.adminSession(ctx, r, "list", ""); err != nil {
+	if err := p.adminSession(ctx, r, ActionList, ""); err != nil {
 		return nil, err
 	}
 	return p.Auth().DB().Find[Resource](ctx)
 }
 
-func (p *Plugin) getResource(ctx context.Context, r *betterauth.Request, in *ResourcePath) (*Resource, error) {
-	if err := p.adminSession(ctx, r, "read", in.identifier()); err != nil {
-		return nil, err
+func (p *Plugin) getResource(ctx context.Context, r *betterauth.Request, in *ResourcePath) (Resource, error) {
+	if err := p.adminSession(ctx, r, ActionRead, in.identifier()); err != nil {
+		return Resource{}, err
 	}
-	return p.findResource(ctx, in.identifier())
+	res, err := p.findResource(ctx, in.identifier())
+	if err != nil {
+		return Resource{}, err
+	}
+	return *res, nil
 }
 
-func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *UpdateResourceInput) (*Resource, error) {
+func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *UpdateResourceInput) (Resource, error) {
 	identifier := in.identifier()
-	if err := p.adminSession(ctx, r, "update", identifier); err != nil {
-		return nil, err
+	if err := p.adminSession(ctx, r, ActionUpdate, identifier); err != nil {
+		return Resource{}, err
 	}
 	set := db.Patch{"updatedAt": time.Now()}
 	for name, v := range map[string]interface {
 		Present() bool
 		Any() any
 	}{
-		"accessTokenTtl": in.AccessTokenTTL, "refreshTokenTtl": in.RefreshTokenTTL, "signingAlgorithm": in.Algorithm,
+		"accessTokenTtl": in.AccessTokenExpiresIn, "refreshTokenTtl": in.RefreshTokenExpiresIn, "signingAlgorithm": in.Algorithm,
 		"signingKeyId": in.KeyID, "allowedScopes": in.AllowedScopes, "customClaims": in.Claims, "metadata": in.Metadata,
 	} {
 		if v.Present() {
@@ -612,21 +613,24 @@ func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *
 	}
 	res, err := p.Auth().DB().Update[Resource](ctx, set, db.Eq("identifier", identifier))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, notFound("resource " + identifier + " not found")
+		return Resource{}, notFound("resource " + identifier + " not found")
+	}
+	if err != nil {
+		return Resource{}, err
 	}
 	p.resources.forget(identifier)
-	return res, err
+	return *res, nil
 }
 
-// DeleteResourceResult is the output of API.DeleteResource.
+// DeleteResourceResult confirms that a resource is gone.
 type DeleteResourceResult struct {
 	Deleted bool `json:"deleted"`
 }
 
-func (p *Plugin) deleteResource(ctx context.Context, r *betterauth.Request, in *ResourcePath) (*DeleteResourceResult, error) {
+func (p *Plugin) deleteResource(ctx context.Context, r *betterauth.Request, in *ResourcePath) (DeleteResourceResult, error) {
 	identifier := in.identifier()
-	if err := p.adminSession(ctx, r, "delete", identifier); err != nil {
-		return nil, err
+	if err := p.adminSession(ctx, r, ActionDelete, identifier); err != nil {
+		return DeleteResourceResult{}, err
 	}
 	n, err := p.Auth().DB().Delete[Resource](ctx, db.Eq("identifier", identifier))
 	p.resources.forget(identifier)
@@ -634,54 +638,54 @@ func (p *Plugin) deleteResource(ctx context.Context, r *betterauth.Request, in *
 		err = notFound("resource " + identifier + " not found")
 	}
 	if err != nil {
-		return nil, err
+		return DeleteResourceResult{}, err
 	}
-	return &DeleteResourceResult{Deleted: true}, nil
+	return DeleteResourceResult{Deleted: true}, nil
 }
 
-// LinkResult is the output of API.LinkResource.
+// LinkResult says whether the client was allowed to use the resource before.
 type LinkResult struct {
 	Linked        bool `json:"linked"`
 	AlreadyLinked bool `json:"alreadyLinked,omitzero"`
 }
 
-func (p *Plugin) linkResource(ctx context.Context, r *betterauth.Request, in *ResourceClientPath) (*LinkResult, error) {
+func (p *Plugin) linkResource(ctx context.Context, r *betterauth.Request, in *ResourceClientPath) (LinkResult, error) {
 	identifier, clientID := unescaped(in.Identifier), unescaped(in.ClientID)
-	if err := p.adminSession(ctx, r, "link", identifier); err != nil {
-		return nil, err
+	if err := p.adminSession(ctx, r, ActionLink, identifier); err != nil {
+		return LinkResult{}, err
 	}
 	if _, err := p.findResource(ctx, identifier); err != nil {
-		return nil, err
+		return LinkResult{}, err
 	}
 	conn := p.Auth().DB()
 	if _, err := conn.First[Client](ctx, db.Eq("clientId", clientID)); errors.Is(err, db.ErrNotFound) {
-		return nil, notFound("client " + clientID + " not found")
+		return LinkResult{}, notFound("client " + clientID + " not found")
 	} else if err != nil {
-		return nil, err
+		return LinkResult{}, err
 	}
 	now := time.Now()
 	err := conn.Insert(ctx, &ClientResource{ClientID: clientID, ResourceID: identifier, CreatedAt: &now})
 	if errors.Is(err, db.ErrUnique) {
-		return &LinkResult{Linked: true, AlreadyLinked: true}, nil
+		return LinkResult{Linked: true, AlreadyLinked: true}, nil
 	}
 	if err != nil {
-		return nil, err
+		return LinkResult{}, err
 	}
-	return &LinkResult{Linked: true}, nil
+	return LinkResult{Linked: true}, nil
 }
 
-// UnlinkResult is the output of API.UnlinkResource.
+// UnlinkResult confirms the end of a link. A client without one counts as well.
 type UnlinkResult struct {
 	Unlinked bool `json:"unlinked"`
 }
 
-func (p *Plugin) unlinkResource(ctx context.Context, r *betterauth.Request, in *ResourceClientPath) (*UnlinkResult, error) {
+func (p *Plugin) unlinkResource(ctx context.Context, r *betterauth.Request, in *ResourceClientPath) (UnlinkResult, error) {
 	identifier, clientID := unescaped(in.Identifier), unescaped(in.ClientID)
-	if err := p.adminSession(ctx, r, "unlink", identifier); err != nil {
-		return nil, err
+	if err := p.adminSession(ctx, r, ActionUnlink, identifier); err != nil {
+		return UnlinkResult{}, err
 	}
 	if _, err := p.Auth().DB().Delete[ClientResource](ctx, db.Eq("clientId", clientID), db.Eq("resourceId", identifier)); err != nil {
-		return nil, err
+		return UnlinkResult{}, err
 	}
-	return &UnlinkResult{Unlinked: true}, nil
+	return UnlinkResult{Unlinked: true}, nil
 }

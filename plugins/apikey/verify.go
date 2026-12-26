@@ -3,11 +3,13 @@ package apikey
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 )
 
@@ -21,7 +23,7 @@ type VerifyInput struct {
 	Permissions access.Statements `json:"permissions" check:"optional" doc:"The permissions to verify."`
 }
 
-// VerifyResult is the output of VerifyKey.
+// VerifyResult is the output of [API.Verify].
 type VerifyResult struct {
 	Valid bool `json:"valid"`
 	// Error says why the key is not valid.
@@ -64,7 +66,7 @@ func (p *Plugin) verify(ctx context.Context, key, configID string, rule access.R
 			return nil, err
 		}
 	}
-	k, c, err := p.use(ctx, key, lookup, want)
+	k, c, _, err := p.use(ctx, key, lookup, want)
 	if err != nil {
 		return nil, err
 	}
@@ -74,13 +76,13 @@ func (p *Plugin) verify(ctx context.Context, key, configID string, rule access.R
 	return p.public(k), nil
 }
 
-func (p *Plugin) verifyKey(ctx context.Context, _ *betterauth.Request, in *VerifyInput) (*VerifyResult, error) {
+func (p *Plugin) verifyKey(ctx context.Context, _ *betterauth.Request, in *VerifyInput) (VerifyResult, error) {
 	if _, err := p.resolve(ctx, in.ConfigID); err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	k, err := p.Verify(ctx, *in)
 	if err == nil {
-		return &VerifyResult{Valid: true, Key: k}, nil
+		return VerifyResult{Valid: true, Key: k}, nil
 	}
 	refused, ok := errors.AsType[*betterauth.Error](err)
 	if !ok {
@@ -91,7 +93,7 @@ func (p *Plugin) verifyKey(ctx context.Context, _ *betterauth.Request, in *Verif
 	if details, ok := refused.Extra["details"].(RateLimitDetails); ok {
 		e.Details = &details
 	}
-	return &VerifyResult{Error: e}, nil
+	return VerifyResult{Error: e}, nil
 }
 
 // public returns the key without hidden columns.
@@ -121,62 +123,90 @@ type demand struct {
 	configID string      // only keys of this configuration, if scoped is set
 	scoped   bool
 	validate bool // ask Validate of the key's own configuration
+	owner    bool // return the user who owns the key
 }
 
 func unauthorized(e *betterauth.Error) error { return e.WithStatus(http.StatusUnauthorized) }
 
 // use checks a key and counts its use. lookup says how keys are stored; the
-// other rules come from the configuration of the key, which is returned.
-func (p *Plugin) use(ctx context.Context, key string, lookup *configuration, want demand) (*Key, *configuration, error) {
+// other rules come from the configuration of the key, which is returned. The user is
+// nil unless want asks for it and the key belongs to one.
+func (p *Plugin) use(ctx context.Context, key string, lookup *configuration, want demand) (*Key, *configuration, *betterauth.User, error) {
 	if key == "" {
-		return nil, nil, unauthorized(ErrInvalidKey)
+		return nil, nil, nil, unauthorized(ErrInvalidKey)
 	}
-	hashed := key
-	if !lookup.DisableHashing {
-		hashed = hash(key)
-	}
-	k, err := p.byHash(ctx, lookup, hashed)
+	hash, err := lookup.Storage.Seal(ctx, p.Auth().Keys(), key)
 	if err != nil {
-		return nil, nil, orNotFound(err, ErrInvalidKey.WithStatus(http.StatusUnauthorized))
+		return nil, nil, nil, err
+	}
+	k, err := p.byHash(ctx, lookup, hash)
+	if err != nil {
+		return nil, nil, nil, orNotFound(err, ErrInvalidKey.WithStatus(http.StatusUnauthorized))
 	}
 	if want.scoped && !same(k.ConfigID, want.configID) {
-		return nil, nil, unauthorized(ErrInvalidKey)
+		return nil, nil, nil, unauthorized(ErrInvalidKey)
 	}
 	c, err := p.resolve(ctx, k.ConfigID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if want.validate {
 		if err := c.check(ctx, key, ErrKeyNotFound); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	if !k.Enabled {
-		return nil, nil, unauthorized(ErrKeyDisabled)
+		return nil, nil, nil, unauthorized(ErrKeyDisabled)
 	}
 	if k.ExpiresAt != nil && time.Now().After(*k.ExpiresAt) {
 		if err := p.discard(ctx, c, k); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return nil, nil, unauthorized(ErrKeyExpired)
+		return nil, nil, nil, unauthorized(ErrKeyExpired)
 	}
 	if want.rule != nil && !k.Allows(want.rule) {
-		return nil, nil, unauthorized(ErrKeyNotFound)
+		return nil, nil, nil, unauthorized(ErrKeyNotFound)
 	}
 	if k.Remaining != nil && *k.Remaining == 0 && k.RefillAmount == nil {
 		if err := p.discard(ctx, c, k); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return nil, nil, ErrUsageExceeded.WithStatus(http.StatusTooManyRequests)
+		return nil, nil, nil, ErrUsageExceeded.WithStatus(http.StatusTooManyRequests)
 	}
-	if c.Storage == SecondaryStorage {
+	owner, err := p.owner(ctx, c, k, want.owner)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if c.Location == InSecondaryStorage {
 		k, err = p.countCached(ctx, c, k)
 	} else {
 		// The row was just read, unless it came from secondary storage or
 		// Validate took its time.
-		k, err = p.count(ctx, c, k, c.Storage == Database && c.Validate == nil)
+		k, err = p.count(ctx, c, k, c.Location == InDatabase && c.Validate == nil)
 	}
-	return k, c, err
+	return k, c, owner, err
+}
+
+// owner refuses the key of a user who must not act anymore, such as a banned one. It
+// loads the user only for that or if needed is set, and then fails without one.
+func (p *Plugin) owner(ctx context.Context, c *configuration, k *Key, needed bool) (*betterauth.User, error) {
+	users := p.Auth().Users
+	if c.Owner != OwnerUser || !needed && !users.HasChecks() {
+		return nil, nil
+	}
+	u, err := users.Get(ctx, k.ReferenceID)
+	if errors.Is(err, db.ErrNotFound) {
+		if needed {
+			err = unauthorized(ErrInvalidReference)
+		} else {
+			err = nil
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	return u, users.Check(ctx, u)
 }
 
 // discard removes a key that can never be used again.
@@ -193,7 +223,22 @@ func (p *Plugin) discard(ctx context.Context, c *configuration, k *Key) error {
 type claim struct {
 	guards []db.Query
 	set    db.Patch
-	apply  func(k *Key) // the same as set
+}
+
+// claimUse decides at the time t whether a key can be used once more.
+func (c *configuration) claimUse(k *Key, t time.Time) (claim, error) {
+	quota, err := claimRemaining(k, t)
+	if err != nil {
+		return claim{}, err
+	}
+	use, err := claimSlot(k, c, t)
+	if err != nil {
+		return claim{}, err
+	}
+	use.guards = append(use.guards, quota.guards...)
+	maps.Copy(use.set, quota.set)
+	use.set["updatedAt"] = t
+	return use, nil
 }
 
 // maxClaims bounds how often a use is tried again because the row has changed.
@@ -213,24 +258,11 @@ func (p *Plugin) count(ctx context.Context, c *configuration, k *Key, fresh bool
 			k = p.repaired(ctx, c, k)
 		}
 		fresh = false
-		t := now()
-		quota, err := claimRemaining(k, t)
+		use, err := c.claimUse(k, js.Now())
 		if err != nil {
 			return nil, err
 		}
-		slot, err := claimSlot(k, c, t)
-		if err != nil {
-			return nil, err
-		}
-		set := db.Patch{"updatedAt": t}
-		where := []db.Query{db.Eq("id", id)}
-		for _, part := range []claim{quota, slot} {
-			where = append(where, part.guards...)
-			for column, v := range part.set {
-				set[column] = v
-			}
-		}
-		counted, err := p.Auth().DB().Update[Key](ctx, set, where...)
+		counted, err := p.Auth().DB().Update[Key](ctx, use.set, append(use.guards, db.Eq("id", id))...)
 		if errors.Is(err, db.ErrNotFound) {
 			continue
 		}
@@ -244,27 +276,20 @@ func (p *Plugin) count(ctx context.Context, c *configuration, k *Key, fresh bool
 
 // countCached claims a use of a key that is only in secondary storage.
 func (p *Plugin) countCached(ctx context.Context, c *configuration, k *Key) (*Key, error) {
-	use := func(k *Key) error {
-		t := now()
-		quota, err := claimRemaining(k, t)
-		if err != nil {
-			return err
-		}
-		slot, err := claimSlot(k, c, t)
-		if err != nil {
-			return err
-		}
-		quota.apply(k)
-		slot.apply(k)
-		k.UpdatedAt = t
-		return nil
+	use := func(k *Key) (db.Patch, error) {
+		claimed, err := c.claimUse(k, js.Now())
+		return claimed.set, err
 	}
 	if !c.DeferUpdates {
 		k, err := p.changeCached(ctx, c, k.ID, use)
 		return k, orNotFound(err, ErrFailedToUpdate.WithStatus(http.StatusInternalServerError))
 	}
 	id, counted := k.ID, *k
-	if err := use(&counted); err != nil {
+	set, err := use(k)
+	if err == nil {
+		err = p.Auth().DB().Apply(&counted, set)
+	}
+	if err != nil {
 		return nil, err
 	}
 	p.Auth().Background(ctx, "count the use of an API key", func(ctx context.Context) error {
@@ -284,7 +309,7 @@ func before(t time.Time, ms int64) time.Time { return time.UnixMilli(t.UnixMilli
 // due.
 func claimRemaining(k *Key, t time.Time) (claim, error) {
 	if k.Remaining == nil {
-		return claim{guards: []db.Query{db.Eq("remaining", nil)}, apply: func(*Key) {}}, nil
+		return claim{guards: []db.Query{db.Eq("remaining", nil)}}, nil
 	}
 	if k.RefillAmount != nil && *k.RefillAmount != 0 && k.RefillInterval != nil && *k.RefillInterval != 0 {
 		due := before(t, *k.RefillInterval)
@@ -293,38 +318,32 @@ func claimRemaining(k *Key, t time.Time) (claim, error) {
 			last, guard = *k.LastRefillAt, db.Lt("lastRefillAt", due)
 		}
 		if last.Before(due) {
-			left := *k.RefillAmount - 1
 			return claim{
 				guards: []db.Query{guard, db.Eq("refillAmount", *k.RefillAmount), db.Eq("refillInterval", *k.RefillInterval)},
-				set:    db.Patch{"remaining": left, "lastRefillAt": t},
-				apply:  func(k *Key) { k.Remaining, k.LastRefillAt = &left, &t },
+				set:    db.Patch{"remaining": *k.RefillAmount - 1, "lastRefillAt": t},
 			}, nil
 		}
 	}
 	if *k.Remaining <= 0 {
 		return claim{}, ErrUsageExceeded.WithStatus(http.StatusTooManyRequests)
 	}
-	return claim{
-		guards: []db.Query{db.Gt("remaining", 0)},
-		set:    db.Patch{"remaining": db.Add(-1)},
-		apply:  func(k *Key) { k.Remaining = new(*k.Remaining - 1) },
-	}, nil
+	return claim{guards: []db.Query{db.Gt("remaining", 0)}, set: db.Patch{"remaining": db.Add(-1)}}, nil
 }
 
 // claimSlot takes one of the uses in the current window of the rate limit.
 func claimSlot(k *Key, c *configuration, t time.Time) (claim, error) {
-	seen := claim{set: db.Patch{"lastRequest": t}, apply: func(k *Key) { k.LastRequest = &t }}
+	seen := claim{set: db.Patch{"lastRequest": t}}
 	seen.guards = []db.Query{
 		db.Eq("rateLimitEnabled", k.RateLimitEnabled), db.Eq("rateLimitMax", k.RateLimitMax), db.Eq("rateLimitTimeWindow", k.RateLimitTimeWindow),
 	}
 	if k.RateLimitEnabled { // which is also what NULL means
 		seen.guards[0] = db.Or(seen.guards[0], db.Eq("rateLimitEnabled", nil))
 	}
-	if c.RateLimit.Disabled || !k.RateLimitEnabled {
+	if c.unlimited || !k.RateLimitEnabled {
 		return seen, nil
 	}
 	if k.RateLimitMax == nil || k.RateLimitTimeWindow == nil {
-		seen.set, seen.apply = nil, func(*Key) {}
+		clear(seen.set)
 		return seen, nil
 	}
 	limit, window := *k.RateLimitMax, *k.RateLimitTimeWindow
@@ -332,7 +351,6 @@ func claimSlot(k *Key, c *configuration, t time.Time) (claim, error) {
 	first := func(guard db.Query) (claim, error) {
 		seen.guards = append(seen.guards, guard)
 		seen.set["requestCount"] = 1
-		seen.apply = func(k *Key) { k.LastRequest, k.RequestCount = &t, 1 }
 		return seen, nil
 	}
 	switch {
@@ -345,6 +363,5 @@ func claimSlot(k *Key, c *configuration, t time.Time) (claim, error) {
 	}
 	seen.guards = append(seen.guards, db.Gte("lastRequest", start), db.Or(db.Lt("requestCount", limit), db.Eq("requestCount", nil)))
 	seen.set["requestCount"] = db.Add(1)
-	seen.apply = func(k *Key) { k.LastRequest, k.RequestCount = &t, k.RequestCount+1 }
 	return seen, nil
 }

@@ -171,7 +171,7 @@ func TestHeadlessCode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, err := e.p.StoredToken(t.Context(), code, oauthprovider.KindCode)
+		id, err := e.p.StoredToken(t.Context(), oauthprovider.Token{Kind: oauthprovider.KindCode, Value: code})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -732,7 +732,7 @@ func TestReuseInterval(t *testing.T) {
 		e := start(t, func(c *config) {
 			anyResource(c)
 			c.ReuseInterval = 30 * time.Second
-			c.ResponseFields = func(ctx context.Context, in *oauthprovider.ResponseInput) (map[string]any, error) {
+			c.ResponseFields = func(ctx context.Context, in oauthprovider.ResponseInput) (map[string]any, error) {
 				if in.GrantType != oauth.GrantRefreshToken {
 					return nil, nil
 				}
@@ -1045,9 +1045,9 @@ func TestRefreshFormat(t *testing.T) {
 	e = start(t, func(c *config) {
 		c.Prefix.RefreshToken = "rt_"
 		c.RefreshFormat = &oauthprovider.RefreshFormat{
-			Encode: func(ctx context.Context, token, sessionID string) (string, error) {
-				_ = sessions.Record(ctx, sessionID)
-				return "enc." + e.Keys().Encrypt(token), nil
+			Encode: func(ctx context.Context, t oauthprovider.SessionToken) (string, error) {
+				_ = sessions.Record(ctx, t.SessionID)
+				return "enc." + e.Keys().Encrypt(t.Token), nil
 			},
 			Decode: func(_ context.Context, s string) (string, error) {
 				s, ok := strings.CutPrefix(s, "enc.")
@@ -1078,7 +1078,7 @@ func TestGenerators(t *testing.T) {
 		return func(context.Context) (string, error) { return s, nil }
 	}
 	e := start(t, func(c *config) {
-		c.Generate = oauthprovider.Generators{ClientID: fixed("my-id"), ClientSecret: fixed("my-secret"), AccessToken: fixed("my-access"), RefreshToken: fixed("my-refresh")}
+		c.GenerateClientID, c.GenerateClientSecret, c.GenerateAccessToken, c.GenerateRefreshToken = fixed("my-id"), fixed("my-secret"), fixed("my-access"), fixed("my-refresh")
 	})
 	c := e.client(t)
 	got := e.grant(t, c, params{"scope": "openid offline_access"})
@@ -1090,8 +1090,8 @@ func TestGenerators(t *testing.T) {
 func TestHashToken(t *testing.T) {
 	t.Parallel()
 	e := start(t, func(c *config) {
-		c.HashToken = func(_ context.Context, token string, kind oauthprovider.TokenKind) (string, error) {
-			return string(kind) + ":" + strings.ToUpper(token), nil
+		c.HashToken = func(_ context.Context, token oauthprovider.Token) (string, error) {
+			return string(token.Kind) + ":" + strings.ToUpper(token.Value), nil
 		}
 	})
 	c := e.client(t)
@@ -1108,10 +1108,10 @@ func TestHashToken(t *testing.T) {
 
 func TestIDTokenClaims(t *testing.T) {
 	t.Parallel()
-	var input betterauthtest.Recorder[*oauthprovider.ClaimsInput]
+	var input betterauthtest.Recorder[oauthprovider.ClaimsInput]
 	var log logs
 	e := start(t, func(c *config) {
-		c.IDTokenClaims = func(ctx context.Context, in *oauthprovider.ClaimsInput) (map[string]any, error) {
+		c.IDTokenClaims = func(ctx context.Context, in oauthprovider.ClaimsInput) (map[string]any, error) {
 			_ = input.Record(ctx, in)
 			return map[string]any{
 				"given_name": "CustomFirst", "family_name": "CustomLast", "https://example.com/custom": "safe",
@@ -1161,7 +1161,7 @@ func TestResponseFields(t *testing.T) {
 	t.Parallel()
 	e := start(t, func(c *config) {
 		withScopes("service:read")(c)
-		c.ResponseFields = func(_ context.Context, in *oauthprovider.ResponseInput) (map[string]any, error) {
+		c.ResponseFields = func(_ context.Context, in oauthprovider.ResponseInput) (map[string]any, error) {
 			return map[string]any{"server_time": "2024-01-01", "grant": in.GrantType, "code": in.Code != nil, "access_token": "ignored", "token_type": "ignored", "scope": "ignored"}, nil
 		}
 	})
@@ -1179,7 +1179,7 @@ func TestLoopbackCodeExchange(t *testing.T) {
 	t.Parallel()
 	e := start(t, nil)
 	c := e.client(t, public, func(in *clientInput) {
-		in.ApplicationType, in.RedirectURIs = ptr("native"), []string{"http://127.0.0.1:3000/callback", "http://[::1]:3000/callback"}
+		in.ApplicationType, in.RedirectURIs = ptr(oauthprovider.ApplicationNative), []string{"http://127.0.0.1:3000/callback", "http://[::1]:3000/callback"}
 	})
 	for _, host := range []string{"127.0.0.1", "[::1]"} {
 		t.Run(host, func(t *testing.T) {

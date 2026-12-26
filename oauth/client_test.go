@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -77,7 +78,7 @@ func TestAuthorizationURL(t *testing.T) {
 		if endpoint == "" {
 			endpoint = "https://idp.example/authorize"
 		}
-		c := oauth.Client{ID: "client-123", AuthorizationEndpoint: endpoint}
+		c := oauth.Client{ID: "client-123", Endpoints: oauth.Endpoints{AuthorizationURL: endpoint}}
 		u, err := c.AuthorizationURL(req, opts)
 		if err != nil {
 			t.Fatal(err)
@@ -87,7 +88,7 @@ func TestAuthorizationURL(t *testing.T) {
 
 	t.Run("extra parameters", func(t *testing.T) {
 		req := request
-		req.Extra = url.Values{"identity_provider": {"Google"}, "hd": {"example.com"}}
+		req.Extra = netx.Params("hd", "example.com", "identity_provider", "Google")
 		q := build(t, "", req, nil).Query()
 		if q.Get("identity_provider") != "Google" || q.Get("hd") != "example.com" {
 			t.Errorf("query = %v", q)
@@ -103,7 +104,7 @@ func TestAuthorizationURL(t *testing.T) {
 	t.Run("reserved parameters", func(t *testing.T) {
 		req := request
 		req.Nonce = "server-nonce"
-		req.Extra = url.Values{"identity_provider": {"OktaSSO"}}
+		req.Extra = netx.Params("identity_provider", "OktaSSO")
 		for _, name := range oauth.ReservedAuthorizationParams() {
 			req.Extra.Set(name, "attacker")
 		}
@@ -123,10 +124,10 @@ func TestAuthorizationURL(t *testing.T) {
 	})
 	t.Run("defaults and fixed parameters", func(t *testing.T) {
 		req := request
-		req.Extra = url.Values{"a": {"caller"}, "b": {"caller"}}
+		req.Extra = netx.Params("a", "caller", "b", "caller")
 		q := build(t, "", req, &oauth.AuthorizationOptions{
-			Defaults: oauth.NewParams("a", "default", "c", "default"),
-			Fixed:    oauth.NewParams("b", "fixed"),
+			Defaults: netx.Params("a", "default", "c", "default"),
+			Fixed:    netx.Params("b", "fixed"),
 		}).Query()
 		if q.Get("a") != "caller" || q.Get("b") != "fixed" || q.Get("c") != "default" {
 			t.Errorf("query = %v", q)
@@ -136,12 +137,12 @@ func TestAuthorizationURL(t *testing.T) {
 		// Anybody can send them to the endpoint for sign-in.
 		const n = 200_000
 		req := request
-		req.Extra = url.Values{"a": {"caller"}}
+		req.Extra = netx.Params("a", "caller")
 		for i := range n {
-			req.Extra.Set("p"+strconv.Itoa(i), "x")
+			req.Extra.Add("p"+strconv.Itoa(i), "x")
 		}
 		begin := time.Now()
-		q := build(t, "", req, &oauth.AuthorizationOptions{Defaults: oauth.NewParams("a", "default")}).RawQuery
+		q := build(t, "", req, &oauth.AuthorizationOptions{Defaults: netx.Params("a", "default")}).RawQuery
 		if took := time.Since(begin); took > 10*time.Second || strings.Count(q, "&p") != n || !strings.Contains(q, "&a=caller&") || strings.Contains(q, "a=default") {
 			t.Errorf("%d parameters after %s", strings.Count(q, "="), took)
 		}
@@ -151,14 +152,14 @@ func TestAuthorizationURL(t *testing.T) {
 	for name, tt := range map[string]struct {
 		endpoint string
 		opts     *oauth.AuthorizationOptions
-		extra    url.Values
+		extra    netx.Query
 		prefix   string // of the raw query
 		next     string // must not follow the prefix
 	}{
 		"keeps the query text":             {endpoint: "?tenant=acme%20inc&value=~", prefix: "tenant=acme%20inc&value=~&"},
 		"keeps empty segments":             {endpoint: "?tenant=acme&&value=~&&prompt=login", opts: consent, prefix: "tenant=acme&&value=~&&", next: "&"},
 		"keeps a trailing empty segment":   {endpoint: "?prompt=login&", opts: consent, prefix: "&", next: "&"},
-		"replaces a question mark name":    {endpoint: "?tenant=acme&?", extra: url.Values{"?": {"new"}}, prefix: "tenant=acme&", next: "?"},
+		"replaces a question mark name":    {endpoint: "?tenant=acme&?", extra: netx.Params("?", "new"), prefix: "tenant=acme&", next: "?"},
 		"keeps a leading question mark":    {endpoint: "??state=stale", prefix: "?state=stale&"},
 		"replaces parameters it also sets": {endpoint: "?prompt=login&tenant=acme%20inc", opts: consent, prefix: "tenant=acme%20inc&"},
 	} {
@@ -181,11 +182,11 @@ func TestAuthorizationURL(t *testing.T) {
 	}
 
 	t.Run("errors", func(t *testing.T) {
-		c := oauth.Client{AuthorizationEndpoint: "https://idp.example/authorize"}
+		c := oauth.Client{Endpoints: oauth.Endpoints{AuthorizationURL: "https://idp.example/authorize"}}
 		if _, err := c.AuthorizationURL(request, nil); !errors.Is(err, oauth.ErrMissingClientID) {
 			t.Errorf("without client id: %v", err)
 		}
-		c = oauth.Client{ID: "id", AuthorizationEndpoint: "/authorize"}
+		c = oauth.Client{ID: "id", Endpoints: oauth.Endpoints{AuthorizationURL: "/authorize"}}
 		if _, err := c.AuthorizationURL(request, nil); err == nil {
 			t.Error("a relative endpoint was accepted")
 		}
@@ -197,8 +198,8 @@ func exchange(t *testing.T, c oauth.Client, opts *oauth.TokenOptions) (*http.Req
 	t.Helper()
 	s := respond(http.StatusOK, map[string]any{"access_token": "access"})
 	c.HTTPClient = s.client()
-	if c.TokenEndpoint == "" {
-		c.TokenEndpoint = testTokenEndpoint
+	if c.Endpoints.TokenURL == "" {
+		c.Endpoints.TokenURL = testTokenEndpoint
 	}
 	_, err := c.Exchange(t.Context(), oauth.CodeExchange{Code: "auth-code", RedirectURI: "https://rp.example/callback"}, opts)
 	if err != nil {
@@ -227,9 +228,9 @@ func TestClientAuthentication(t *testing.T) {
 		return form
 	}
 	assertion := oauth.PrivateKeyJWT(func(_ context.Context, r oauth.AssertionRequest) (string, error) {
-		return r.ClientID + "|" + r.TokenEndpoint + "|" + r.GrantType, nil
+		return r.ClientID + "|" + r.TokenURL + "|" + r.GrantType, nil
 	})
-	manual := &oauth.TokenOptions{Params: oauth.NewParams(
+	manual := &oauth.TokenOptions{Params: netx.Params(
 		"client_assertion", "manual", "client_assertion_type", oauth.ClientAssertionType)}
 	custom := func(params ...string) oauth.ClientAuth {
 		return oauth.ClientAuthFunc(func(_ context.Context, r *oauth.TokenRequest) error {
@@ -261,13 +262,13 @@ func TestClientAuthentication(t *testing.T) {
 		"basic without secret": {client: oauth.Client{ID: "id", Auth: oauth.AuthBasic}, failure: "requires a client secret"},
 		"basic with body secret": {
 			client:  oauth.Client{ID: "id", Secret: "s", Auth: oauth.AuthBasic},
-			opts:    &oauth.TokenOptions{Params: oauth.NewParams("client_secret", "x")},
+			opts:    &oauth.TokenOptions{Params: netx.Params("client_secret", "x")},
 			failure: "cannot be combined with client_secret body parameters",
 		},
 		"post without id": {client: oauth.Client{Secret: "s", Auth: oauth.AuthPost}, failure: "client_secret_post token endpoint authentication requires a client id"},
 		"post keeps the configured id": {
 			client: oauth.Client{ID: "id", Secret: "secret", Auth: oauth.AuthPost},
-			opts:   &oauth.TokenOptions{Params: oauth.NewParams("client_id", "injected")},
+			opts:   &oauth.TokenOptions{Params: netx.Params("client_id", "injected")},
 			form:   with("client_id", "id", "client_secret", "secret"),
 		},
 		"assertion": {
@@ -322,7 +323,7 @@ func TestClientAuthentication(t *testing.T) {
 		}
 	})
 	t.Run("client credentials need authentication", func(t *testing.T) {
-		c := oauth.Client{ID: "id", TokenEndpoint: testTokenEndpoint}
+		c := oauth.Client{ID: "id", Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}}
 		_, err := c.ClientCredentials(t.Context(), []string{"profile"}, nil)
 		wantError(t, err, "cannot be used with client_credentials grant")
 	})
@@ -360,7 +361,7 @@ func TestTokenRequestHeaders(t *testing.T) {
 	for name, send := range send {
 		t.Run(name+" keeps client authentication on top", func(t *testing.T) {
 			s := respond(http.StatusOK, map[string]any{"access_token": "access"})
-			c := &oauth.Client{ID: "id", Secret: "secret", Auth: oauth.AuthBasic, TokenEndpoint: testTokenEndpoint, HTTPClient: s.client()}
+			c := &oauth.Client{ID: "id", Secret: "secret", Auth: oauth.AuthBasic, Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, HTTPClient: s.client()}
 			opts := &oauth.TokenOptions{Header: http.Header{"x-custom-header": {"value"}, "authorization": {"spoofed"}}}
 			if err := send(c, opts); err != nil {
 				t.Fatal(err)
@@ -380,7 +381,7 @@ func TestTokenRequestHeaders(t *testing.T) {
 				r.Header.Set("authorization", "Custom hook")
 				return nil
 			})
-			c := &oauth.Client{ID: "id", Auth: auth, TokenEndpoint: testTokenEndpoint, HTTPClient: s.client()}
+			c := &oauth.Client{ID: "id", Auth: auth, Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, HTTPClient: s.client()}
 			if err := send(c, &oauth.TokenOptions{Header: http.Header{"Authorization": {"Bearer caller"}}}); err != nil {
 				t.Fatal(err)
 			}
@@ -396,7 +397,7 @@ func TestRefresh(t *testing.T) {
 	t.Parallel()
 	refresh := func(t *testing.T, body any, opts *oauth.TokenOptions) (*oauth.Tokens, *server, error) {
 		s := respond(http.StatusOK, body)
-		c := oauth.Client{ID: "id", Secret: "secret", TokenEndpoint: testTokenEndpoint, HTTPClient: s.client()}
+		c := oauth.Client{ID: "id", Secret: "secret", Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, HTTPClient: s.client()}
 		tokens, err := c.Refresh(t.Context(), "old-refresh", opts)
 		return tokens, s, err
 	}
@@ -466,7 +467,7 @@ func TestRefresh(t *testing.T) {
 		}
 	})
 	t.Run("extra parameters cannot replace the grant", func(t *testing.T) {
-		_, s, err := refresh(t, map[string]any{"access_token": "a"}, &oauth.TokenOptions{Params: oauth.NewParams(
+		_, s, err := refresh(t, map[string]any{"access_token": "a"}, &oauth.TokenOptions{Params: netx.Params(
 			"grant_type", "client_credentials", "refresh_token", "attacker", "audience", "https://api.example")})
 		if err != nil {
 			t.Fatal(err)
@@ -493,7 +494,7 @@ func TestClientCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := respond(http.StatusOK, tt.body)
-			c := oauth.Client{ID: "id", Secret: "secret", TokenEndpoint: testTokenEndpoint, HTTPClient: s.client()}
+			c := oauth.Client{ID: "id", Secret: "secret", Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, HTTPClient: s.client()}
 			tokens, err := c.ClientCredentials(t.Context(), []string{"read", "write"}, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -523,8 +524,8 @@ func TestScopes(t *testing.T) {
 		{nil, []string{}},
 		{map[string]any{"scope": "openid"}, []string{}},
 	} {
-		if got := oauth.ParseScope(tt.in); got == nil || !slices.Equal(got, tt.want) {
-			t.Errorf("ParseScope(%v) = %#v, want %#v", tt.in, got, tt.want)
+		if got := oauth.ParseTokens(map[string]any{"scope": tt.in}).Scopes; got == nil || !slices.Equal(got, tt.want) {
+			t.Errorf("the scopes of %v are %#v, want %#v", tt.in, got, tt.want)
 		}
 	}
 	got := oauth.MergeScopes("openid, email,,profile ", []string{"email", " offline_access ", "", "openid"})
@@ -566,12 +567,12 @@ func TestDefaultExpiry(t *testing.T) {
 
 func TestPlaceholderEmail(t *testing.T) {
 	t.Parallel()
-	got, err := oauth.PlaceholderEmail("t2_abc-1", "reddit")
+	got, err := netx.PlaceholderEmail("t2_abc-1", "reddit")
 	if err != nil || got != "t2_abc-1@reddit.placeholder.invalid" {
 		t.Errorf("got %q, %v", got, err)
 	}
 	for _, identifier := range []string{"", "a b", "a@b", ".a", "a..b", "a."} {
-		if got, err := oauth.PlaceholderEmail(identifier, "reddit"); err == nil {
+		if got, err := netx.PlaceholderEmail(identifier, "reddit"); err == nil {
 			t.Errorf("identifier %q gives %q", identifier, got)
 		}
 	}
@@ -593,7 +594,7 @@ func TestRedirectsAreRefused(t *testing.T) {
 		})
 		srv := httptest.NewServer(mux)
 		t.Cleanup(srv.Close)
-		c := oauth.Client{ID: "id", Secret: "secret", TokenEndpoint: srv.URL + "/redirect"}
+		c := oauth.Client{ID: "id", Secret: "secret", Endpoints: oauth.Endpoints{TokenURL: srv.URL + "/redirect"}}
 		for name, send := range map[string]func() error{
 			"exchange": func() error { _, err := c.Exchange(t.Context(), oauth.CodeExchange{}, nil); return err },
 			"refresh":  func() error { _, err := c.Refresh(t.Context(), "refresh", nil); return err },

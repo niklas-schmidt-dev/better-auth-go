@@ -60,23 +60,23 @@ type OpenIDMetadata struct {
 }
 
 // ServerMetadata returns the discovery document of RFC 8414 for a request.
-func (p *Plugin) ServerMetadata(ctx context.Context, r *betterauth.Request) (*ServerMetadata, error) {
+func (p *Plugin) ServerMetadata(ctx context.Context, r *betterauth.Request) (ServerMetadata, error) {
 	return p.metadata(ctx, r, p.isOpenID())
 }
 
 // OpenIDMetadata returns the document of OpenID Connect Discovery for a request.
-func (p *Plugin) OpenIDMetadata(ctx context.Context, r *betterauth.Request) (*ServerMetadata, error) {
+func (p *Plugin) OpenIDMetadata(ctx context.Context, r *betterauth.Request) (ServerMetadata, error) {
 	return p.metadata(ctx, r, true)
 }
 
 // metadata returns the discovery document of an OpenID provider or a plain
 // authorization server.
-func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID bool) (*ServerMetadata, error) {
+func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID bool) (ServerMetadata, error) {
 	c := &p.config
 	methods := c.Advertised.AuthMethods
 	for _, m := range methods {
 		if m != authNone && !slices.Contains(p.authMethods(), m) {
-			return nil, fmt.Errorf("oauthprovider: Advertised.AuthMethods lists %q, which nothing supports", m)
+			return ServerMetadata{}, fmt.Errorf("oauthprovider: Advertised.AuthMethods lists %q, which nothing supports", m)
 		}
 	}
 	if methods == nil {
@@ -92,7 +92,7 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 	if scopes == nil {
 		scopes = c.Scopes
 	}
-	m := &ServerMetadata{
+	m := ServerMetadata{
 		Issuer: p.issuer(r), AuthorizationEndpoint: endpointURL(r, pathAuthorize), TokenEndpoint: endpointURL(r, pathToken),
 		IntrospectionEndpoint: endpointURL(r, pathIntrospect), RevocationEndpoint: endpointURL(r, pathRevoke), Scopes: scopes,
 		ResponseTypes: []string{}, ResponseModes: []string{"query"}, GrantTypes: p.grantTypes(), AuthMethods: methods,
@@ -110,7 +110,7 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 	idAlgorithms := []jose.Algorithm{jose.HS256}
 	if !c.OpaqueTokens {
 		idAlgorithms = p.jwt.Algorithms()
-		keys := &p.jwt.Config().Keys
+		keys := p.jwt.Config().Keys
 		if m.JWKSURI = keys.RemoteURL; m.JWKSURI == "" {
 			m.JWKSURI = endpointURL(r, keys.Path)
 		}
@@ -125,7 +125,8 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 			m.SubjectTypes = append(m.SubjectTypes, subjectPairwise)
 		}
 	}
-	return m, p.extendMetadata(ctx, r, m)
+	err := p.extendMetadata(ctx, &m)
+	return m, err
 }
 
 var (
@@ -145,7 +146,7 @@ func jsonMembers(t reflect.Type) map[string]bool {
 
 // extendMetadata adds what extensions contribute. Members of the provider are
 // taken, also those that are absent, such as registration_endpoint.
-func (p *Plugin) extendMetadata(ctx context.Context, r *betterauth.Request, m *ServerMetadata) error {
+func (p *Plugin) extendMetadata(ctx context.Context, m *ServerMetadata) error {
 	if len(p.extensions) == 0 {
 		return nil
 	}
@@ -173,7 +174,7 @@ func (p *Plugin) extendMetadata(ctx context.Context, r *betterauth.Request, m *S
 				return err
 			}
 		}
-		more, err := e.Metadata(ctx, &MetadataInput{Request: r, OpenID: m.OpenIDMetadata != nil, Document: document})
+		more, err := e.Metadata(ctx, MetadataInput{OpenID: m.OpenIDMetadata != nil, Document: document})
 		if err != nil {
 			return err
 		}
@@ -192,13 +193,13 @@ func (p *Plugin) extendMetadata(ctx context.Context, r *betterauth.Request, m *S
 
 func (p *Plugin) isOpenID() bool { return slices.Contains(p.config.Scopes, scopeOpenID) }
 
-func (p *Plugin) serverConfig(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*ServerMetadata, error) {
+func (p *Plugin) serverConfig(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (ServerMetadata, error) {
 	return p.ServerMetadata(ctx, r)
 }
 
-func (p *Plugin) openIDConfig(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*ServerMetadata, error) {
+func (p *Plugin) openIDConfig(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (ServerMetadata, error) {
 	if !p.isOpenID() {
-		return nil, bare(http.StatusNotFound)
+		return ServerMetadata{}, bare(http.StatusNotFound)
 	}
 	return p.OpenIDMetadata(ctx, r)
 }
@@ -274,12 +275,12 @@ func MetadataResponse(method string, document func() (any, error)) (*betterauth.
 //
 // Use this handler to serve it elsewhere. A Cache-Control header that is already
 // set stays.
-func (p *Plugin) MetadataHandler() http.Handler { return p.metadataHandler(p.API.GetServerConfig) }
+func (p *Plugin) MetadataHandler() http.Handler { return p.metadataHandler(p.API.ServerMetadata) }
 
 // OpenIDHandler is [Plugin.MetadataHandler] for openid-configuration.
-func (p *Plugin) OpenIDHandler() http.Handler { return p.metadataHandler(p.API.GetOpenIDConfig) }
+func (p *Plugin) OpenIDHandler() http.Handler { return p.metadataHandler(p.API.OpenIDMetadata) }
 
-func (p *Plugin) metadataHandler(e *betterauth.Endpoint[betterauth.None, *ServerMetadata]) http.Handler {
+func (p *Plugin) metadataHandler(e *betterauth.Endpoint[betterauth.None, ServerMetadata]) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		res, err := MetadataResponse(req.Method, func() (any, error) {
 			return e.Call(req.Context(), betterauth.None{}, betterauth.WithRequest(req))

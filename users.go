@@ -59,6 +59,22 @@ func (s *Users) Validate(ctx context.Context, u *User, src ProvisioningSource) e
 	return refuse("validation_failed", "User validation failed").Because(err)
 }
 
+// Check asks plugins whether u may still act, for credentials that start no
+// session and therefore pass no hook of one: API keys, refresh tokens. A refusal is
+// an [*Error].
+func (s *Users) Check(ctx context.Context, u *User) error {
+	for _, f := range s.a.checkUser {
+		if err := f(ctx, u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// HasChecks reports whether [Users.Check] can refuse anybody. If not, a caller who only
+// knows the id of a user need not load the row.
+func (s *Users) HasChecks() bool { return len(s.a.checkUser) > 0 }
+
 // Create checks UserConfig.Validate and stores a user. It gets a new id unless
 // it brings one.
 func (s *Users) Create(ctx context.Context, u *User, src ProvisioningSource) error {
@@ -210,7 +226,12 @@ const (
 
 // ClaimEmail marks the address of u as verified after its owner has proved
 // control of it. If it was not verified before, whoever registered the user may
-// not be the owner, so all accounts and sessions from that time are removed.
+// not be the owner, so all accounts and sessions from that time are removed, and
+// plugins remove other credentials, see [Registry.OnClaim].
+//
+// These steps are no transaction, so that nobody can sign in with something that is
+// about to go. If one fails the address stays unverified and the next claim
+// continues.
 //
 // u is the user as it was found by the proved address. If the address has changed
 // since, the error is db.ErrNotFound.
@@ -253,6 +274,18 @@ func (s *Users) ClaimEmail(ctx context.Context, u *User) (*User, error) {
 	if err := s.a.Sessions.DeleteByUser(ctx, id); err != nil {
 		return nil, err
 	}
+	change := &Update[User]{Set: db.Patch{"emailVerified": true}, row: u}
+	for _, f := range s.a.onClaim {
+		if err := f(ctx, change); err != nil {
+			return nil, err
+		}
+	}
+	if len(s.a.onClaim) > 0 {
+		// What the plugins have removed may have started another one until now.
+		if err := s.a.Sessions.DeleteByUser(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	// The guard is for a user who changes the address at the same time.
-	return s.Update(ctx, id, db.Patch{"emailVerified": true}, db.Eq("email", email))
+	return s.Update(ctx, id, change.Set, db.Eq("email", email))
 }

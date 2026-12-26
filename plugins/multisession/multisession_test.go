@@ -280,10 +280,14 @@ func TestLostCache(t *testing.T) {
 	})
 }
 
-func TestInvalidConfig(t *testing.T) {
+func TestNoLimit(t *testing.T) {
 	t.Parallel()
-	_, err := betterauth.New(t.Context(), betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{multisession.New(multisession.Config{MaxSessions: -1})}})
-	if err == nil {
-		t.Error("a negative limit was accepted")
+	c := newServer(t, multisession.Config{MaxSessions: -1}).Client()
+	var tokens []string
+	for _, name := range strings.Split("abcdefg", "") {
+		tokens = append(tokens, signUp(t, c, betterauthtest.Credentials{Name: name, Email: name + "@example.com", Password: "password-1234"}))
+	}
+	if got := list(t, c); !same(got, tokens) {
+		t.Errorf("%d sessions, want %d", len(got), len(tokens))
 	}
 }

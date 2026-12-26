@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -31,11 +32,11 @@ func Facebook(c FacebookConfig) oauth.Provider {
 	s := spec{
 		id:   "facebook",
 		name: "Facebook",
-		endpoints: Endpoints{
-			Authorization: "https://www.facebook.com/v24.0/dialog/oauth",
-			Token:         "https://graph.facebook.com/v24.0/oauth/access_token",
-			UserInfo:      "https://graph.facebook.com/me",
-			Keys:          "https://limited.facebook.com/.well-known/oauth/openid/jwks/",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://www.facebook.com/v24.0/dialog/oauth",
+			TokenURL:         "https://graph.facebook.com/v24.0/oauth/access_token",
+			UserInfoURL:      "https://graph.facebook.com/me",
+			KeysURL:          "https://limited.facebook.com/.well-known/oauth/openid/jwks/",
 		},
 		scopes:   []string{"email", "public_profile"},
 		features: loginHint | needsSecret,
@@ -58,7 +59,7 @@ func Facebook(c FacebookConfig) oauth.Provider {
 		},
 	}
 	if c.ConfigID != "" {
-		s.authorize.Defaults = oauth.NewParams("config_id", c.ConfigID)
+		s.authorize.Defaults = netx.Params("config_id", c.ConfigID)
 	}
 	return build(c.Config, s)
 }
@@ -85,8 +86,8 @@ func facebookUser(ctx context.Context, p *provider, accessToken string) (string,
 	if p.cfg.ClientID == "" || p.cfg.ClientSecret == "" {
 		return "", noProfile(ErrMissingCredentials)
 	}
-	query := oauth.NewParams("input_token", accessToken, "access_token", p.cfg.ClientID+"|"+p.cfg.ClientSecret)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, facebookTokenInfo+"?"+query.Encode(), nil)
+	query := netx.Params("input_token", accessToken, "access_token", p.cfg.ClientID+"|"+p.cfg.ClientSecret)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, facebookTokenInfo+"?"+query.String(), nil)
 	if err != nil {
 		return "", err
 	}
@@ -112,8 +113,8 @@ func facebookProfile(ctx context.Context, p *provider, t *oauth.Tokens, extraFie
 		return &oauth.Profile{Name: raw.str("name"), Email: raw.str("email"), Image: raw.str("picture"), Raw: raw}, nil
 	}
 	fields := append([]string{"id", "name", "email", "picture"}, extraFields...)
-	query := oauth.NewParams("fields", strings.Join(fields, ","))
-	req, err := bearer(ctx, p.endpoints.UserInfo+"?"+query.Encode(), t)
+	query := netx.Params("fields", strings.Join(fields, ","))
+	req, err := bearer(ctx, p.endpoints.UserInfoURL+"?"+query.String(), t)
 	if err != nil {
 		return nil, err
 	}

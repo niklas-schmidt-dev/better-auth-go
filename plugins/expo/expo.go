@@ -45,7 +45,7 @@ type API struct {
 	AuthorizationProxy *betterauth.Endpoint[AuthorizationProxyInput, betterauth.None]
 }
 
-// Plugin is the Expo plugin.
+// Plugin is the Expo plugin. Create it with [New].
 type Plugin struct {
 	betterauth.Base
 	// API holds the endpoints, for calls from Go.
@@ -164,13 +164,20 @@ func stateOf(u *netx.URL) string {
 	return state
 }
 
-// AuthorizationProxyInput is the input of AuthorizationProxy.
+// AuthorizationProxyInput is the query of the page that the app opens in the
+// browser.
 type AuthorizationProxyInput struct {
 	// AuthorizationURL is where the server told the app to go.
 	AuthorizationURL string `query:"authorizationURL"`
 	// OAuthState is the state cookie the app got, if the server keeps state in
 	// cookies.
 	OAuthState string `query:"oauthState" check:"optional"`
+}
+
+// statePacker is a plugin that replaces the state parameter of flows.
+type statePacker interface {
+	betterauth.Plugin
+	FlowState(parameter string) (state string, ok bool)
 }
 
 var errInvalidURL = betterauth.StatusError(http.StatusBadRequest, "Invalid authorizationURL")
@@ -207,6 +214,13 @@ func (p *Plugin) authorizationProxy(ctx context.Context, r *betterauth.Request, 
 			return none, err
 		}
 		return none, next
+	}
+	// The oauth-proxy plugin packs the state for another server. The browser will
+	// be asked for the one inside when it comes back here.
+	if packed, ok := p.Auth().Plugin[statePacker](); ok {
+		if inner, ok := packed.FlowState(state); ok {
+			state = inner
+		}
 	}
 	// A signature would make a foreign state look like one of this server.
 	if known, err := p.valid(ctx, "auth-state:"+state); known == nil {

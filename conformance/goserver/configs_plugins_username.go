@@ -15,7 +15,7 @@ func init() {
 	name := regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 	register("username-rules", func(env *Environment) betterauth.Config {
 		c := withPlugins(env, username.New(username.Config{
-			MinLength: 5, MaxLength: 10, CaseSensitive: true, NoDisplayUsername: true, Immutable: true,
+			MinLength: 5, MaxLength: 10, CaseSensitive: true, DisableDisplayUsername: true, Immutable: true,
 			Validate: func(_ context.Context, s string) (bool, error) { return name.MatchString(s), nil },
 		}))
 		c.EmailPassword.RequireEmailVerification = true

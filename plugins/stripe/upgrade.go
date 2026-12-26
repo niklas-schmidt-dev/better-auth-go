@@ -136,45 +136,45 @@ type change struct {
 	autoSeats bool
 }
 
-func (p *Plugin) upgrade(ctx context.Context, r *betterauth.Request, in *UpgradeSubscriptionInput) (*UpgradeSubscriptionResult, error) {
+func (p *Plugin) upgrade(ctx context.Context, r *betterauth.Request, in *UpgradeSubscriptionInput) (UpgradeSubscriptionResult, error) {
 	c := &change{p: p, r: r, in: in, ref: subject(r)}
 	if p.config.Subscriptions.RequireEmailVerification && !c.ref.User.EmailVerified {
-		return nil, badRequest(ErrEmailVerificationRequired)
+		return UpgradeSubscriptionResult{}, badRequest(ErrEmailVerificationRequired)
 	}
 	plan, err := optional(p.Plan(ctx, in.Plan))
 	if err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
 	if c.plan = plan; plan == nil {
-		return nil, badRequest(ErrPlanNotFound)
+		return UpgradeSubscriptionResult{}, badRequest(ErrPlanNotFound)
 	}
 	if err := c.findSubscription(ctx); err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
 	live, item, err := c.findLive(ctx)
 	if err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
 	if err := c.findPrice(ctx); err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
 	c.autoSeats = plan.SeatPriceID != "" && c.ref.CustomerType == OrganizationCustomer
 	if c.autoSeats {
 		if c.seats, err = p.countMembers(ctx, c.ref.ID); err != nil {
-			return nil, err
+			return UpgradeSubscriptionResult{}, err
 		}
 	}
 	if c.alreadySubscribed(item) {
-		return nil, badRequest(ErrAlreadySubscribed)
+		return UpgradeSubscriptionResult{}, badRequest(ErrAlreadySubscribed)
 	}
 	if live == nil {
 		return c.checkout(ctx)
 	}
 	target, err := c.replacePlan(ctx, live, item)
 	if err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
-	return &UpgradeSubscriptionResult{RedirectResult: RedirectResult{URL: target, Redirect: !in.DisableRedirect}}, nil
+	return UpgradeSubscriptionResult{RedirectResult: RedirectResult{URL: target, Redirect: !in.DisableRedirect}}, nil
 }
 
 // findSubscription loads the local subscription to change and the customer.
@@ -532,35 +532,31 @@ func (c *change) confirm(ctx context.Context, live *stripeapi.Subscription, item
 }
 
 // checkout creates a payment page and the local subscription it is for.
-func (c *change) checkout(ctx context.Context) (*UpgradeSubscriptionResult, error) {
+func (c *change) checkout(ctx context.Context) (UpgradeSubscriptionResult, error) {
 	p := c.p
 	row, err := c.pending(ctx)
 	if err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
-	custom := &CheckoutParams{}
+	var custom CheckoutParams
 	if f := p.config.Subscriptions.CheckoutParams; f != nil {
-		more, err := f(ctx, Checkout{User: c.ref.User, Session: c.ref.Session, Plan: c.plan, Subscription: row})
-		if err != nil {
-			return nil, err
-		}
-		if more != nil {
-			custom = more
+		if custom, err = f(ctx, Checkout{User: c.ref.User, Session: c.ref.Session, Plan: c.plan, Subscription: row}); err != nil {
+			return UpgradeSubscriptionResult{}, err
 		}
 	}
 	trialed, err := p.hasTrialed(ctx, c.ref.ID)
 	if err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
 	params, err := c.checkoutParams(row, custom.Params, !trialed)
 	if err != nil {
-		return nil, err
+		return UpgradeSubscriptionResult{}, err
 	}
 	session, err := p.client.Post[stripeapi.CheckoutSession](ctx, stripeapi.Path("checkout", "sessions"), params, custom.Options)
 	if err != nil {
-		return nil, refusal(err)
+		return UpgradeSubscriptionResult{}, refusal(err)
 	}
-	return &UpgradeSubscriptionResult{RedirectResult{URL: session.URL, Redirect: !c.in.DisableRedirect}, session}, nil
+	return UpgradeSubscriptionResult{RedirectResult{URL: session.URL, Redirect: !c.in.DisableRedirect}, session}, nil
 }
 
 // pending returns the local subscription the customer is about to pay for.

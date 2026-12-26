@@ -1,11 +1,11 @@
 package apikey
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"slices"
-	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
@@ -17,28 +17,28 @@ import (
 func (p *Plugin) addEndpoints() {
 	get, post := []string{http.MethodGet}, []string{http.MethodPost}
 	signedIn := []betterauth.Middleware{betterauth.NeedSession}
-	p.API.CreateKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Create = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createApiKey", Methods: post, Path: "/api-key/create",
 		Doc: betterauth.Doc{Description: "Create a new API key for a user"},
 	}, p.createKey)
-	p.API.VerifyKey = betterauth.NewEndpoint(betterauth.Spec{Name: "verifyApiKey", Methods: post}, p.verifyKey)
-	p.API.GetKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Verify = betterauth.NewEndpoint(betterauth.Spec{Name: "verifyApiKey", Methods: post}, p.verifyKey)
+	p.API.Get = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getApiKey", Methods: get, Path: "/api-key/get", Use: signedIn,
 		Doc: betterauth.Doc{Description: "Retrieve an existing API key by ID"},
 	}, p.getKey)
-	p.API.UpdateKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Update = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updateApiKey", Methods: post, Path: "/api-key/update",
 		Doc: betterauth.Doc{Description: "Update an existing API key by ID"},
 	}, p.updateKey)
-	p.API.DeleteKey = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Delete = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deleteApiKey", Methods: post, Path: "/api-key/delete", Use: signedIn,
 		Doc: betterauth.Doc{Description: "Delete an existing API key"},
 	}, p.deleteKey)
-	p.API.ListKeys = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.List = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listApiKeys", Methods: get, Path: "/api-key/list", Use: signedIn,
 		Doc: betterauth.Doc{Description: "List all API keys for the authenticated user or for a specific organization"},
 	}, p.listKeys)
-	p.API.DeleteExpiredKeys = betterauth.NewEndpoint(betterauth.Spec{Name: "deleteAllExpiredApiKeys", Methods: post}, p.deleteExpired)
+	p.API.DeleteExpired = betterauth.NewEndpoint(betterauth.Spec{Name: "deleteAllExpiredApiKeys", Methods: post}, p.deleteExpired)
 }
 
 // CreateInput describes a new key. Clients may not set the fields marked with
@@ -79,51 +79,46 @@ func fromOutside(r *betterauth.Request) bool { return !r.Trusted() }
 // given reports whether the body has a member, also if it is empty.
 func given(r *betterauth.Request, name string) bool { _, ok := r.Body()[name]; return ok }
 
-func seconds(n float64) time.Duration {
-	const century = 100 * 365 * 24 * time.Hour
-	return time.Duration(max(0, min(n/century.Seconds(), 1)) * float64(century))
-}
-
 func badRequest(e *betterauth.Error) error { return e.WithStatus(http.StatusBadRequest) }
 
-func (p *Plugin) createKey(ctx context.Context, r *betterauth.Request, in *CreateInput) (*CreatedKey, error) {
+func (p *Plugin) createKey(ctx context.Context, r *betterauth.Request, in *CreateInput) (CreatedKey, error) {
 	c, err := p.resolve(ctx, in.ConfigID)
 	if err != nil {
-		return nil, err
+		return CreatedKey{}, err
 	}
 	// A key outlives the session, so one that was revoked must not create it.
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{DisableCookieCache: true})
 	if err != nil {
-		return nil, err
+		return CreatedKey{}, err
 	}
 	if fromOutside(r) && (in.Remaining != nil || in.RefillAmount != nil || in.RefillInterval != nil || in.RateLimitMax != nil ||
 		in.RateLimitTimeWindow != nil || in.RateLimitEnabled != nil || in.Permissions != nil) {
-		return nil, badRequest(ErrServerOnlyProperty)
+		return CreatedKey{}, badRequest(ErrServerOnlyProperty)
 	}
 	owner, err := p.ownerOfNew(ctx, r, c, session, in)
 	if err != nil {
-		return nil, err
+		return CreatedKey{}, err
 	}
 	if err := c.checkNew(in); err != nil {
-		return nil, err
+		return CreatedKey{}, err
 	}
 	p.clean(ctx)
 
-	prefix := in.Prefix
-	def(&prefix, c.Prefix)
-	key, err := c.Generate(ctx, c.KeyLength, prefix)
+	prefix := cmp.Or(in.Prefix, c.Prefix)
+	key, err := c.GenerateKey(ctx, prefix)
 	if err != nil {
-		return nil, err
+		return CreatedKey{}, err
 	}
-	t := now()
+	hash, err := c.Storage.Seal(ctx, p.Auth().Keys(), key)
+	if err != nil {
+		return CreatedKey{}, err
+	}
+	t := js.Now()
 	k := &Key{
-		ConfigID: c.ID, ReferenceID: owner, Hash: key, Enabled: true, CreatedAt: t, UpdatedAt: t,
+		ConfigID: c.ID, ReferenceID: owner, Hash: hash, Enabled: true, CreatedAt: t, UpdatedAt: t,
 		Remaining: in.Remaining, RefillAmount: in.RefillAmount, RefillInterval: in.RefillInterval,
-		RateLimitEnabled: !c.RateLimit.Disabled, RateLimitMax: in.RateLimitMax, RateLimitTimeWindow: in.RateLimitTimeWindow,
+		RateLimitEnabled: !c.unlimited, RateLimitMax: in.RateLimitMax, RateLimitTimeWindow: in.RateLimitTimeWindow,
 		Permissions: Permissions(in.Permissions), Extra: db.Defaults(p.extra),
-	}
-	if !c.DisableHashing {
-		k.Hash = hash(key)
 	}
 	if given(r, "name") {
 		k.Name = &in.Name
@@ -131,11 +126,11 @@ func (p *Plugin) createKey(ctx context.Context, r *betterauth.Request, in *Creat
 	if prefix != "" {
 		k.Prefix = &prefix
 	}
-	if !c.DisableStart {
+	if c.StartLength > 0 {
 		k.Start = new(key[:min(c.StartLength, len(key))])
 	}
 	if in.ExpiresIn != 0 {
-		k.ExpiresAt = new(t.Add(seconds(in.ExpiresIn)))
+		k.ExpiresAt = new(t.Add(js.Seconds(in.ExpiresIn)))
 	} else if c.ExpiresIn != 0 {
 		k.ExpiresAt = new(t.Add(c.ExpiresIn))
 	}
@@ -156,15 +151,15 @@ func (p *Plugin) createKey(ctx context.Context, r *betterauth.Request, in *Creat
 		if c.PermissionsFunc != nil {
 			granted, err := c.PermissionsFunc(ctx, owner)
 			if err != nil {
-				return nil, err
+				return CreatedKey{}, err
 			}
 			k.Permissions = Permissions(granted)
 		}
 	}
 	if err := p.create(ctx, c, k); err != nil {
-		return nil, err
+		return CreatedKey{}, err
 	}
-	out := &CreatedKey{Key: *p.public(k), Secret: key}
+	out := CreatedKey{Key: *p.public(k), Secret: key}
 	out.Metadata = in.Metadata
 	return out, nil
 }
@@ -299,13 +294,13 @@ type GetInput struct {
 	ID       string `query:"id" doc:"The id of the Api Key"`
 }
 
-func (p *Plugin) getKey(ctx context.Context, r *betterauth.Request, in *GetInput) (*Key, error) {
+func (p *Plugin) getKey(ctx context.Context, r *betterauth.Request, in *GetInput) (Key, error) {
 	k, _, err := p.managed(ctx, in.ConfigID, in.ID, r.Session().User.ID, KeyRead)
 	if err != nil {
-		return nil, err
+		return Key{}, err
 	}
 	p.clean(ctx)
-	return p.public(k), nil
+	return *p.public(k), nil
 }
 
 // UpdateInput holds new values for a key. Clients may not set the fields marked
@@ -332,57 +327,42 @@ type UpdateInput struct {
 	Permissions         opt.Value[access.Statements] `json:"permissions" doc:"Update the permissions on the API Key. server-only."`
 }
 
-func (p *Plugin) updateKey(ctx context.Context, r *betterauth.Request, in *UpdateInput) (*Key, error) {
+func (p *Plugin) updateKey(ctx context.Context, r *betterauth.Request, in *UpdateInput) (Key, error) {
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{DisableCookieCache: true})
 	if err != nil {
-		return nil, err
+		return Key{}, err
 	}
 	user := in.UserID
 	if session != nil {
 		user = session.User.ID
 	}
 	if user == "" || session == nil && fromOutside(r) || in.UserID != "" && in.UserID != user {
-		return nil, unauthorized(ErrUnauthorizedSession)
+		return Key{}, unauthorized(ErrUnauthorizedSession)
 	}
 	if fromOutside(r) && (in.RefillAmount != nil || in.RefillInterval != nil || in.RateLimitMax != nil || in.RateLimitTimeWindow != nil ||
 		in.RateLimitEnabled != nil || in.Remaining != nil || in.Permissions.Present()) {
-		return nil, badRequest(ErrServerOnlyProperty)
+		return Key{}, badRequest(ErrServerOnlyProperty)
 	}
 	k, c, err := p.managed(ctx, in.ConfigID, in.KeyID, user, KeyUpdate)
 	if err != nil {
-		return nil, err
+		return Key{}, err
 	}
-	changes, err := c.changes(in)
+	set, err := c.changes(in)
 	if err != nil {
-		return nil, err
+		return Key{}, err
 	}
-	if len(changes) == 0 {
-		return nil, badRequest(ErrNoValuesToUpdate)
+	if len(set) == 0 {
+		return Key{}, badRequest(ErrNoValuesToUpdate)
 	}
-	set := db.Patch{}
-	for _, change := range changes {
-		set[change.column] = change.value
-	}
-	updated, err := p.change(ctx, c, k.ID, set, func(k *Key) {
-		for _, change := range changes {
-			change.apply(k)
-		}
-	})
+	updated, err := p.change(ctx, c, k.ID, set)
 	if errors.Is(err, db.ErrNotFound) { // deleted in the meantime
-		return nil, ErrKeyNotFound.WithStatus(http.StatusNotFound)
+		return Key{}, ErrKeyNotFound.WithStatus(http.StatusNotFound)
 	}
 	if err != nil {
-		return nil, err
+		return Key{}, err
 	}
 	p.clean(ctx)
-	return p.public(updated), nil
-}
-
-// change is a new value of one column, for a row and for a Key.
-type change struct {
-	column string
-	value  any
-	apply  func(k *Key)
+	return *p.public(updated), nil
 }
 
 // noPermissions is stored as the JSON null, unlike in a key that never had any.
@@ -392,66 +372,62 @@ type jsonNull struct{}
 
 func (jsonNull) MarshalJSON() ([]byte, error) { return []byte("null"), nil }
 
-func (c *configuration) changes(in *UpdateInput) ([]change, error) {
-	var list []change
-	add := func(column string, value any, apply func(k *Key)) { list = append(list, change{column, value, apply}) }
+// changes returns the new values by column.
+func (c *configuration) changes(in *UpdateInput) (db.Patch, error) {
+	set := db.Patch{}
 	if in.Name != nil {
 		if err := c.checkName(*in.Name); err != nil {
 			return nil, err
 		}
-		add("name", *in.Name, func(k *Key) { k.Name = in.Name })
+		set["name"] = *in.Name
 	}
 	if in.Enabled != nil {
-		add("enabled", *in.Enabled, func(k *Key) { k.Enabled = *in.Enabled })
+		set["enabled"] = *in.Enabled
 	}
 	if in.ExpiresIn.Present() {
 		if c.DisableCustomExpiry {
 			return nil, badRequest(ErrCustomExpirationDisabled)
 		}
-		var at *time.Time
+		set["expiresAt"] = nil
 		if expiresIn, ok := in.ExpiresIn.Get(); ok {
 			if err := c.checkExpiry(expiresIn); err != nil {
 				return nil, err
 			}
-			at = new(now().Add(seconds(expiresIn)))
+			set["expiresAt"] = js.Now().Add(js.Seconds(expiresIn))
 		}
-		add("expiresAt", at, func(k *Key) { k.ExpiresAt = at })
 	}
 	if in.Metadata.Present() && c.EnableMetadata {
 		metadata := in.Metadata.Any()
 		if !isObject(metadata) {
 			return nil, badRequest(ErrInvalidMetadata)
 		}
-		add("metadata", metadata, func(k *Key) { k.Metadata = metadata })
+		set["metadata"] = metadata
 	}
 	if in.Remaining != nil {
-		add("remaining", *in.Remaining, func(k *Key) { k.Remaining = in.Remaining })
+		set["remaining"] = *in.Remaining
 	}
 	if err := checkRefill(in.RefillAmount != nil, in.RefillInterval != nil); err != nil {
 		return nil, err
 	}
 	if in.RefillAmount != nil {
-		add("refillAmount", *in.RefillAmount, func(k *Key) { k.RefillAmount = in.RefillAmount })
-		add("refillInterval", *in.RefillInterval, func(k *Key) { k.RefillInterval = in.RefillInterval })
+		set["refillAmount"], set["refillInterval"] = *in.RefillAmount, *in.RefillInterval
 	}
 	if in.RateLimitEnabled != nil {
-		add("rateLimitEnabled", *in.RateLimitEnabled, func(k *Key) { k.RateLimitEnabled = *in.RateLimitEnabled })
+		set["rateLimitEnabled"] = *in.RateLimitEnabled
 	}
 	if in.RateLimitTimeWindow != nil {
-		add("rateLimitTimeWindow", *in.RateLimitTimeWindow, func(k *Key) { k.RateLimitTimeWindow = in.RateLimitTimeWindow })
+		set["rateLimitTimeWindow"] = *in.RateLimitTimeWindow
 	}
 	if in.RateLimitMax != nil {
-		add("rateLimitMax", *in.RateLimitMax, func(k *Key) { k.RateLimitMax = in.RateLimitMax })
+		set["rateLimitMax"] = *in.RateLimitMax
 	}
 	if in.Permissions.Present() {
-		granted, ok := in.Permissions.Get()
-		value := any(noPermissions)
-		if ok {
-			value = granted
+		set["permissions"] = noPermissions
+		if granted, ok := in.Permissions.Get(); ok {
+			set["permissions"] = granted
 		}
-		add("permissions", value, func(k *Key) { k.Permissions = Permissions(granted) })
 	}
-	return list, nil
+	return set, nil
 }
 
 // DeleteInput names a key.
@@ -497,11 +473,11 @@ type ListResult struct {
 	Offset *int  `json:"offset,omitzero" doc:"The offset used for pagination"`
 }
 
-func (p *Plugin) listKeys(ctx context.Context, r *betterauth.Request, in *ListInput) (*ListResult, error) {
+func (p *Plugin) listKeys(ctx context.Context, r *betterauth.Request, in *ListInput) (ListResult, error) {
 	owner, kind := r.Session().User.ID, OwnerUser
 	if in.OrganizationID != "" {
 		if err := p.authorize(ctx, in.OrganizationID, owner, KeyRead); err != nil {
-			return nil, err
+			return ListResult{}, err
 		}
 		owner, kind = in.OrganizationID, OwnerOrganization
 	}
@@ -509,7 +485,7 @@ func (p *Plugin) listKeys(ctx context.Context, r *betterauth.Request, in *ListIn
 	if in.ConfigID != "" {
 		c, err := p.resolve(ctx, in.ConfigID)
 		if err != nil {
-			return nil, err
+			return ListResult{}, err
 		}
 		stores = []*configuration{c}
 	}
@@ -522,7 +498,7 @@ func (p *Plugin) listKeys(ctx context.Context, r *betterauth.Request, in *ListIn
 		}
 	}
 	if err := parallel(ctx, work...); err != nil {
-		return nil, err
+		return ListResult{}, err
 	}
 	keys := []Key{}
 	seen := map[string]bool{}
@@ -537,7 +513,7 @@ func (p *Plugin) listKeys(ctx context.Context, r *betterauth.Request, in *ListIn
 		seen[k.ID] = true
 		keys = append(keys, *p.public(&k))
 	}
-	res := &ListResult{Total: len(keys), Limit: in.Limit, Offset: in.Offset}
+	res := ListResult{Total: len(keys), Limit: in.Limit, Offset: in.Offset}
 	if in.Offset != nil {
 		keys = keys[min(*in.Offset, len(keys)):]
 	}
@@ -553,7 +529,9 @@ func (p *Plugin) listKeys(ctx context.Context, r *betterauth.Request, in *ListIn
 func (p *Plugin) stores() []*configuration {
 	var list []*configuration
 	for _, c := range p.all {
-		if !slices.ContainsFunc(list, func(o *configuration) bool { return o.Storage == c.Storage && o.Store == c.Store }) {
+		if !slices.ContainsFunc(list, func(o *configuration) bool {
+			return o.Location == c.Location && o.SecondaryStorage == c.SecondaryStorage
+		}) {
 			list = append(list, c)
 		}
 	}

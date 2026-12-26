@@ -1,12 +1,15 @@
 package admin
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/listing"
 )
 
 // ListUsersInput selects users. Search and Filter apply together.
@@ -36,45 +39,45 @@ type ListUsersResult struct {
 	Offset int                     `json:"offset,omitzero"`
 }
 
-func (p *Plugin) listUsers(ctx context.Context, r *betterauth.Request, in *ListUsersInput) (*ListUsersResult, error) {
+func (p *Plugin) listUsers(ctx context.Context, r *betterauth.Request, in *ListUsersInput) (ListUsersResult, error) {
 	if err := p.require(r, UserList, ErrNotAllowedToListUsers); err != nil {
-		return nil, err
+		return ListUsersResult{}, err
 	}
 	res, err := p.findUsers(ctx, in)
 	if err != nil {
 		// Clients expect an empty list, also for a column that does not exist.
 		p.Auth().Logger().WarnContext(ctx, "failed to list users", "error", err)
-		return &ListUsersResult{Users: []betterauth.PublicUser{}}, nil
+		return ListUsersResult{Users: []betterauth.PublicUser{}}, nil
 	}
 	return res, nil
 }
 
-func (p *Plugin) findUsers(ctx context.Context, in *ListUsersInput) (*ListUsersResult, error) {
+func (p *Plugin) findUsers(ctx context.Context, in *ListUsersInput) (ListUsersResult, error) {
 	var where []db.Query
 	if in.SearchValue != "" {
-		q, err := p.condition(or(in.SearchField, "email"), or(in.SearchOperator, "contains"), in.SearchValue)
+		q, err := p.condition(cmp.Or(in.SearchField, "email"), cmp.Or(in.SearchOperator, "contains"), in.SearchValue)
 		if err != nil {
-			return nil, err
+			return ListUsersResult{}, err
 		}
 		where = append(where, q)
 	}
 	if in.FilterValue != nil {
-		q, err := p.condition(or(in.FilterField, "email"), or(in.FilterOperator, "eq"), in.FilterValue)
+		q, err := p.condition(cmp.Or(in.FilterField, "email"), cmp.Or(in.FilterOperator, "eq"), in.FilterValue)
 		if err != nil {
-			return nil, err
+			return ListUsersResult{}, err
 		}
 		where = append(where, q)
 	}
 	total, err := p.Auth().DB().Count[betterauth.User](ctx, where...)
 	if err != nil {
-		return nil, err
+		return ListUsersResult{}, err
 	}
 	if in.SortBy != "" {
-		order := db.OrderBy
-		if in.SortDirection == "desc" {
-			order = db.OrderByDesc
+		c, err := p.column(in.SortBy)
+		if err != nil {
+			return ListUsersResult{}, err
 		}
-		where = append(where, order(p.columnName(in.SortBy)))
+		where = append(where, listing.Sort(c, in.SortDirection))
 	}
 	if in.Limit != 0 {
 		where = append(where, db.Limit(int(in.Limit)))
@@ -84,63 +87,40 @@ func (p *Plugin) findUsers(ctx context.Context, in *ListUsersInput) (*ListUsersR
 	}
 	users, err := p.Auth().DB().Find[betterauth.User](ctx, where...)
 	if err != nil {
-		return nil, err
+		return ListUsersResult{}, err
 	}
-	res := &ListUsersResult{Users: make([]betterauth.PublicUser, len(users)), Total: total, Limit: int(in.Limit), Offset: int(in.Offset)}
+	res := ListUsersResult{Users: make([]betterauth.PublicUser, len(users)), Total: total, Limit: int(in.Limit), Offset: int(in.Offset)}
 	for i := range users {
 		res.Users[i] = *p.Auth().PublicUser(&users[i])
 	}
 	return res, nil
 }
 
-func or(s, fallback string) string {
-	if s == "" {
-		return fallback
-	}
-	return s
-}
-
-// column returns the column with a logical or physical name, or nil.
-func (p *Plugin) column(name string) *db.Column {
+// column returns the column with a logical or physical name. A hidden one is not
+// known to clients, so it does not exist here either.
+func (p *Plugin) column(name string) (*db.Column, error) {
 	if name == "_id" {
 		name = "id"
 	}
-	for _, c := range p.columns {
-		if c.Name == name {
-			return c
+	c := listing.Column(p.columns, name)
+	if c == nil {
+		if i := slices.IndexFunc(p.columns, func(c *db.Column) bool { return c.Physical() == name && !c.Hidden }); i >= 0 {
+			c = p.columns[i]
 		}
 	}
-	for _, c := range p.columns {
-		if c.Physical() == name {
-			return c
-		}
+	if c == nil {
+		return nil, &db.ColumnError{Table: "user", Column: name, Err: db.ErrUnknownColumn}
 	}
-	return nil
-}
-
-func (p *Plugin) columnName(name string) string {
-	if c := p.column(name); c != nil {
-		return c.Name
-	}
-	return name // which the query refuses
-}
-
-var operators = map[string]db.Op{
-	"eq": db.OpEq, "ne": db.OpNe, "lt": db.OpLt, "lte": db.OpLte, "gt": db.OpGt, "gte": db.OpGte, "in": db.OpIn, "not_in": db.OpNotIn,
-	"contains": db.OpContains, "starts_with": db.OpHasPrefix, "ends_with": db.OpHasSuffix,
+	return c, nil
 }
 
 func (p *Plugin) condition(field, operator string, value any) (db.Query, error) {
-	c := p.column(field)
-	if c == nil {
-		return db.Query{}, &db.ColumnError{Table: "user", Column: field, Err: db.ErrUnknownColumn}
+	c, err := p.column(field)
+	if err != nil {
+		return db.Query{}, err
 	}
 	if text, ok := value.(string); ok && c.Kind == db.KindBool {
 		value = strings.TrimSpace(text) == "true"
 	}
-	op := operators[operator]
-	if _, list := value.([]any); op == db.OpNotIn && !list {
-		value = []any{value}
-	}
-	return db.Compare(op, c.Name, value), nil
+	return listing.Compare(c, operator, value), nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // recordingKV counts calls by entry, and can be slow or fail.
@@ -92,12 +93,12 @@ func (e *commandError) Error() string { return e.error.Error() + ": " + strings.
 
 func TestSecondaryStorageFormat(t *testing.T) {
 	t.Parallel()
-	for name, storage := range map[string]apikey.Storage{"secondary": apikey.SecondaryStorage, "both": apikey.DatabaseAndSecondaryStorage} {
+	for name, storage := range map[string]apikey.Location{"secondary": apikey.InSecondaryStorage, "both": apikey.InBoth} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			kv := db.NewMemoryKV()
 			// The storage of the server is used unless the plugin has its own.
-			s := newSite(t, apikey.Config{Storage: storage, EnableMetadata: true}, func(c *betterauth.Config) { c.SecondaryStorage = kv })
+			s := newSite(t, apikey.Config{Location: storage, EnableMetadata: true}, func(c *betterauth.Config) { c.SecondaryStorage = kv })
 			k := s.create(t, apikey.CreateInput{Name: "ci", Metadata: body{"plan": "premium"}, Permissions: access.Statements{"files": {"read"}}})
 			for _, entry := range []string{"api-key:" + hashOf(k.Secret), "api-key:by-id:" + k.ID} {
 				text, ok, err := kv.Get(t.Context(), entry)
@@ -142,7 +143,7 @@ func TestSecondaryStorageOnly(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		kv := &recordingKV{MemoryKV: db.NewMemoryKV(), delay: 20 * time.Millisecond}
-		s := newSite(t, apikey.Config{Storage: apikey.SecondaryStorage, Store: kv})
+		s := newSite(t, apikey.Config{Location: apikey.InSecondaryStorage, SecondaryStorage: kv})
 		// Writers of the list do not lose each other's keys.
 		var wg sync.WaitGroup
 		ids := make([]string, 5)
@@ -183,7 +184,7 @@ func TestFallbackToDatabase(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		kv := &recordingKV{MemoryKV: db.NewMemoryKV(), delay: 20 * time.Millisecond}
-		s := newSite(t, apikey.Config{Storage: apikey.DatabaseAndSecondaryStorage, Store: kv})
+		s := newSite(t, apikey.Config{Location: apikey.InBoth, SecondaryStorage: kv})
 		list := "api-key:by-ref:" + s.userID
 
 		// Keys of an earlier configuration are only in the database.
@@ -250,7 +251,7 @@ func TestFallbackToDatabase(t *testing.T) {
 func TestEvictedCopy(t *testing.T) {
 	t.Parallel()
 	kv := db.NewMemoryKV()
-	s := newSite(t, apikey.Config{Storage: apikey.DatabaseAndSecondaryStorage, Store: kv})
+	s := newSite(t, apikey.Config{Location: apikey.InBoth, SecondaryStorage: kv})
 	k := s.create(t, apikey.CreateInput{Remaining: new(int64(1))})
 	stale, _, _ := kv.Get(t.Context(), "api-key:"+hashOf(k.Secret))
 	if got := s.mustVerify(t, k.Secret); *got.Remaining != 0 {
@@ -274,7 +275,7 @@ func TestEvictedCopy(t *testing.T) {
 func TestMalformedEntries(t *testing.T) {
 	t.Parallel()
 	kv := db.NewMemoryKV()
-	s := newSite(t, apikey.Config{Storage: apikey.SecondaryStorage, Store: kv})
+	s := newSite(t, apikey.Config{Location: apikey.InSecondaryStorage, SecondaryStorage: kv})
 	for entry, text := range map[string]string{"api-key:by-id:x": "{", "api-key:by-id:y": `{"id":""}`, "api-key:" + hashOf("key"): `[]`, "api-key:by-ref:" + s.userID: "x"} {
 		if err := kv.Set(t.Context(), entry, text, 0); err != nil {
 			t.Fatal(err)
@@ -295,7 +296,7 @@ func TestStoreErrorsHideTheKey(t *testing.T) {
 	t.Parallel()
 	kv := &recordingKV{MemoryKV: db.NewMemoryKV()}
 	var log bytes.Buffer
-	s := newSite(t, apikey.Config{Storage: apikey.SecondaryStorage, Store: kv, DisableHashing: true}, func(c *betterauth.Config) {
+	s := newSite(t, apikey.Config{Location: apikey.InSecondaryStorage, SecondaryStorage: kv, Storage: secret.Plain}, func(c *betterauth.Config) {
 		c.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	})
 	k := s.create(t, apikey.CreateInput{})
@@ -303,7 +304,7 @@ func TestStoreErrorsHideTheKey(t *testing.T) {
 	if _, err := s.verify(t, k.Secret); !errors.Is(err, kv.fail) || strings.Contains(err.Error(), k.Secret) {
 		t.Errorf("%v", err)
 	}
-	res, err := s.keys.API.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: k.Secret})
+	res, err := s.keys.API.Verify.Call(t.Context(), apikey.VerifyInput{Key: k.Secret})
 	if err != nil || res.Valid || res.Error.Code != "INVALID_API_KEY" {
 		t.Errorf("%+v, %v", res, err)
 	}

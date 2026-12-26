@@ -18,7 +18,7 @@ import (
 //		Expect: jose.Expect{Audiences: []string{"https://api.example.com"}},
 //		Scopes: []string{"files:read"},
 //	})
-//	mux.Handle("/files/", verifier.Middleware(files))
+//	mux.Handle("/files/", verifier.RequireToken(files))
 //
 // The audience, which is the identifier of the resource, is required. What is
 // left out comes from the provider: the issuer, the signing keys without a

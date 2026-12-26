@@ -16,15 +16,18 @@
 //		Scopes: []string{"files:read"},
 //	})
 //	...
-//	http.Handle("/files/", verifier.Middleware(files))
+//	http.Handle("/files/", verifier.RequireToken(files))
 package oauth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // ErrNoProfile is matched by errors of [Provider.Profile] when the provider did
@@ -98,24 +101,56 @@ type EndSessionURLer interface {
 	EndSessionURL(ctx context.Context, req EndSessionRequest) (*url.URL, error)
 }
 
+// Endpoints are the URLs of an identity provider.
+type Endpoints struct {
+	AuthorizationURL string
+	TokenURL         string
+	UserInfoURL      string
+	// KeysURL is that of the JSON Web Key Set for ID tokens.
+	KeysURL string
+	// EndSessionURL is where a user signs out at the provider.
+	EndSessionURL string
+}
+
+// Or returns e with its empty fields filled from fallback.
+func (e Endpoints) Or(fallback Endpoints) Endpoints {
+	return Endpoints{
+		AuthorizationURL: cmp.Or(e.AuthorizationURL, fallback.AuthorizationURL),
+		TokenURL:         cmp.Or(e.TokenURL, fallback.TokenURL),
+		UserInfoURL:      cmp.Or(e.UserInfoURL, fallback.UserInfoURL),
+		KeysURL:          cmp.Or(e.KeysURL, fallback.KeysURL),
+		EndSessionURL:    cmp.Or(e.EndSessionURL, fallback.EndSessionURL),
+	}
+}
+
+// AuthorizationRequest is one attempt to sign in, see [Provider.AuthorizationURL].
 type AuthorizationRequest struct {
-	State        string
+	State string
+	// CodeVerifier is the PKCE secret. The URL gets its challenge.
 	CodeVerifier string
 	RedirectURI  string
-	Scopes       []string
-	Display      string
-	LoginHint    string
-	Nonce        string
-	Extra        url.Values
+	// Scopes are requested in addition to those of the provider.
+	Scopes []string
+	// Display and LoginHint are ignored by providers that do not support them.
+	Display   string
+	LoginHint string
+	Nonce     string
+	// Extra are further parameters. [ReservedAuthorizationParams] are ignored.
+	Extra netx.Query
 }
 
+// CodeExchange trades an authorization code for tokens, see [Provider.Exchange].
 type CodeExchange struct {
-	Code         string
+	Code string
+	// CodeVerifier and RedirectURI are those of the authorization request.
 	CodeVerifier string
 	RedirectURI  string
-	DeviceID     string
+	// DeviceID comes with the code from providers such as VK.
+	DeviceID string
 }
 
+// EndSessionRequest asks a provider to end the session of a user there, see
+// [EndSessionURLer].
 type EndSessionRequest struct {
 	IDToken               string
 	PostLogoutRedirectURI string

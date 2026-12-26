@@ -20,8 +20,8 @@ import (
 
 // watched returns the options with functions that write into the journal.
 func watched(j *journal, plans ...stripe.Plan) stripe.Subscriptions {
-	on := func(name string) func(context.Context, *stripe.SubscriptionEvent) error {
-		return func(ctx context.Context, e *stripe.SubscriptionEvent) error {
+	on := func(name string) func(context.Context, stripe.SubscriptionEvent) error {
+		return func(ctx context.Context, e stripe.SubscriptionEvent) error {
 			if _, ok := betterauth.RequestFrom(ctx); !ok {
 				return errors.New("no request")
 			}
@@ -112,14 +112,14 @@ func TestWebhookElsewhere(t *testing.T) {
 	send := func(signature string) error {
 		req := httptest.NewRequestWithContext(t.Context(), "POST", "/hooks/stripe", strings.NewReader(string(body)))
 		req.Header.Set("Stripe-Signature", signature)
-		_, err := a.billing.API.StripeWebhook.Call(t.Context(), betterauth.None{}, betterauth.WithRequest(req))
+		_, err := a.billing.API.Webhook.Call(t.Context(), betterauth.None{}, betterauth.WithRequest(req))
 		return err
 	}
 	if err := send(stripeapi.SignPayload(body, secret, time.Now())); err != nil || events.Len() != 1 {
 		t.Errorf("the event is refused: %v", err)
 	}
 	wantError(t, send("t=1,v1=00"), http.StatusBadRequest, stripe.ErrInvalidEvent)
-	_, err := a.billing.API.StripeWebhook.Call(t.Context(), betterauth.None{})
+	_, err := a.billing.API.Webhook.Call(t.Context(), betterauth.None{})
 	wantError(t, err, http.StatusBadRequest, stripe.ErrInvalidRequestBody)
 }
 

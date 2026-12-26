@@ -47,7 +47,7 @@ func scimAccess(env *Environment) betterauth.Config {
 			{ID: "okta", ProvisioningDomainID: "acme", Credentials: []scim.Credential{{ID: "primary", Token: scimToken}}},
 			{ID: "entra", ProvisioningDomainID: "acme", Credentials: []scim.Credential{{ID: "primary", Token: "entra-" + scimToken}}},
 		},
-		VerifyToken: func(_ context.Context, _ *betterauth.Request, token string) (*scim.Verification, error) {
+		VerifyToken: func(_ context.Context, token string) (*scim.Verification, error) {
 			switch token {
 			case "tenant-token":
 				return client(scim.Verification{

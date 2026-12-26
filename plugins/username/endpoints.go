@@ -8,7 +8,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 )
 
-// SignInInput is the input of API.SignIn.
+// SignInInput is the input of [API.SignIn].
 type SignInInput struct {
 	Username string `json:"username" doc:"The username of the user"`
 	Password string `json:"password" doc:"The password of the user"`
@@ -20,12 +20,12 @@ type SignInInput struct {
 	CallbackURL *string `json:"callbackURL" doc:"URL to redirect to after sign in (also used as the redirect target for email verification when required)"`
 }
 
-// IsAvailableInput is the input of API.IsAvailable.
+// IsAvailableInput is the input of [API.IsAvailable].
 type IsAvailableInput struct {
 	Username string `json:"username" doc:"The username to check"`
 }
 
-// AvailableResult is the output of API.IsAvailable.
+// AvailableResult is the output of [API.IsAvailable].
 type AvailableResult struct {
 	Available bool `json:"available"`
 }

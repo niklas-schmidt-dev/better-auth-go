@@ -7,10 +7,10 @@ func LinkedIn(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "linkedin",
 		name: "Linkedin",
-		endpoints: Endpoints{
-			Authorization: "https://www.linkedin.com/oauth/v2/authorization",
-			Token:         "https://www.linkedin.com/oauth/v2/accessToken",
-			UserInfo:      "https://api.linkedin.com/v2/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://www.linkedin.com/oauth/v2/authorization",
+			TokenURL:         "https://www.linkedin.com/oauth/v2/accessToken",
+			UserInfoURL:      "https://api.linkedin.com/v2/userinfo",
 		},
 		scopes:   []string{"profile", "email", "openid"},
 		features: loginHint,

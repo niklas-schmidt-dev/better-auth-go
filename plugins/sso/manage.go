@@ -27,15 +27,13 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso/internal/saml"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // StoredConfig is a provider configuration exactly as it is stored.
 type StoredConfig[T any] struct{ text *string }
-
-// Get returns the configuration, or nil if there is none.
-func (c StoredConfig[T]) Get() (*T, error) { return parseConfig[T](c.text) }
 
 // MarshalJSON implements json.Marshaler.
 func (c StoredConfig[T]) MarshalJSON() ([]byte, error) {
@@ -79,8 +77,8 @@ type RegisteredProvider struct {
 // ProviderInfo is a provider without its secrets.
 type ProviderInfo struct {
 	ProviderID string `json:"providerId"`
-	// Type is "saml" or "oidc".
-	Type           string    `json:"type"`
+	// Type is ProtocolSAML for a provider with both.
+	Type           Protocol  `json:"type"`
 	Issuer         string    `json:"issuer"`
 	Domain         string    `json:"domain"`
 	OrganizationID *string   `json:"organizationId"`
@@ -94,28 +92,28 @@ type ProviderInfo struct {
 
 // OIDCInfo is an OIDCConfig without secrets.
 type OIDCInfo struct {
-	DiscoveryEndpoint     *string  `json:"discoveryEndpoint,omitzero"`
-	ClientIDLastFour      string   `json:"clientIdLastFour"`
-	PKCE                  *bool    `json:"pkce,omitzero"`
-	AuthorizationEndpoint *string  `json:"authorizationEndpoint,omitzero"`
-	TokenEndpoint         *string  `json:"tokenEndpoint,omitzero"`
-	UserInfoEndpoint      *string  `json:"userInfoEndpoint,omitzero"`
-	JWKSEndpoint          *string  `json:"jwksEndpoint,omitzero"`
-	Scopes                []string `json:"scopes,omitzero"`
-	TokenEndpointAuth     *string  `json:"tokenEndpointAuthentication,omitzero"`
+	DiscoveryURL      *string           `json:"discoveryEndpoint,omitzero"`
+	ClientIDLastFour  string            `json:"clientIdLastFour"`
+	PKCE              *bool             `json:"pkce,omitzero"`
+	AuthorizationURL  *string           `json:"authorizationEndpoint,omitzero"`
+	TokenURL          *string           `json:"tokenEndpoint,omitzero"`
+	UserInfoURL       *string           `json:"userInfoEndpoint,omitzero"`
+	KeysURL           *string           `json:"jwksEndpoint,omitzero"`
+	Scopes            []string          `json:"scopes,omitzero"`
+	TokenEndpointAuth *oauth.AuthMethod `json:"tokenEndpointAuthentication,omitzero"`
 }
 
 // SAMLInfo is a SAMLConfig without secrets.
 type SAMLInfo struct {
-	EntryPoint              *string `json:"entryPoint,omitzero"`
-	CallbackURL             *string `json:"callbackUrl,omitzero"`
-	IDPInitiatedCallbackURL *string `json:"idpInitiatedCallbackUrl,omitzero"`
-	Audience                *string `json:"audience,omitzero"`
-	WantAssertionsSigned    *bool   `json:"wantAssertionsSigned,omitzero"`
-	AuthnRequestsSigned     *bool   `json:"authnRequestsSigned,omitzero"`
-	IdentifierFormat        *string `json:"identifierFormat,omitzero"`
-	SignatureAlgorithm      *string `json:"signatureAlgorithm,omitzero"`
-	DigestAlgorithm         *string `json:"digestAlgorithm,omitzero"`
+	EntryPoint              *string    `json:"entryPoint,omitzero"`
+	CallbackURL             *string    `json:"callbackUrl,omitzero"`
+	IDPInitiatedCallbackURL *string    `json:"idpInitiatedCallbackUrl,omitzero"`
+	Audience                *string    `json:"audience,omitzero"`
+	WantAssertionsSigned    *bool      `json:"wantAssertionsSigned,omitzero"`
+	AuthnRequestsSigned     *bool      `json:"authnRequestsSigned,omitzero"`
+	IdentifierFormat        *string    `json:"identifierFormat,omitzero"`
+	SignatureAlgorithm      *Algorithm `json:"signatureAlgorithm,omitzero"`
+	DigestAlgorithm         *Algorithm `json:"digestAlgorithm,omitzero"`
 	// Certificates is missing if they are in the metadata of the identity provider.
 	Certificates []CertificateInfo `json:"certificate,omitzero"`
 }
@@ -129,7 +127,7 @@ type CertificateInfo struct {
 	Error              string `json:"error,omitzero"`
 }
 
-// ProviderList is the output of API.ListProviders.
+// ProviderList holds the providers that the user may manage.
 type ProviderList struct {
 	Providers []ProviderInfo `json:"providers"`
 }
@@ -168,9 +166,9 @@ func opensslTime(t time.Time) string { return t.UTC().Format("Jan _2 15:04:05 20
 
 // info returns what the owner may see of a provider. A stored configuration that
 // cannot be read is left out, so that it can still be found and deleted.
-func (p *Plugin) info(r *betterauth.Request, provider *Provider) *ProviderInfo {
-	out := &ProviderInfo{
-		ProviderID: provider.ProviderID, Type: "oidc", Issuer: provider.Issuer, Domain: provider.Domain,
+func (p *Plugin) info(r *betterauth.Request, provider *Provider) ProviderInfo {
+	out := ProviderInfo{
+		ProviderID: provider.ProviderID, Type: ProtocolOIDC, Issuer: provider.Issuer, Domain: provider.Domain,
 		DomainVerified: provider.DomainVerified(), Extra: p.visible(provider),
 		MetadataURL: r.BaseURL() + "/sso/saml2/sp/metadata?providerId=" + netx.EscapeComponent(provider.ProviderID),
 	}
@@ -187,20 +185,20 @@ func (p *Plugin) info(r *betterauth.Request, provider *Provider) *ProviderInfo {
 			masked += c.ClientID[n-4:]
 		}
 		out.OIDC = &OIDCInfo{
-			DiscoveryEndpoint: memberOf[string](raw, "discoveryEndpoint"), ClientIDLastFour: masked, PKCE: memberOf[bool](raw, "pkce"),
-			AuthorizationEndpoint: memberOf[string](raw, "authorizationEndpoint"), TokenEndpoint: memberOf[string](raw, "tokenEndpoint"),
-			UserInfoEndpoint: memberOf[string](raw, "userInfoEndpoint"), JWKSEndpoint: memberOf[string](raw, "jwksEndpoint"),
-			Scopes: c.Scopes, TokenEndpointAuth: memberOf[string](raw, "tokenEndpointAuthentication"),
+			DiscoveryURL: memberOf[string](raw, "discoveryEndpoint"), ClientIDLastFour: masked, PKCE: memberOf[bool](raw, "pkce"),
+			AuthorizationURL: memberOf[string](raw, "authorizationEndpoint"), TokenURL: memberOf[string](raw, "tokenEndpoint"),
+			UserInfoURL: memberOf[string](raw, "userInfoEndpoint"), KeysURL: memberOf[string](raw, "jwksEndpoint"),
+			Scopes: c.Scopes, TokenEndpointAuth: memberOf[oauth.AuthMethod](raw, "tokenEndpointAuthentication"),
 		}
 	}
 	if raw, err := rawConfig(provider.SAMLConfig); err == nil && raw != nil {
-		out.Type = "saml"
+		out.Type = ProtocolSAML
 		out.SAML = &SAMLInfo{
 			EntryPoint: memberOf[string](raw, "entryPoint"), CallbackURL: memberOf[string](raw, "callbackUrl"),
 			IDPInitiatedCallbackURL: memberOf[string](raw, "idpInitiatedCallbackUrl"), Audience: memberOf[string](raw, "audience"),
 			WantAssertionsSigned: memberOf[bool](raw, "wantAssertionsSigned"), AuthnRequestsSigned: memberOf[bool](raw, "authnRequestsSigned"),
-			IdentifierFormat: memberOf[string](raw, "identifierFormat"), SignatureAlgorithm: memberOf[string](raw, "signatureAlgorithm"),
-			DigestAlgorithm: memberOf[string](raw, "digestAlgorithm"),
+			IdentifierFormat: memberOf[string](raw, "identifierFormat"), SignatureAlgorithm: memberOf[Algorithm](raw, "signatureAlgorithm"),
+			DigestAlgorithm: memberOf[Algorithm](raw, "digestAlgorithm"),
 		}
 		if c, err := provider.SAML(); err == nil {
 			for _, pem := range c.certificates() {
@@ -212,9 +210,10 @@ func (p *Plugin) info(r *betterauth.Request, provider *Provider) *ProviderInfo {
 }
 
 // memberOf returns a member of a JSON object if it has the type.
-func memberOf[T any](m map[string]any, name string) *T {
-	if v, ok := m[name].(T); ok {
-		return &v
+func memberOf[T ~string | ~bool](m map[string]any, name string) *T {
+	v := reflect.ValueOf(m[name])
+	if t := reflect.TypeFor[T](); v.IsValid() && v.Kind() == t.Kind() {
+		return new(v.Convert(t).Interface().(T))
 	}
 	return nil
 }
@@ -257,40 +256,40 @@ func (p *Plugin) managed(ctx context.Context, r *betterauth.Request, providerID 
 
 var errProviderNotFound = betterauth.StatusError(http.StatusNotFound, "Provider not found")
 
-func (p *Plugin) getProvider(ctx context.Context, r *betterauth.Request, in *ProviderQuery) (*ProviderInfo, error) {
+func (p *Plugin) getProvider(ctx context.Context, r *betterauth.Request, in *ProviderQuery) (ProviderInfo, error) {
 	provider, err := p.managed(ctx, r, in.ProviderID)
 	if err != nil {
-		return nil, err
+		return ProviderInfo{}, err
 	}
 	return p.info(r, provider), nil
 }
 
-func (p *Plugin) listProviders(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*ProviderList, error) {
+func (p *Plugin) listProviders(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (ProviderList, error) {
 	user := r.Session().User.ID
 	own, err := p.Auth().DB().Find[Provider](ctx, db.Eq("userId", user), db.NoLimit())
 	if err != nil {
-		return nil, err
+		return ProviderList{}, err
 	}
 	hasOrganization := func(p Provider) bool { return p.OrganizationID != nil && *p.OrganizationID != "" }
 	list := slices.DeleteFunc(slices.Clone(own), hasOrganization)
 	if p.organizations {
 		ids, err := p.managedOrganizations(ctx, user)
 		if err != nil {
-			return nil, err
+			return ProviderList{}, err
 		}
 		if len(ids) > 0 {
 			theirs, err := p.Auth().DB().Find[Provider](ctx, db.In("organizationId", ids), db.NoLimit())
 			if err != nil {
-				return nil, err
+				return ProviderList{}, err
 			}
 			list = append(list, theirs...)
 		}
 	} else {
 		list = append(list, slices.DeleteFunc(own, func(p Provider) bool { return !hasOrganization(p) })...)
 	}
-	out := &ProviderList{Providers: make([]ProviderInfo, 0, len(list))}
+	out := ProviderList{Providers: make([]ProviderInfo, 0, len(list))}
 	for i := range list {
-		out.Providers = append(out.Providers, *p.info(r, &list[i]))
+		out.Providers = append(out.Providers, p.info(r, &list[i]))
 	}
 	return out, nil
 }
@@ -374,7 +373,7 @@ func (p *Plugin) mayRegister(ctx context.Context, u *betterauth.User) error {
 	if err != nil {
 		return err
 	}
-	if n >= limit {
+	if limit >= 0 && n >= limit {
 		return betterauth.StatusError(http.StatusForbidden, "You have reached the maximum number of SSO providers")
 	}
 	return nil
@@ -392,21 +391,21 @@ func (p *Plugin) checkReadOnly(r *betterauth.Request) error {
 	return nil
 }
 
-func (p *Plugin) registerProvider(ctx context.Context, r *betterauth.Request, in *RegisterInput) (*RegisteredProvider, error) {
+func (p *Plugin) registerProvider(ctx context.Context, r *betterauth.Request, in *RegisterInput) (RegisteredProvider, error) {
 	user := &r.Session().User
 	if err := p.mayRegister(ctx, user); err != nil {
-		return nil, err
+		return RegisteredProvider{}, err
 	}
 	if err := p.checkReadOnly(r); err != nil {
-		return nil, err
+		return RegisteredProvider{}, err
 	}
 	extra, err := db.ParseCreate(p.config.Table.Extra, in.Extra)
 	if err != nil {
-		return nil, betterauth.InputError(err)
+		return RegisteredProvider{}, betterauth.InputError(err)
 	}
 	if in.SAML != nil {
 		if err := p.checkMetadataSize(in.SAML.IDP.metadata(), in.SAML.SP.metadata()); err != nil {
-			return nil, err
+			return RegisteredProvider{}, err
 		}
 	}
 	provider := &Provider{ProviderID: in.ProviderID, Issuer: in.Issuer, Domain: in.Domain, UserID: user.ID, Extra: extra}
@@ -414,41 +413,41 @@ func (p *Plugin) registerProvider(ctx context.Context, r *betterauth.Request, in
 		m, err := p.membership(ctx, in.OrganizationID, user.ID)
 		switch {
 		case err != nil:
-			return nil, err
+			return RegisteredProvider{}, err
 		case m == nil:
-			return nil, badRequest("You are not a member of the organization")
+			return RegisteredProvider{}, badRequest("You are not a member of the organization")
 		case !m.manages():
-			return nil, betterauth.StatusError(http.StatusForbidden, "You must be an organization owner or admin to register SSO providers")
+			return RegisteredProvider{}, betterauth.StatusError(http.StatusForbidden, "You must be an organization owner or admin to register SSO providers")
 		}
 		provider.OrganizationID = &in.OrganizationID
 	}
 	if reserved, err := p.reserved(ctx, r, in.ProviderID); err != nil {
-		return nil, err
+		return RegisteredProvider{}, err
 	} else if reserved {
 		p.Auth().Logger().WarnContext(ctx, "registration of an SSO provider with a reserved id refused", "provider", in.ProviderID)
-		return nil, betterauth.StatusError(http.StatusUnprocessableEntity, "This providerId is reserved and cannot be used for an SSO provider")
+		return RegisteredProvider{}, betterauth.StatusError(http.StatusUnprocessableEntity, "This providerId is reserved and cannot be used for an SSO provider")
 	}
 	if existing, err := p.stored(ctx, db.Eq("providerId", in.ProviderID)); err != nil {
-		return nil, err
+		return RegisteredProvider{}, err
 	} else if existing != nil {
-		return nil, errProviderExists
+		return RegisteredProvider{}, errProviderExists
 	}
 	if in.OIDC != nil {
 		if provider.OIDCConfig, err = p.registeredOIDC(ctx, r, in); err != nil {
-			return nil, err
+			return RegisteredProvider{}, err
 		}
 	}
 	if in.SAML != nil {
 		if provider.SAMLConfig, err = p.registeredSAML(in); err != nil {
-			return nil, err
+			return RegisteredProvider{}, err
 		}
 	}
 	token, err := p.insert(ctx, provider)
 	if err != nil {
-		return nil, err
+		return RegisteredProvider{}, err
 	}
 
-	out := &RegisteredProvider{
+	out := RegisteredProvider{
 		ID: provider.ID, ProviderID: provider.ProviderID, Issuer: provider.Issuer, Domain: provider.Domain,
 		UserID: provider.UserID, OrganizationID: provider.OrganizationID,
 		OIDCConfig: StoredConfig[OIDCConfig]{provider.OIDCConfig}, SAMLConfig: StoredConfig[SAMLConfig]{provider.SAMLConfig},
@@ -484,7 +483,7 @@ func encodeMembers(m map[string]any) (*string, error) {
 	return new(string(b)), nil
 }
 
-func deref(s *string) string {
+func deref[S ~string](s *S) S {
 	if s == nil {
 		return ""
 	}
@@ -494,8 +493,9 @@ func deref(s *string) string {
 // endpoints returns the settings that discovery and the checks work on.
 func (s *OIDCSettings) endpoints() *OIDCConfig {
 	return &OIDCConfig{
-		DiscoveryEndpoint: deref(s.DiscoveryEndpoint), AuthorizationEndpoint: deref(s.AuthorizationEndpoint), TokenEndpoint: deref(s.TokenEndpoint),
-		UserInfoEndpoint: deref(s.UserInfoEndpoint), JWKSEndpoint: deref(s.JWKSEndpoint), TokenEndpointAuth: deref(s.TokenEndpointAuth),
+		DiscoveryURL: deref(s.DiscoveryURL), TokenEndpointAuth: deref(s.TokenEndpointAuth), Endpoints: oauth.Endpoints{
+			AuthorizationURL: deref(s.AuthorizationURL), TokenURL: deref(s.TokenURL), UserInfoURL: deref(s.UserInfoURL), KeysURL: deref(s.KeysURL),
+		},
 	}
 }
 
@@ -511,16 +511,16 @@ func (p *Plugin) registeredOIDC(ctx context.Context, r *betterauth.Request, in *
 		return nil, err
 	}
 	if in.OIDC.SkipDiscovery != nil && *in.OIDC.SkipDiscovery {
-		c.TokenEndpointAuth = cmp.Or(c.TokenEndpointAuth, AuthBasic)
-		c.DiscoveryEndpoint = cmp.Or(c.DiscoveryEndpoint, in.Issuer+"/.well-known/openid-configuration")
+		c.TokenEndpointAuth = cmp.Or(c.TokenEndpointAuth, oauth.AuthBasic)
+		c.DiscoveryURL = cmp.Or(c.DiscoveryURL, in.Issuer+"/.well-known/openid-configuration")
 	} else if c, err = p.discover(ctx, in.Issuer, c, r.TrustsURL); err != nil {
 		return nil, discoveryResponse(err)
 	}
 	delete(m, "skipDiscovery")
-	m["issuer"], m["overrideUserInfo"] = in.Issuer, in.OverrideUserInfo || p.config.UpdateUserInfo
+	m["issuer"], m["overrideUserInfo"] = in.Issuer, in.UpdateUserInfo || p.config.UpdateUserInfo
 	for name, value := range map[string]string{
-		"discoveryEndpoint": c.DiscoveryEndpoint, "authorizationEndpoint": c.AuthorizationEndpoint, "tokenEndpoint": c.TokenEndpoint,
-		"userInfoEndpoint": c.UserInfoEndpoint, "jwksEndpoint": c.JWKSEndpoint, "tokenEndpointAuthentication": c.TokenEndpointAuth,
+		"discoveryEndpoint": c.DiscoveryURL, "authorizationEndpoint": c.AuthorizationURL, "tokenEndpoint": c.TokenURL,
+		"userInfoEndpoint": c.UserInfoURL, "jwksEndpoint": c.KeysURL, "tokenEndpointAuthentication": string(c.TokenEndpointAuth),
 	} {
 		if value != "" {
 			m[name] = value
@@ -533,8 +533,8 @@ func (p *Plugin) registeredOIDC(ctx context.Context, r *betterauth.Request, in *
 }
 
 // checkClientAuth makes sure that there is something to authenticate with.
-func (p *Plugin) checkClientAuth(providerID, method, secret string) error {
-	if method != AuthPrivateKeyJWT {
+func (p *Plugin) checkClientAuth(providerID string, method oauth.AuthMethod, secret string) error {
+	if method != oauth.AuthPrivateKeyJWT {
 		if secret == "" {
 			return badRequest("clientSecret is required when using client_secret_basic or client_secret_post authentication")
 		}
@@ -549,7 +549,7 @@ func (p *Plugin) checkClientAuth(providerID, method, secret string) error {
 // registeredSAML checks a SAML provider and returns the configuration to store.
 func (p *Plugin) registeredSAML(in *RegisterInput) (*string, error) {
 	policy := p.config.policy()
-	if err := policy.CheckConfig(deref(in.SAML.SignatureAlgorithm), deref(in.SAML.DigestAlgorithm), p.Auth().Logger()); err != nil {
+	if err := policy.CheckConfig(string(deref(in.SAML.SignatureAlgorithm)), string(deref(in.SAML.DigestAlgorithm)), p.Auth().Logger()); err != nil {
 		return nil, samlError(err)
 	}
 	m, err := members(in.SAML)
@@ -659,7 +659,7 @@ func (p *Plugin) guard(ctx context.Context, provider *Provider, m Mutation) erro
 		return err
 	}
 	m.ID, m.ProviderID, m.OrganizationID, m.Reference = provider.ID, provider.ProviderID, provider.OrganizationID, *ref
-	if p.config.GuardMutation(ctx, &m) != nil {
+	if p.config.GuardMutation(ctx, m) != nil {
 		// The error may contain details that are no business of the log.
 		p.Auth().Logger().ErrorContext(ctx, "SSO provider mutation guard rejected the mutation")
 		return ErrMutationRejected
@@ -710,7 +710,7 @@ func (p *Plugin) deleteAccounts(ctx context.Context, providerID string) error {
 	return nil
 }
 
-func (p *Plugin) deleteProvider(ctx context.Context, r *betterauth.Request, in *ProviderInput) (*betterauth.SuccessResult, error) {
+func (p *Plugin) deleteProvider(ctx context.Context, r *betterauth.Request, in *ProviderInput) (betterauth.SuccessResult, error) {
 	err := p.change(ctx, r, in.ProviderID, func(ctx context.Context, provider *Provider) error {
 		if err := p.guard(ctx, provider, Mutation{Delete: true}); err != nil {
 			return err
@@ -723,21 +723,21 @@ func (p *Plugin) deleteProvider(ctx context.Context, r *betterauth.Request, in *
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return betterauth.SuccessResult{}, err
 	}
-	return &betterauth.SuccessResult{Success: true}, nil
+	return betterauth.SuccessResult{Success: true}, nil
 }
 
-func (p *Plugin) updateProvider(ctx context.Context, r *betterauth.Request, in *UpdateInput) (*ProviderInfo, error) {
+func (p *Plugin) updateProvider(ctx context.Context, r *betterauth.Request, in *UpdateInput) (ProviderInfo, error) {
 	if err := p.checkReadOnly(r); err != nil {
-		return nil, err
+		return ProviderInfo{}, err
 	}
 	extra, err := db.ParseUpdate(p.config.Table.Extra, in.Extra)
 	if err != nil {
-		return nil, betterauth.InputError(err)
+		return ProviderInfo{}, betterauth.InputError(err)
 	}
 	if deref(in.Issuer) == "" && deref(in.Domain) == "" && in.SAML == nil && in.OIDC == nil && len(extra) == 0 {
-		return nil, badRequest("No fields provided for update")
+		return ProviderInfo{}, badRequest("No fields provided for update")
 	}
 	var updated *Provider
 	err = p.change(ctx, r, in.ProviderID, func(ctx context.Context, provider *Provider) error {
@@ -790,7 +790,7 @@ func (p *Plugin) updateProvider(ctx context.Context, r *betterauth.Request, in *
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return ProviderInfo{}, err
 	}
 	return p.info(r, updated), nil
 }
@@ -816,7 +816,7 @@ func (p *Plugin) updatedOIDC(r *betterauth.Request, provider *Provider, in *Upda
 	merged := maps.Clone(current)
 	maps.Copy(merged, changes)
 	merged["issuer"] = cmp.Or(deref(in.Issuer), stringOf(current, "issuer"), provider.Issuer)
-	if err := p.checkClientAuth(in.ProviderID, stringOf(merged, "tokenEndpointAuthentication"), stringOf(merged, "clientSecret")); err != nil {
+	if err := p.checkClientAuth(in.ProviderID, oauth.AuthMethod(stringOf(merged, "tokenEndpointAuthentication")), stringOf(merged, "clientSecret")); err != nil {
 		return "", false, err
 	}
 	for _, name := range []string{"authorizationEndpoint", "clientId", "discoveryEndpoint", "jwksEndpoint", "tokenEndpoint", "userInfoEndpoint"} {
@@ -845,7 +845,7 @@ func (p *Plugin) updatedSAML(provider *Provider, in *UpdateInput) (string, samlC
 		return "", none, err
 	}
 	policy := p.config.policy()
-	if err := policy.CheckConfig(deref(in.SAML.SignatureAlgorithm), deref(in.SAML.DigestAlgorithm), p.Auth().Logger()); err != nil {
+	if err := policy.CheckConfig(string(deref(in.SAML.SignatureAlgorithm)), string(deref(in.SAML.DigestAlgorithm)), p.Auth().Logger()); err != nil {
 		return "", none, samlError(err)
 	}
 	current, err := rawConfig(provider.SAMLConfig)

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -26,33 +27,33 @@ func WeChat(c WeChatConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "wechat",
 		name: "WeChat",
-		endpoints: Endpoints{
-			Authorization: "https://open.weixin.qq.com/connect/qrconnect",
-			Token:         "https://api.weixin.qq.com/sns/oauth2/access_token",
-			UserInfo:      "https://api.weixin.qq.com/sns/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://open.weixin.qq.com/connect/qrconnect",
+			TokenURL:         "https://api.weixin.qq.com/sns/oauth2/access_token",
+			UserInfoURL:      "https://api.weixin.qq.com/sns/userinfo",
 		},
 		scopes: []string{"snsapi_login"},
 		buildURL: func(p *provider, req oauth.AuthorizationRequest, _ *oauth.AuthorizationOptions) (*url.URL, error) {
-			u, err := p.manualURL(oauth.NewParams(
+			u, err := p.manualURL(req, netx.Params(
 				"scope", strings.Join(req.Scopes, ","),
 				"response_type", "code",
 				"appid", p.cfg.ClientID,
 				"redirect_uri", cmp.Or(p.cfg.RedirectURI, req.RedirectURI),
 				"state", req.State,
 				"lang", cmp.Or(c.Language, "cn"),
-			), req.Extra, "appid")
+			), "appid")
 			if err == nil {
 				u.Fragment = "wechat_redirect"
 			}
 			return u, err
 		},
 		exchange: func(ctx context.Context, p *provider, req oauth.CodeExchange) (*oauth.Tokens, error) {
-			return wechatToken(ctx, p, p.endpoints.Token, oauth.NewParams("appid", p.cfg.ClientID,
-				"secret", p.cfg.ClientSecret, "code", req.Code, "grant_type", "authorization_code"))
+			return wechatToken(ctx, p, p.endpoints.TokenURL, netx.Params("appid", p.cfg.ClientID,
+				"secret", p.cfg.ClientSecret, "code", req.Code, "grant_type", oauth.GrantAuthorizationCode))
 		},
 		refresh: func(ctx context.Context, p *provider, refreshToken string) (*oauth.Tokens, error) {
 			return wechatToken(ctx, p, "https://api.weixin.qq.com/sns/oauth2/refresh_token",
-				oauth.NewParams("appid", p.cfg.ClientID, "grant_type", "refresh_token", "refresh_token", refreshToken))
+				netx.Params("appid", p.cfg.ClientID, "grant_type", oauth.GrantRefreshToken, "refresh_token", refreshToken))
 		},
 		subject: anyID("unionid", "openid"),
 		profile: wechatProfile,
@@ -61,8 +62,8 @@ func WeChat(c WeChatConfig) oauth.Provider {
 
 // wechatToken sends a token request. WeChat takes the parameters, including the
 // secret, in the query of a GET request and reports failures with status 200.
-func wechatToken(ctx context.Context, p *provider, endpoint string, query oauth.Params) (*oauth.Tokens, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
+func wechatToken(ctx context.Context, p *provider, endpoint string, query netx.Query) (*oauth.Tokens, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -92,8 +93,8 @@ func wechatProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 	if openID == "" {
 		return nil, noProfile(errors.New("the token response has no openid"))
 	}
-	query := oauth.NewParams("access_token", t.AccessToken, "openid", openID, "lang", "zh_CN")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.endpoints.UserInfo+"?"+query.Encode(), nil)
+	query := netx.Params("access_token", t.AccessToken, "openid", openID, "lang", "zh_CN")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.endpoints.UserInfoURL+"?"+query.String(), nil)
 	if err != nil {
 		return nil, err
 	}

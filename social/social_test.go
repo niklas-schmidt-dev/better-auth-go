@@ -498,7 +498,7 @@ func TestVercelClientAuth(t *testing.T) {
 	}
 	calls := 0
 	p := Vercel(config(func(_ context.Context, r *oauth.TokenRequest) error {
-		if r.Endpoint != "https://api.vercel.com/login/oauth/token" || r.GrantType != oauth.GrantAuthorizationCode {
+		if r.URL != "https://api.vercel.com/login/oauth/token" || r.GrantType != oauth.GrantAuthorizationCode {
 			t.Errorf("request = %+v", r)
 		}
 		calls++
@@ -599,8 +599,8 @@ func TestGoogleHostedDomain(t *testing.T) {
 		{"example.com", "example.com", true}, {"example.com", "other.example", false}, {"example.com", "", false},
 		{"*", "example.com", true}, {"*", "", false},
 	} {
-		if got := GoogleHostedDomainAllowed(tt.domain, tt.claim); got != tt.want {
-			t.Errorf("GoogleHostedDomainAllowed(%q, %q) = %t", tt.domain, tt.claim, got)
+		if got := hostedDomainAllowed(tt.domain, tt.claim); got != tt.want {
+			t.Errorf("hostedDomainAllowed(%q, %q) = %t", tt.domain, tt.claim, got)
 		}
 		claims := map[string]any{"sub": "user-1"}
 		if tt.claim != "" {

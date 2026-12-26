@@ -49,7 +49,7 @@ func stored(t *testing.T, srv *betterauthtest.Instance, email string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lastloginmethod.Of(u)
+	return lastloginmethod.Method(u)
 }
 
 // endpoint stands for endpoints of plugins that sign users in, by path. One without
@@ -175,7 +175,7 @@ func TestFailedSignIn(t *testing.T) {
 func TestOutsideRequest(t *testing.T) {
 	t.Parallel()
 	called := false
-	srv := newServer(t, lastloginmethod.Config{StoreInDatabase: true, Method: func(*betterauth.Request) string { called = true; return "custom" }})
+	srv := newServer(t, lastloginmethod.Config{StoreInDatabase: true, ResolveMethod: func(context.Context) (string, error) { called = true; return "custom", nil }})
 	called = false
 	u := &betterauth.User{Name: "Bob", Email: "bob@example.com"}
 	if err := srv.Users.Create(t.Context(), u, betterauth.ProvisioningSource{Method: "test"}); err != nil {
@@ -192,12 +192,13 @@ func TestOutsideRequest(t *testing.T) {
 func TestEndpointWithoutPath(t *testing.T) {
 	t.Parallel()
 	var seen []string
-	srv := newServer(t, lastloginmethod.Config{StoreInDatabase: true, Method: func(r *betterauth.Request) string {
+	srv := newServer(t, lastloginmethod.Config{StoreInDatabase: true, ResolveMethod: func(ctx context.Context) (string, error) {
+		r, _ := betterauth.RequestFrom(ctx)
 		seen = append(seen, r.Path)
 		if strings.HasPrefix(r.Path, "/magic-link") {
-			return "magic-link"
+			return "magic-link", nil
 		}
-		return ""
+		return "", nil
 	}}, func(c *betterauth.Config) {
 		c.Plugins = append(c.Plugins, endpoint{"": {}})
 	})
@@ -226,7 +227,7 @@ func TestCookie(t *testing.T) {
 		{name: "default", want: cookie.Cookie{Name: defaultName, Attributes: cookie.Attributes{MaxAge: 30 * 24 * time.Hour, SameSite: http.SameSiteLaxMode}}},
 		{name: "prefix of other cookies", configure: func(c *betterauth.Config) { c.Advanced.Cookies.Prefix = "custom-auth" },
 			want: cookie.Cookie{Name: defaultName, Attributes: cookie.Attributes{MaxAge: 30 * 24 * time.Hour, SameSite: http.SameSiteLaxMode}}},
-		{name: "own name and age", config: lastloginmethod.Config{CookieName: "my-app.last_method", MaxAge: time.Hour},
+		{name: "own name and age", config: lastloginmethod.Config{CookieName: "my-app.last_method", ExpiresIn: time.Hour},
 			want: cookie.Cookie{Name: "my-app.last_method", Attributes: cookie.Attributes{MaxAge: time.Hour, SameSite: http.SameSiteLaxMode}}},
 		{name: "own name without the prefix", config: lastloginmethod.Config{CookieName: "last_login_method"}, configure: func(c *betterauth.Config) { c.Advanced.Cookies.Prefix = "my-app" },
 			want: cookie.Cookie{Name: "last_login_method", Attributes: cookie.Attributes{MaxAge: 30 * 24 * time.Hour, SameSite: http.SameSiteLaxMode}}},
@@ -266,7 +267,8 @@ func TestAllowCookie(t *testing.T) {
 	var srv *betterauthtest.Instance
 	consent, fail := false, error(nil)
 	var method, path string
-	srv = newServer(t, lastloginmethod.Config{StoreInDatabase: true, AllowCookie: func(_ context.Context, r *betterauth.Request, m string) (bool, error) {
+	srv = newServer(t, lastloginmethod.Config{StoreInDatabase: true, AllowCookie: func(ctx context.Context, m string) (bool, error) {
+		r, _ := betterauth.RequestFrom(ctx)
 		method, path = m, r.Path
 		return consent && m == "email", fail
 	}})
@@ -303,11 +305,11 @@ func TestAllowCookie(t *testing.T) {
 
 func TestCustomMethod(t *testing.T) {
 	t.Parallel()
-	srv := newServer(t, lastloginmethod.Config{Method: func(r *betterauth.Request) string {
-		if strings.HasPrefix(r.Path, "/sign-up/") {
-			return "registration"
+	srv := newServer(t, lastloginmethod.Config{ResolveMethod: func(ctx context.Context) (string, error) {
+		if r, _ := betterauth.RequestFrom(ctx); strings.HasPrefix(r.Path, "/sign-up/") {
+			return "registration", nil
 		}
-		return ""
+		return "ignored", errors.New("no other name")
 	}})
 	c := srv.Client()
 	c.SignUp(t, betterauthtest.Credentials{Name: "Ada", Email: "ada@example.com", Password: "password-1234"})

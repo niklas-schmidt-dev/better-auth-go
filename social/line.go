@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -24,10 +25,10 @@ func LINE(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "line",
 		name: "LINE",
-		endpoints: Endpoints{
-			Authorization: "https://access.line.me/oauth2/v2.1/authorize",
-			Token:         "https://api.line.me/oauth2/v2.1/token",
-			UserInfo:      "https://api.line.me/oauth2/v2.1/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://access.line.me/oauth2/v2.1/authorize",
+			TokenURL:         "https://api.line.me/oauth2/v2.1/token",
+			UserInfoURL:      "https://api.line.me/oauth2/v2.1/userinfo",
 		},
 		scopes:        []string{"openid", "profile", "email"},
 		features:      pkce | loginHint,
@@ -45,11 +46,11 @@ func LINE(c Config) oauth.Provider {
 // lineCheckIDToken lets LINE verify the token. Tokens for web apps are signed
 // with the channel secret and not with a published key.
 func lineCheckIDToken(ctx context.Context, p *provider, token, nonce string) error {
-	form := oauth.NewParams("id_token", token, "client_id", p.cfg.ClientID)
+	form := netx.Params("id_token", token, "client_id", p.cfg.ClientID)
 	if nonce != "" {
 		form.Set("nonce", nonce)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, lineVerifyIDToken, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, lineVerifyIDToken, strings.NewReader(form.String()))
 	if err != nil {
 		return err
 	}

@@ -87,7 +87,7 @@ func (b *BaseURL) Resolve(r *http.Request) (string, error) {
 func (b *BaseURL) resolveAllowed(r *http.Request) (string, error) {
 	host := b.Host(r)
 	for _, pattern := range b.AllowedHosts {
-		if host != "" && MatchHost(host, pattern) {
+		if host != "" && matchHost(host, pattern) {
 			return withPath(b.scheme(r)+"://"+host, b.Path)
 		}
 	}
@@ -235,9 +235,9 @@ func withPath(raw, path string) (string, error) {
 	return raw + path, nil
 }
 
-// MatchHost reports whether host equals pattern or matches its wildcards. Case,
+// matchHost reports whether host equals pattern or matches its wildcards. Case,
 // a scheme and a path are ignored in both.
-func MatchHost(host, pattern string) bool {
+func matchHost(host, pattern string) bool {
 	host, pattern = bareHost(host), bareHost(pattern)
 	if host == "" || pattern == "" {
 		return false
@@ -256,23 +256,4 @@ func bareHost(s string) string {
 	}
 	s, _, _ = strings.Cut(s, "/")
 	return strings.ToLower(s)
-}
-
-// RoutePath returns the path of a request below basePath, without trailing
-// slashes, for comparing it with configured paths. It is "/" for the base path
-// itself and for a malformed URL.
-func RoutePath(requestURL, basePath string) string {
-	u, err := ParseURL(requestURL)
-	if err != nil {
-		return "/"
-	}
-	path := strings.TrimRight(u.Path, "/")
-	basePath = strings.TrimRight(basePath, "/")
-	if rest, ok := strings.CutPrefix(path, basePath); ok && (rest == "" || rest[0] == '/') {
-		path = rest
-	}
-	if path == "" {
-		return "/"
-	}
-	return path
 }

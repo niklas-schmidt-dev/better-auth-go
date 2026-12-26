@@ -34,8 +34,8 @@ func devices(tb testing.TB, configure func(c *config), change func(c *deviceauth
 	x := &tv{}
 	c := deviceauthorization.Config{
 		ExpiresIn: 5 * time.Minute, Interval: 2 * time.Second,
-		OnRequest: func(ctx context.Context, clientID, scope string) error {
-			return x.requests.Record(ctx, [2]string{clientID, scope})
+		OnRequest: func(ctx context.Context, req deviceauthorization.CodeRequest) error {
+			return x.requests.Record(ctx, [2]string{req.ClientID, req.Scope})
 		},
 	}
 	if change != nil {
@@ -57,7 +57,7 @@ func devices(tb testing.TB, configure func(c *config), change func(c *deviceauth
 }
 
 func forDevices(in *clientInput) {
-	in.GrantTypes, in.RedirectURIs, in.Scope, in.ApplicationType = []string{deviceGrant}, nil, ptr("openid profile email"), ptr("native")
+	in.GrantTypes, in.RedirectURIs, in.Scope, in.ApplicationType = []string{deviceGrant}, nil, ptr("openid profile email"), ptr(oauthprovider.ApplicationNative)
 }
 
 type codes = deviceauthorization.CodeResult
@@ -306,11 +306,11 @@ func TestDeviceClients(t *testing.T) {
 	}
 	t.Run("from Go", func(t *testing.T) {
 		t.Parallel()
-		got, err := x.d.API.Code.Call(t.Context(), oauthprovider.DeviceCodeInput{ClientID: inForm.ClientID, ClientSecret: &inForm.Secret, Scope: "openid", Resources: []string{api}})
+		got, err := x.d.API.RequestCode.Call(t.Context(), oauthprovider.DeviceCodeInput{ClientID: inForm.ClientID, ClientSecret: &inForm.Secret, Scope: "openid", Resources: []string{api}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if seen := x.look(t, got); seen["client_id"] != inForm.ClientID || seen["resource"] != api {
+		if seen := x.look(t, &got); seen["client_id"] != inForm.ClientID || seen["resource"] != api {
 			t.Errorf("the user sees %v", seen)
 		}
 	})
@@ -430,7 +430,7 @@ func TestStandaloneDevices(t *testing.T) {
 	id := "generated"
 	var asked betterauthtest.Recorder[string]
 	x := devices(t, func(c *config) {
-		c.Generate.ClientID = func(context.Context) (string, error) { return id, nil }
+		c.GenerateClientID = func(context.Context) (string, error) { return id, nil }
 	}, func(c *deviceauthorization.Config) {
 		c.ValidateClient = func(ctx context.Context, clientID string) (bool, error) {
 			return clientID == "first-party", asked.Record(ctx, clientID)

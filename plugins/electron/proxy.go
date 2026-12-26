@@ -11,37 +11,29 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-// InitOAuthProxyInput is the input of InitOAuthProxy.
+// InitOAuthProxyInput has the provider and what the app asks for.
 type InitOAuthProxyInput struct {
 	Provider      string `query:"provider" check:"nonempty"`
 	State         string `query:"state"`
 	CodeChallenge string `query:"code_challenge"`
 }
 
-// InitOAuthProxyResult is that of a social sign-in which does not redirect.
-type InitOAuthProxyResult struct {
-	URL      string                 `json:"url,omitzero"`
-	Redirect bool                   `json:"redirect"`
-	User     *betterauth.PublicUser `json:"user,omitzero"`
-	Token    string                 `json:"token,omitzero"`
-}
-
 // initOAuthProxy signs in like a page of the website would. A request of its own
 // makes all limits and hooks apply, and the hook of this plugin remembers the app
 // in a cookie.
-func (p *Plugin) initOAuthProxy(ctx context.Context, r *betterauth.Request, in *InitOAuthProxyInput) (*InitOAuthProxyResult, error) {
+func (p *Plugin) initOAuthProxy(ctx context.Context, r *betterauth.Request, in *InitOAuthProxyInput) (res betterauth.SignInSocialResult, err error) {
 	body, err := jsonx.Marshal(map[string]string{"provider": in.Provider})
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	base, err := netx.ParseURL(r.BaseURL())
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	query := netx.Params("client_id", p.config.ClientID, "code_challenge", in.CodeChallenge, "state", in.State)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.BaseURL()+"/sign-in/social?"+query.String(), bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	if r.Header != nil {
 		req.Header = r.Header.Clone()
@@ -56,29 +48,28 @@ func (p *Plugin) initOAuthProxy(ctx context.Context, r *betterauth.Request, in *
 	if r.HTTP != nil {
 		req.RemoteAddr, req.TLS, req.Host = r.HTTP.RemoteAddr, r.HTTP.TLS, r.HTTP.Host
 	}
-	res := &recorder{header: http.Header{}}
-	p.Auth().ServeHTTP(res, req)
-	if res.status < 200 || res.status > 299 {
+	rec := &recorder{header: http.Header{}}
+	p.Auth().ServeHTTP(rec, req)
+	if rec.status < 200 || rec.status > 299 {
 		var failure struct {
 			Message string `json:"message"`
 		}
-		_ = jsonx.Unmarshal(res.body.Bytes(), &failure)
+		_ = jsonx.Unmarshal(rec.body.Bytes(), &failure)
 		if failure.Message == "" {
 			failure.Message = "An unknown error occurred."
 		}
-		return nil, betterauth.StatusError(http.StatusInternalServerError, failure.Message)
+		return res, betterauth.StatusError(http.StatusInternalServerError, failure.Message)
 	}
-	for _, cookie := range res.header["Set-Cookie"] {
+	for _, cookie := range rec.header["Set-Cookie"] {
 		r.ResponseHeader().Add("Set-Cookie", cookie)
 	}
-	out := &InitOAuthProxyResult{}
-	if err := jsonx.UnmarshalRead(&res.body, out); err != nil && err != io.EOF {
-		return nil, err
+	if err := jsonx.UnmarshalRead(&rec.body, &res); err != nil && err != io.EOF {
+		return res, err
 	}
-	if out.URL != "" && out.Redirect {
-		return nil, betterauth.Redirect(out.URL)
+	if res.URL != "" && res.Redirect {
+		return res, betterauth.Redirect(res.URL)
 	}
-	return out, nil
+	return res, nil
 }
 
 // recorder is an http.ResponseWriter that keeps the response.

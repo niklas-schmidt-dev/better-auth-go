@@ -92,7 +92,7 @@ func (e *env) client(tb testing.TB, change ...func(in *oauthprovider.AdminCreate
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return c
+	return &c
 }
 
 type clientInput = oauthprovider.AdminCreateClientInput

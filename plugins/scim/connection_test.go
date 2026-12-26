@@ -26,7 +26,7 @@ func TestConfig(t *testing.T) {
 	}
 	two := func(a, b scim.Connection) scim.Config { return scim.Config{Connections: []scim.Connection{a, b}} }
 	valid := []scim.Credential{{ID: "primary", Token: "token"}}
-	verify := func(context.Context, *betterauth.Request, string) (*scim.Verification, error) { return nil, nil }
+	verify := func(context.Context, string) (*scim.Verification, error) { return nil, nil }
 	const secret = "0123456789abcdef0123456789abcdef"
 	for name, c := range map[string]struct {
 		config scim.Config
@@ -155,13 +155,13 @@ type verifier struct {
 
 var errStoreDown = errors.New("the credential store is down")
 
-func (v *verifier) verify(_ context.Context, r *betterauth.Request, token string) (*scim.Verification, error) {
+func (v *verifier) verify(ctx context.Context, token string) (*scim.Verification, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if token == "down" {
 		return nil, errStoreDown
 	}
-	if r.Header.Get("Authorization") == "" || r.Method == "" {
+	if r, ok := betterauth.RequestFrom(ctx); !ok || r.Header.Get("Authorization") == "" || r.Method == "" {
 		return nil, errors.New("the request has no headers")
 	}
 	if v.called != nil {

@@ -27,6 +27,10 @@ func TestOrigins(t *testing.T) {
 			{"https://sub-domain.my-site.com", true}, {"https://sub-domain.my-site.com/callback", true}, {"http://another-sub.my-site.com/callback", true},
 			{"https://my-site.com", false}, {"malicious.com?.my-site.com", false}, {"https://malicious.com?.my-site.com", false}, {"https://malicious.com/.my-site.com", false},
 		}},
+		{"host wildcard with other schemes", []string{"*.my-site.com", "**"}, []check{
+			{"myapp://app.my-site.com/cb", true}, {"javascript://app.my-site.com/%0aalert(1)", false}, {"JavaScript://app.my-site.com/", false},
+			{"data://app.my-site.com/x", false}, {"vbscript://app.my-site.com/x", false},
+		}},
 		{"origin wildcard", []string{"https://*.protocol-site.com"}, []check{{"https://api.protocol-site.com", true}, {"https://a.b.protocol-site.com", true}, {"http://api.protocol-site.com", false}, {"nonsense", false}}},
 		{"custom scheme wildcard", []string{"exp://10.0.0.*:*/*", "exp://192.168.*.*:*/*", "exp://172.*.*.*:*/*"}, []check{
 			{"exp://10.0.0.29:8081/--/", true}, {"exp://192.168.1.100:8081/--/", true}, {"exp://172.16.0.1:8081/--/", true}, {"exp://203.0.113.0:8081/--/", false},
@@ -88,6 +92,8 @@ func TestIsSafePath(t *testing.T) {
 		{"any legal character", true, []string{"/docs/!$&'()*+,;=:@~", "/café#profile", "/search?next=/settings?tab=security", "/callback?next=%2Fdashboard", "/profile#section?tab=security", "/#%2f%2fevil.com"}},
 		{"other host", false, []string{"//evil.com", "///evil.com", `/\evil.com`, `/\/\/evil.com`}},
 		{"encoded separator", false, []string{"/%2f/evil.com", "/%2F/evil.com", "/%5c/evil.com", "/%5C/evil.com", "/safe/%2f/evil.com", "/safe/%5C/evil.com", "/%2f/evil.com#section", "/..%2F..%2Fevil.com"}},
+		{"two slashes after dot segments", false, []string{"/.//app.example.org", "/a/..//app.example.org", "/./.././/app.example.org/x", "/%2e//app.example.org", "/a/%2E%2e//app.example.org?x=1#y"}},
+		{"slashes inside", true, []string{"/a//b", "/docs/./x", "/docs/../x//y"}},
 		{"control character", false, []string{"/\x00evil.com", "/\x7fevil.com", "/\u0085evil.com", "/\t/evil.com", "/\n/evil.com", "/\r/evil.com"}},
 		{"not a path", false, []string{"", "x", "javascript:alert('xss')", "data:text/html,<script>alert('xss')</script>"}},
 	} {
@@ -162,22 +168,23 @@ func same(got, want error) bool {
 	return got == nil && want == nil || got != nil && want != nil && got.Error() == want.Error()
 }
 
-func TestIsSafeScheme(t *testing.T) {
+func TestDangerousScheme(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		want    bool
 		targets []string
 	}{
-		{"code", false, []string{"javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)"}},
-		{"mixed case", false, []string{"JavaScript:alert(1)", "JAVASCRIPT:alert(1)"}},
-		{"harmless", true, []string{"https://example.com/callback", "http://localhost:3000/callback", "/dashboard", "myapp://callback"}},
+		{"code", true, []string{"javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)"}},
+		{"mixed case", true, []string{"JavaScript:alert(1)", "JAVASCRIPT:alert(1)"}},
+		{"harmless", false, []string{"https://example.com/callback", "http://localhost:3000/callback", "/dashboard", "myapp://callback"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			for _, target := range c.targets {
-				if got := IsSafeScheme(target); got != c.want {
-					t.Errorf("IsSafeScheme(%q) = %v", target, got)
+				u, err := ParseURL(target)
+				if got := err == nil && isDangerous(u.Scheme); got != c.want {
+					t.Errorf("isDangerous(%q) = %v", target, got)
 				}
 			}
 		})
@@ -239,7 +246,7 @@ func TestAppendQuery(t *testing.T) {
 		{"empty fragment of a URL", "https://example.com/login#", denied, "https://example.com/login?error=access+denied#"},
 		{"backslashes", `/callback?next=\foo#\bar`, denied, `/callback?next=\foo&error=access+denied#\bar`},
 		{"no parameters", "/login?#step2", nil, "/login?#step2"},
-		{"order", "/x", Params("z", "1", "a", "2", "z", "3", "ignored"), "/x?z=1&a=2&z=3"},
+		{"order", "/x", Params("z", "1", "a", "2", "z", "3"), "/x?z=1&a=2&z=3"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -250,7 +257,7 @@ func TestAppendQuery(t *testing.T) {
 	}
 	t.Run("ambiguous", func(t *testing.T) {
 		t.Parallel()
-		for _, target := range []string{"//evil.example.com", "//better-auth.invalid/path", `/\better-auth.invalid/path`, "relative", ""} {
+		for _, target := range []string{"//evil.example.com", "//better-auth.invalid/path", `/\better-auth.invalid/path`, "relative", "", "/.//app.example.org", "/a/..//app.example.org"} {
 			for _, params := range []Query{denied, nil} {
 				if got, err := AppendQuery(target, params); err == nil {
 					t.Errorf("AppendQuery(%q) = %q", target, got)
@@ -278,6 +285,28 @@ func TestQuery(t *testing.T) {
 	if got, want := q.String(), "a=x&c%3Bd=%25zz&new=y"; got != want {
 		t.Errorf("String = %q, want %q", got, want)
 	}
+}
+
+func TestFormEncoding(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{"a b": "a+b", "~*": "%7E*", "+&=": "%2B%26%3D", "é": "%C3%A9", "a\xffb": "a%EF%BF%BDb"} {
+		if got := EscapeForm(text); got != want {
+			t.Errorf("EscapeForm(%q) = %q, want %q", text, got, want)
+		}
+		if got := UnescapeForm(want); got != strings.ToValidUTF8(text, "\uFFFD") {
+			t.Errorf("UnescapeForm(%q) = %q", want, got)
+		}
+	}
+	if q := Params("a", "1"); !q.Has("a") || q.Has("b") {
+		t.Errorf("Has is wrong for %v", q)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("Params accepted a name without a value")
+		}
+	}()
+	odd := []string{"a", "1", "b"}
+	Params(odd...)
 }
 
 func TestIsBrowserFetch(t *testing.T) {
@@ -330,7 +359,7 @@ func FuzzURL(f *testing.F) {
 		}
 		ParseOrigins(base).TrustsRedirect(raw)
 		ParseGlob(base).Match(raw)
-		ParseHost(raw)
+		classifyHost(raw)
 		ParseQuery(raw)
 		_, _ = AppendQuery(raw, Params("a", base))
 	})

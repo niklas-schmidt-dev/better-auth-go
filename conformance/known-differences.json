@@ -133,5 +133,35 @@
     "scenario": "mcp/lifetime of client documents",
     "where": "outgoing*.headers.cache-control",
     "reason": "As above."
+  },
+  {
+    "scenario": "*",
+    "where": "outbox*token<jwt>.payload.unverified",
+    "reason": "The link that changes the address of a user says if the current one was not verified at that time. If it has been verified since, the link needs a session of the user. Other servers ignore the member."
+  },
+  {
+    "scenario": "api-key-admin/banned users",
+    "where": "step 4 GET /api/auth/get-session *",
+    "reason": "A ban holds for the API keys of the user as well. A request with one gets the answer of a sign-in, 403 BANNED_USER."
+  },
+  {
+    "scenario": "api-key-admin/banned users",
+    "where": "table apikey.*",
+    "reason": "As above. A refused request does not count as a use of the key."
+  },
+  {
+    "scenario": "*",
+    "where": "* set-cookie *oauth_state value",
+    "reason": "The encrypted state is longer in Go, because it names the provider the flow is for. See withoutProvider in src/compare.ts for states that are not encrypted."
+  },
+  {
+    "scenario": "oauth-proxy*",
+    "where": "* *.state",
+    "reason": "As above: the state parameter is an encrypted package that holds the state."
+  },
+  {
+    "scenario": "social/failed callbacks",
+    "where": "step 18 callback: other provider *",
+    "reason": "A state belongs to the provider its flow has started with. The callback of another one answers state_mismatch and keeps it for the right one."
   }
 ]

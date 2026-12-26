@@ -15,8 +15,8 @@ type TokenResult struct {
 	Token string `json:"token"`
 }
 
-// SignJWTInput is the input of signJWT.
-type SignJWTInput struct {
+// SignInput has the claims of a token for [API.Sign].
+type SignInput struct {
 	Payload map[string]any `json:"payload" doc:"The claims of the token"`
 	// Override replaces settings of the plugin for this token.
 	Override *OverrideOptions `json:"overrideOptions"`
@@ -34,15 +34,15 @@ type TokenDefaults struct {
 	ExpiresAt int64    `json:"expirationTime" check:"optional" doc:"The exp claim, in seconds since 1970"`
 }
 
-// VerifyJWTInput is the input of verifyJWT.
-type VerifyJWTInput struct {
+// VerifyInput is a token for [API.Verify].
+type VerifyInput struct {
 	Token string `json:"token"`
 	// Issuer is expected instead of the configured one.
 	Issuer *string `json:"issuer"`
 }
 
-// VerifyJWTResult holds the claims of a valid token. They are nil for any other.
-type VerifyJWTResult struct {
+// VerifyResult holds the claims of a valid token. They are nil for any other.
+type VerifyResult struct {
 	Payload Claims `json:"payload"`
 }
 
@@ -58,36 +58,40 @@ func (c Claims) MarshalJSONTo(enc *jsontext.Encoder) error {
 }
 
 func (p *Plugin) addEndpoints() {
-	p.API.GetJWKS = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.KeySet = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getJwks", Methods: []string{http.MethodGet}, Path: p.config.Keys.Path,
 		Doc: betterauth.Doc{OperationID: "getJSONWebKeySet", Description: "Get the JSON Web Key Set"},
 	}, p.getJWKS)
-	p.API.GetToken = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Token = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getToken", Methods: []string{http.MethodGet}, Path: "/token",
 		NeedsHeader: true, Use: []betterauth.Middleware{betterauth.NeedSession},
 		Doc: betterauth.Doc{OperationID: "getJSONWebToken", Description: "Get a JWT token"},
 	}, p.getToken)
-	p.API.SignJWT = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Sign = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "signJWT", Methods: []string{http.MethodPost},
 	}, p.signJWT)
-	p.API.VerifyJWT = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Verify = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyJWT", Methods: []string{http.MethodPost},
 	}, p.verifyJWT)
 }
 
-func (p *Plugin) getJWKS(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (*jose.KeySet, error) {
+func (p *Plugin) getJWKS(ctx context.Context, _ *betterauth.Request, _ *betterauth.None) (jose.KeySet, error) {
 	if p.remote != nil {
-		return nil, betterauth.StatusError(http.StatusNotFound, "")
+		return jose.KeySet{}, betterauth.StatusError(http.StatusNotFound, "")
 	}
-	return p.keys.keySet(ctx)
+	set, err := p.keys.keySet(ctx)
+	if err != nil {
+		return jose.KeySet{}, err
+	}
+	return *set, nil
 }
 
-func (p *Plugin) getToken(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (*TokenResult, error) {
+func (p *Plugin) getToken(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (TokenResult, error) {
 	token, err := p.SessionToken(ctx, r.Session())
 	if err != nil {
-		return nil, err
+		return TokenResult{}, err
 	}
-	return &TokenResult{Token: token}, nil
+	return TokenResult{Token: token}, nil
 }
 
 func (p *Plugin) addSessionHeader(ctx context.Context, r *betterauth.Request) error {
@@ -107,10 +111,10 @@ func (p *Plugin) addSessionHeader(ctx context.Context, r *betterauth.Request) er
 	return nil
 }
 
-func (p *Plugin) signJWT(ctx context.Context, _ *betterauth.Request, in *SignJWTInput) (*TokenResult, error) {
+func (p *Plugin) signJWT(ctx context.Context, _ *betterauth.Request, in *SignInput) (TokenResult, error) {
 	claims, err := claimSet(in.Payload)
 	if err != nil {
-		return nil, err
+		return TokenResult{}, err
 	}
 	if in.Override != nil && in.Override.JWT != nil {
 		o := in.Override.JWT
@@ -126,12 +130,12 @@ func (p *Plugin) signJWT(ctx context.Context, _ *betterauth.Request, in *SignJWT
 	}
 	token, err := p.Sign(ctx, claims, SignOptions{})
 	if err != nil {
-		return nil, err
+		return TokenResult{}, err
 	}
-	return &TokenResult{Token: token}, nil
+	return TokenResult{Token: token}, nil
 }
 
-func (p *Plugin) verifyJWT(ctx context.Context, r *betterauth.Request, in *VerifyJWTInput) (*VerifyJWTResult, error) {
+func (p *Plugin) verifyJWT(ctx context.Context, r *betterauth.Request, in *VerifyInput) (VerifyResult, error) {
 	var want jose.Expect
 	if in.Issuer != nil && *in.Issuer != "" {
 		want.Issuers = []string{*in.Issuer}
@@ -139,12 +143,12 @@ func (p *Plugin) verifyJWT(ctx context.Context, r *betterauth.Request, in *Verif
 	t, err := p.Verify[map[string]any](ctx, in.Token, want)
 	if err != nil {
 		r.Auth().Logger().DebugContext(ctx, "a JWT was refused", "error", err)
-		return &VerifyJWTResult{}, nil
+		return VerifyResult{}, nil
 	}
 	if !present(t.Claims["sub"]) || !present(t.Claims["aud"]) {
-		return &VerifyJWTResult{}, nil
+		return VerifyResult{}, nil
 	}
-	return &VerifyJWTResult{Payload: t.Claims}, nil
+	return VerifyResult{Payload: t.Claims}, nil
 }
 
 func present(claim any) bool { return claim != nil && claim != "" }

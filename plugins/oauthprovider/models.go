@@ -10,6 +10,7 @@ import (
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -70,7 +71,7 @@ func (o *Object) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 type Client struct {
 	ID       string `db:"id" json:"id"`
 	ClientID string `db:"clientId,unique" json:"clientId"`
-	// Secret is stored as Config.Secrets says. It is nil for clients without one.
+	// Secret is stored as Config.ClientSecretStorage says. It is nil for clients without one.
 	Secret *string `db:"clientSecret" json:"-"`
 	// DiscoveryID names the [ClientDiscovery] that owns the client.
 	DiscoveryID *string `db:"clientDiscoveryId" json:"clientDiscoveryId"`
@@ -110,9 +111,8 @@ type Client struct {
 
 	// AuthMethod is the token_endpoint_auth_method. Only "none" makes a public
 	// client.
-	AuthMethod *string `db:"tokenEndpointAuthMethod" json:"tokenEndpointAuthMethod"`
-	// ApplicationType is "web" or "native".
-	ApplicationType *string `db:"applicationType" json:"applicationType"`
+	AuthMethod      *string          `db:"tokenEndpointAuthMethod" json:"tokenEndpointAuthMethod"`
+	ApplicationType *ApplicationType `db:"applicationType" json:"applicationType"`
 	// Keys is a JWK set as JSON. KeysURI is where the client publishes its keys
 	// instead.
 	Keys          *string `db:"jwks" json:"jwks"`
@@ -136,7 +136,7 @@ func (Client) TableKey() string { return "oauthClient" }
 
 func is(b *bool) bool { return b != nil && *b }
 
-func text(s *string) string {
+func text[S ~string](s *S) S {
 	if s == nil {
 		return ""
 	}
@@ -176,11 +176,11 @@ type Resource struct {
 	// tokens.
 	Identifier string `db:"identifier,unique" json:"identifier"`
 	Name       string `db:"name" json:"name"`
-	// AccessTokenTTL and RefreshTokenTTL are in seconds.
-	AccessTokenTTL  *int64  `db:"accessTokenTtl" json:"accessTokenTtl"`
-	RefreshTokenTTL *int64  `db:"refreshTokenTtl" json:"refreshTokenTtl"`
-	Algorithm       *string `db:"signingAlgorithm" json:"signingAlgorithm"`
-	KeyID           *string `db:"signingKeyId" json:"signingKeyId"`
+	// AccessTokenExpiresIn and RefreshTokenExpiresIn are in seconds.
+	AccessTokenExpiresIn  *int64          `db:"accessTokenTtl" json:"accessTokenTtl"`
+	RefreshTokenExpiresIn *int64          `db:"refreshTokenTtl" json:"refreshTokenTtl"`
+	Algorithm             *jose.Algorithm `db:"signingAlgorithm" json:"signingAlgorithm"`
+	KeyID                 *string         `db:"signingKeyId" json:"signingKeyId"`
 	// AllowedScopes limits the scopes of tokens for this resource.
 	AllowedScopes Strings `db:"allowedScopes,null" json:"allowedScopes"`
 	// Claims are added to access tokens.

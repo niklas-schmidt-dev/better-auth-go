@@ -28,7 +28,7 @@ func (p *Plugin) rememberInState(ctx context.Context, r *betterauth.Request) err
 	if err != nil {
 		return err
 	}
-	if s != nil && Is(&s.User) {
+	if s != nil && IsAnonymous(&s.User) {
 		r.OAuth().AddData(stateMember, s.User.ID)
 	}
 	return nil
@@ -45,7 +45,7 @@ func (p *Plugin) previous(ctx context.Context, r *betterauth.Request) (*betterau
 	if err != nil {
 		p.Auth().Logger().ErrorContext(ctx, "failed to load the session", "error", err)
 	}
-	if s != nil && Is(&s.User) {
+	if s != nil && IsAnonymous(&s.User) {
 		return s, nil
 	}
 
@@ -55,7 +55,7 @@ func (p *Plugin) previous(ctx context.Context, r *betterauth.Request) (*betterau
 	}
 	id, _ := state.ServerData[stateMember].(string)
 	user, err := p.Auth().Users.Get(ctx, id)
-	if errors.Is(err, db.ErrNotFound) || err == nil && !Is(user) {
+	if errors.Is(err, db.ErrNotFound) || err == nil && !IsAnonymous(user) {
 		return nil, nil
 	}
 	if err != nil {
@@ -100,7 +100,7 @@ func (p *Plugin) link(ctx context.Context, r *betterauth.Request) error {
 			return err
 		}
 	}
-	if p.config.Keep || next.User.ID == old.User.ID || Is(&next.User) {
+	if p.config.DisableDeletion || next.User.ID == old.User.ID || IsAnonymous(&next.User) {
 		return nil
 	}
 	if err := p.Auth().Users.Delete(ctx, old.User.ID); err != nil {

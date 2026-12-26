@@ -358,8 +358,8 @@ func TestToken(t *testing.T) {
 		stored func(token string) string
 	}{
 		{"plain", magiclink.Config{}, func(s string) string { return s }},
-		{"hashed", magiclink.Config{TokenStorage: secret.Hashed}, secret.HashBase64URL},
-		{"custom hash", magiclink.Config{TokenStorage: secret.HashedBy(hash)}, func(s string) string { return s + "hashed" }},
+		{"hashed", magiclink.Config{Storage: secret.Hashed}, secret.HashBase64URL},
+		{"custom hash", magiclink.Config{Storage: secret.HashedBy(hash)}, func(s string) string { return s + "hashed" }},
 		{"generated", magiclink.Config{GenerateToken: func(_ context.Context, email string) (string, error) { return "custom&" + email, nil }},
 			func(string) string { return "custom&" + testUser.Email }},
 	} {
@@ -599,7 +599,7 @@ func TestRateLimit(t *testing.T) {
 		window time.Duration
 	}{
 		"default": {magiclink.Config{}, 5, time.Minute},
-		"custom":  {magiclink.Config{RateLimitMax: 2, RateLimitWindow: 10 * time.Second}, 2, 10 * time.Second},
+		"custom":  {magiclink.Config{RateLimit: betterauth.RateLimitRule{Max: 2, Window: 10 * time.Second}}, 2, 10 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

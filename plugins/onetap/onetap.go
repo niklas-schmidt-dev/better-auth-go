@@ -63,7 +63,7 @@ func New(c Config) *Plugin {
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "one-tap" }
 
-// CallbackInput is the input of the callback.
+// CallbackInput is what the page got from Google.
 type CallbackInput struct {
 	IDToken string `json:"idToken" doc:"Google ID token, which the client obtains from the One Tap API"`
 	// CallbackURL is where the page goes afterwards. The server only refuses

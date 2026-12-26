@@ -10,6 +10,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/customsession"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/multisession"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/onetimetoken"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func init() {
@@ -25,7 +26,7 @@ func init() {
 	})
 	register("one-time-token-variants", func(env *Environment) betterauth.Config {
 		return withPlugins(env, onetimetoken.New(onetimetoken.Config{
-			ServerOnly: true, ExpiresIn: time.Minute, Storage: onetimetoken.Storage{Hashed: true}, Header: true,
+			DisableClientRequests: true, ExpiresIn: time.Minute, Storage: secret.Hashed, Header: true,
 		}))
 	})
 	register("custom-session", with(func(_ *Environment, c *betterauth.Config) {

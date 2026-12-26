@@ -105,7 +105,7 @@ func TestConfig(t *testing.T) {
 	if e.p.ID() != "oauth-provider" || e.p.Resource() != resource {
 		t.Errorf("id %s, resource %s", e.p.ID(), e.p.Resource())
 	}
-	if p, ok := oauthprovider.Find(e.Auth); !ok || p != e.p.Plugin {
+	if p, ok := e.Auth.Plugin[*oauthprovider.Plugin](); !ok || p != e.p.Plugin {
 		t.Error("the provider is not found")
 	}
 }
@@ -117,7 +117,7 @@ func TestRegistration(t *testing.T) {
 		t.Parallel()
 		e := start(t, nil)
 		e.app.Post(t, "/oauth2/register", in, backend).Want(t, 403)
-		m, err := e.p.API.GetServerConfig.Call(t.Context(), betterauth.None{})
+		m, err := e.p.API.ServerMetadata.Call(t.Context(), betterauth.None{})
 		if err != nil || m.RegistrationEndpoint != "" || m.Extra["client_id_metadata_document_supported"] != nil {
 			t.Errorf("metadata %+v, %v", m, err)
 		}
@@ -125,7 +125,7 @@ func TestRegistration(t *testing.T) {
 	t.Run("on", func(t *testing.T) {
 		t.Parallel()
 		e := start(t, anybody)
-		m, err := e.p.API.GetServerConfig.Call(t.Context(), betterauth.None{})
+		m, err := e.p.API.ServerMetadata.Call(t.Context(), betterauth.None{})
 		if err != nil || m.RegistrationEndpoint != e.BaseURL+"/oauth2/register" || m.Extra["client_id_metadata_document_supported"] != nil {
 			t.Errorf("metadata %+v, %v", m, err)
 		}
@@ -240,7 +240,7 @@ func TestProtect(t *testing.T) {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		return v.Middleware(next)
+		return v.RequireToken(next)
 	}
 	scopes := func(list ...string) func(c *oauth.AccessTokenConfig) {
 		return func(c *oauth.AccessTokenConfig) { c.Scopes = list }
@@ -315,7 +315,7 @@ func TestProtect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := v.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				v.WriteError(w, r, oauth.InsufficientScope("", "tools:admin"))
 			}))
 			const message = "access token is missing required scope: tools:admin"
@@ -411,7 +411,7 @@ func TestProtect(t *testing.T) {
 			t.Fatal(err)
 		}
 		asks := func(description string) http.Handler {
-			return v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			return v.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				v.WriteError(w, r, oauth.InsufficientScope(description, "tools:admin"))
 			}))
 		}
@@ -420,7 +420,7 @@ func TestProtect(t *testing.T) {
 
 		// Its own answers are not touched, since a new token would not help.
 		for _, status := range []int{401, 403, 500} {
-			w := call(t, v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "not a member", status) })), token...)
+			w := call(t, v.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "not a member", status) })), token...)
 			if w.Code != status || w.Body.String() != "not a member\n" || w.Header().Get("WWW-Authenticate") != "" {
 				t.Errorf("status %d, body %q, headers %v", w.Code, w.Body, w.Header())
 			}
@@ -438,7 +438,7 @@ func TestProtect(t *testing.T) {
 						t.Errorf("panic %v, want %v", got, v2)
 					}
 				}()
-				call(t, v.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(v2) })), token...)
+				call(t, v.RequireToken(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(v2) })), token...)
 			}()
 		}
 	})
@@ -510,7 +510,7 @@ func TestKeySources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if w := call(t, v.Middleware(echo), "Authorization", "Bearer "+e.machine(t, "tools:read")); w.Code != 200 || !slices.Equal(asked, []string{e.BaseURL + "/jwks"}) {
+		if w := call(t, v.RequireToken(echo), "Authorization", "Bearer "+e.machine(t, "tools:read")); w.Code != 200 || !slices.Equal(asked, []string{e.BaseURL + "/jwks"}) {
 			t.Errorf("status %d, body %s, asked %q", w.Code, w.Body, asked)
 		}
 	})
@@ -587,7 +587,7 @@ func TestSeparateServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.Middleware(echo)
+		return v.RequireToken(echo)
 	}
 	const challenge = `resource_metadata="` + metadataURL + `"`
 	h := protect(nil)

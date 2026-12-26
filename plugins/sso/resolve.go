@@ -13,8 +13,7 @@ import (
 
 // Identity is a user as an identity provider has authenticated it.
 type Identity struct {
-	// Protocol is "oidc" or "saml".
-	Protocol   string
+	Protocol   Protocol
 	ProviderID string
 	// Account identifies the user for good, unlike an address.
 	Account IdentityKey
@@ -44,8 +43,8 @@ type Resolution struct {
 	// UserID is the user to sign in. The identity is linked to it if it is new,
 	// and must not belong to somebody else.
 	UserID string
-	// UpdateUser overwrites the user with the profile.
-	UpdateUser bool
+	// UpdateUserInfo overwrites the user with the profile.
+	UpdateUserInfo bool
 	// Refusal ends the sign-in.
 	Refusal *Refusal
 }
@@ -58,7 +57,7 @@ type Refusal struct {
 
 // authentication is a verified identity on its way to a session.
 type authentication struct {
-	protocol  protocol
+	protocol  Protocol
 	provider  *Provider
 	reference *Reference
 	signIn    betterauth.ExternalSignIn
@@ -76,10 +75,7 @@ func (p *Plugin) authenticate(ctx context.Context, r *betterauth.Request, a *aut
 	// configuration does not mean them.
 	a.signIn.IgnoreTrustedProviders = true
 	a.identity.ProviderID, a.identity.Profile, a.identity.Reference = provider.ProviderID, *profile, *a.reference
-	a.identity.Protocol = "oidc"
-	if a.protocol == protocolSAML {
-		a.identity.Protocol = "saml"
-	}
+	a.identity.Protocol = a.protocol
 	resolve := p.config.ResolveUser
 	if c := p.Auth().Config(); resolve != nil && c.SecondaryStorage != nil && (!c.Session.StoreInDatabase || c.Session.PreserveInDatabase) {
 		return nil, ErrResolutionNeedsSessions
@@ -165,7 +161,7 @@ func (p *Plugin) lock(ctx context.Context, id, providerID string) (*Provider, er
 func (p *Plugin) resolve(ctx context.Context, a *authentication, in *betterauth.ExternalSignIn) error {
 	id := a.identity
 	id.Claims, id.IDTokenClaims = maps.Clone(id.Claims), maps.Clone(id.IDTokenClaims)
-	decision, err := p.config.ResolveUser(ctx, &id)
+	decision, err := p.config.ResolveUser(ctx, id)
 	log := p.Auth().Logger()
 	if err != nil {
 		log.ErrorContext(ctx, "SSO user resolution failed")
@@ -180,7 +176,7 @@ func (p *Plugin) resolve(ctx context.Context, a *authentication, in *betterauth.
 	}
 	in.ExactBinding = true
 	if decision.UserID != "" {
-		in.UserID, in.UpdateUserInfo = decision.UserID, decision.UpdateUser
+		in.UserID, in.UpdateUserInfo = decision.UserID, decision.UpdateUserInfo
 	}
 	return nil
 }

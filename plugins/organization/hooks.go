@@ -70,7 +70,7 @@ type OrganizationEvent struct {
 // OrganizationUpdateEvent announces the update of an organization.
 type OrganizationUpdateEvent struct {
 	OrganizationID string
-	Update         *OrganizationUpdate
+	Update         *Changes
 	User           *betterauth.User
 	Member         *Member
 }
@@ -112,7 +112,7 @@ type TeamEvent struct {
 // TeamUpdateEvent announces the update of a team.
 type TeamUpdateEvent struct {
 	TeamEvent
-	Update *TeamUpdate
+	Update *TeamChanges
 }
 
 // TeamMemberEvent is about the membership of User in a team.

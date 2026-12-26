@@ -199,8 +199,8 @@ func TestMatchHost(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got := MatchHost(c.host, c.pattern); got != c.want {
-				t.Errorf("MatchHost(%q, %q) = %v", c.host, c.pattern, got)
+			if got := matchHost(c.host, c.pattern); got != c.want {
+				t.Errorf("matchHost(%q, %q) = %v", c.host, c.pattern, got)
 			}
 		})
 	}
@@ -221,25 +221,5 @@ func TestBaseURLFromEnv(t *testing.T) {
 		if got := BaseURLFromEnv(func(name string) string { return c.env[name] }); got != c.want {
 			t.Errorf("BaseURLFromEnv(%v) = %q, want %q", c.env, got, c.want)
 		}
-	}
-}
-
-func TestRoutePath(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ name, url, base, want string }{
-		{"base path", "http://localhost:3000/api/auth/sign-in", "/api/auth", "/sign-in"},
-		{"base path with trailing slash", "http://localhost:3000/api/auth/sign-in", "/api/auth/", "/sign-in"},
-		{"the base path itself", "http://localhost:3000/api/auth", "/api/auth/", "/"},
-		{"root", "http://localhost:3000/sign-in/", "/", "/sign-in"},
-		{"no base path", "http://localhost:3000/sign-in", "", "/sign-in"},
-		{"only a string prefix", "http://localhost:3000/api/authevil/x", "/api/auth", "/api/authevil/x"},
-		{"malformed", "not a url", "/api/auth", "/"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			if got := RoutePath(c.url, c.base); got != c.want {
-				t.Errorf("RoutePath(%q, %q) = %q, want %q", c.url, c.base, got, c.want)
-			}
-		})
 	}
 }

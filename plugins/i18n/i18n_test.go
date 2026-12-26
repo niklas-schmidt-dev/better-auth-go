@@ -52,7 +52,8 @@ func fail(t *testing.T, srv *betterauthtest.Instance, opts ...betterauthtest.Req
 
 func TestLocale(t *testing.T) {
 	t.Parallel()
-	custom := func(_ context.Context, r *betterauth.Request) ([]string, error) {
+	custom := func(ctx context.Context) ([]string, error) {
+		r, _ := betterauth.RequestFrom(ctx)
 		return r.Header.Values("X-Custom-Locale"), nil
 	}
 	header := betterauthtest.WithHeader
@@ -113,7 +114,7 @@ func TestMissingTranslation(t *testing.T) {
 func TestFromGo(t *testing.T) {
 	t.Parallel()
 	srv := serve(t, i18n.Config{Translations: translations("en", "fr"), Detect: []i18n.Detector{
-		func(context.Context, *betterauth.Request) ([]string, error) { return []string{"fr"}, nil },
+		func(context.Context) ([]string, error) { return []string{"fr"}, nil },
 	}})
 	_, err := srv.API.SignInEmail.Call(t.Context(), betterauth.SignInEmailInput{Email: "nobody@example.com", Password: "wrong password"})
 	if e, ok := errors.AsType[*betterauth.Error](err); !ok || !errors.Is(err, betterauth.ErrInvalidEmailOrPassword) || e.Message != french {
@@ -184,7 +185,7 @@ func TestConfigErrors(t *testing.T) {
 func TestDetectorError(t *testing.T) {
 	t.Parallel()
 	srv := serve(t, i18n.Config{Translations: translations("en"), Detect: []i18n.Detector{
-		func(context.Context, *betterauth.Request) ([]string, error) { return nil, errors.New("lookup failed") },
+		func(context.Context) ([]string, error) { return nil, errors.New("lookup failed") },
 	}})
 	srv.Client().Post(t, "/sign-in/email", map[string]any{"email": "nobody@example.com", "password": "wrong password"}).Want(t, 500)
 }

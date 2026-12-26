@@ -60,8 +60,8 @@ func TestJoinOrganization(t *testing.T) {
 		"default": {role: "member"},
 		"SAML":    {saml: true, role: "member"},
 		"role":    {config: sso.OrganizationProvisioning{Role: "billing"}, role: "billing"},
-		"role per user": {config: sso.OrganizationProvisioning{RoleFunc: func(ctx context.Context, p *sso.Provisioning) (string, error) {
-			return "admin", seen.Record(ctx, *p)
+		"role per user": {config: sso.OrganizationProvisioning{RoleFunc: func(ctx context.Context, p sso.Provisioning) (string, error) {
+			return "admin", seen.Record(ctx, p)
 		}}, role: "admin"},
 		"disabled": {config: sso.OrganizationProvisioning{Disabled: true}},
 		"already a member": {prepare: func(t *testing.T, s *server, id string) {
@@ -110,7 +110,7 @@ func TestJoinOrganization(t *testing.T) {
 // TestSAMLRoleFunc covers that the callback gets the attributes themselves.
 func TestSAMLRoleFunc(t *testing.T) {
 	t.Parallel()
-	s := start(t, sso.Config{Organizations: sso.OrganizationProvisioning{RoleFunc: func(_ context.Context, p *sso.Provisioning) (string, error) {
+	s := start(t, sso.Config{Organizations: sso.OrganizationProvisioning{RoleFunc: func(_ context.Context, p sso.Provisioning) (string, error) {
 		if p.UserInfo["group"] == "admins" {
 			return "admin", nil
 		}

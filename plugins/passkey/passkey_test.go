@@ -481,7 +481,7 @@ func TestChallenge(t *testing.T) {
 	})
 	t.Run("own cookie", func(t *testing.T) {
 		t.Parallel()
-		srv, _ := newServer(t, passkey.Config{ChallengeCookie: "my-app-passkey"})
+		srv, _ := newServer(t, passkey.Config{CookieName: "my-app-passkey"})
 		c := srv.SignIn(t)
 		register(t, c, newAuthenticator(t, passkey.ES256))
 		if c.Cookie("better-auth.my-app-passkey") == "" {
@@ -553,7 +553,7 @@ func TestClonedAuthenticator(t *testing.T) {
 			const clones = 4
 			arrived.Add(clones)
 			srv := betterauthtest.Options{Database: betterauthtest.Database(database)}.New(t, func(c *betterauth.Config) {
-				c.Plugins = append(c.Plugins, passkey.New(passkey.Config{Authentication: passkey.Authentication{AfterVerify: func(context.Context, *passkey.VerifiedAuthentication) error {
+				c.Plugins = append(c.Plugins, passkey.New(passkey.Config{Authentication: passkey.Authentication{AfterVerify: func(context.Context, passkey.VerifiedAuthentication) error {
 					arrived.Done()
 					arrived.Wait() // until all have passed the check
 					return nil
@@ -676,7 +676,7 @@ func TestSignUpWithPasskey(t *testing.T) {
 	invite := func(srv **betterauthtest.Instance) passkey.Registration {
 		return passkey.Registration{
 			AllowSignedOut: true, ResolveUser: resolve("pending"),
-			AfterVerify: func(ctx context.Context, v *passkey.VerifiedRegistration) (passkey.Assignment, error) {
+			AfterVerify: func(ctx context.Context, v passkey.VerifiedRegistration) (passkey.Assignment, error) {
 				u := &betterauth.User{Name: "Passkey First", Email: v.Context + "@example.com"}
 				err := (*srv).Users.Create(ctx, u, betterauth.ProvisioningSource{Method: "passkey"})
 				return passkey.Assignment{UserID: u.ID}, err
@@ -794,7 +794,7 @@ func TestAfterRegistration(t *testing.T) {
 	t.Run("name", func(t *testing.T) {
 		t.Parallel()
 		calls := 0
-		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AfterVerify: func(_ context.Context, v *passkey.VerifiedRegistration) (passkey.Assignment, error) {
+		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AfterVerify: func(_ context.Context, v passkey.VerifiedRegistration) (passkey.Assignment, error) {
 			calls++
 			if v.Passkey.CredentialID != v.Response["id"] || v.AttestationFormat != "none" || !v.UserVerified || v.User.Name != betterauthtest.TestUser().Email {
 				t.Errorf("registration %+v", v)
@@ -835,7 +835,7 @@ func TestAfterRegistration(t *testing.T) {
 		var passed string
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{
 			AllowSignedOut: true, ResolveUser: resolve("pre-auth-user-id"),
-			AfterVerify: func(_ context.Context, v *passkey.VerifiedRegistration) (passkey.Assignment, error) {
+			AfterVerify: func(_ context.Context, v passkey.VerifiedRegistration) (passkey.Assignment, error) {
 				passed = v.Context
 				return passkey.Assignment{UserID: owner}, nil
 			},
@@ -870,11 +870,11 @@ func TestAfterRegistration(t *testing.T) {
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AllowSignedOut: true, ResolveUser: resolve("nobody")}})
 		c := srv.Client()
 		response := newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{})
-		c.Post(t, "/passkey/verify-registration", object{"response": response, "createSession": true}).WantError(t, 500, passkey.ErrUserNotFound)
+		c.Post(t, "/passkey/verify-registration", object{"response": response, "createSession": true}).WantError(t, 500, betterauth.ErrUserNotFound)
 	})
 	t.Run("error", func(t *testing.T) {
 		t.Parallel()
-		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AfterVerify: func(context.Context, *passkey.VerifiedRegistration) (passkey.Assignment, error) {
+		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{AfterVerify: func(context.Context, passkey.VerifiedRegistration) (passkey.Assignment, error) {
 			return passkey.Assignment{}, errors.New("database unavailable")
 		}}})
 		c := srv.SignIn(t)
@@ -887,9 +887,9 @@ func TestAfterRegistration(t *testing.T) {
 
 func TestAfterAuthentication(t *testing.T) {
 	t.Parallel()
-	var seen *passkey.VerifiedAuthentication
+	var seen passkey.VerifiedAuthentication
 	fail := error(nil)
-	srv, _ := newServer(t, passkey.Config{Authentication: passkey.Authentication{AfterVerify: func(_ context.Context, v *passkey.VerifiedAuthentication) error {
+	srv, _ := newServer(t, passkey.Config{Authentication: passkey.Authentication{AfterVerify: func(_ context.Context, v passkey.VerifiedAuthentication) error {
 		seen = v
 		return fail
 	}}})
@@ -1035,11 +1035,6 @@ func TestAuthenticatorName(t *testing.T) {
 			t.Errorf("AuthenticatorName(%q) = %q, want %q", aaguid, got, want)
 		}
 	}
-	names := passkey.AuthenticatorNames()
-	names["00000000-0000-0000-0000-000000000000"] = "Spoofed Provider"
-	if len(names) != 15 || passkey.AuthenticatorName("00000000-0000-0000-0000-000000000000") != "" {
-		t.Error("the list can be changed from outside")
-	}
 }
 
 func TestStatelessServer(t *testing.T) {
@@ -1048,5 +1043,34 @@ func TestStatelessServer(t *testing.T) {
 	r := srv.Client().Get(t, "/passkey/generate-authenticate-options").Want(t, http.StatusOK)
 	if r.Decode[passkey.RequestOptions](t).Challenge == "" {
 		t.Errorf("reply %s", r.Body)
+	}
+}
+
+// A passkey signs in without anything else, so it does not stay on an account that
+// the owner of the address takes over.
+func TestClaim(t *testing.T) {
+	t.Parallel()
+	srv, _ := newServer(t, passkey.Config{})
+	browser := srv.SignIn(t)
+	d := newAuthenticator(t, passkey.ES256)
+	register(t, browser, d)
+	pending := registrationOptions(t, browser, "")
+	early, err := srv.Users.Get(t.Context(), current(t, browser).User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err := srv.Users.ClaimEmail(t.Context(), early); err != nil || !u.EmailVerified {
+		t.Fatalf("user %+v, %v", u, err)
+	}
+	if rows := stored(t, srv); len(rows) != 0 {
+		t.Errorf("passkeys %+v", rows)
+	}
+	if _, r := signIn(t, srv, d, situation{}); r.Status != http.StatusUnauthorized || r.Code() != passkey.ErrNotFound.Code {
+		t.Errorf("the passkey still signs in: %d %s", r.Status, r.Body)
+	}
+	// A registration that has begun before does not go on.
+	verifyRegistration(t, browser, newAuthenticator(t, passkey.ES256).create(pending.Challenge, situation{})).Want(t, http.StatusUnauthorized)
+	if rows := stored(t, srv); len(rows) != 0 {
+		t.Errorf("passkeys %+v", rows)
 	}
 }

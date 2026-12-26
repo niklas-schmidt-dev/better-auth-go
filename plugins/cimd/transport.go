@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,12 +100,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // resolve returns the addresses of a host, all of which are public.
 func (t *Transport) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
-	h := netx.ParseHost(host)
-	if h.Kind != netx.HostPublic {
+	if !netx.IsPublicHost(host) {
 		return nil, errNotPublic
 	}
-	if h.Addr.IsValid() {
-		return []netip.Addr{h.Addr}, nil
+	if addr, ok := netx.ParseIP(strings.Trim(host, "[]")); ok {
+		return []netip.Addr{addr}, nil
 	}
 	select {
 	case t.lookups <- struct{}{}:
@@ -144,7 +144,7 @@ func (t *Transport) resolve(ctx context.Context, host string) ([]netip.Addr, err
 		return nil, errors.New("cimd: the host has no address")
 	}
 	for _, address := range a.addresses {
-		if netx.ClassifyAddr(address) != netx.HostPublic {
+		if !netx.IsPublicAddr(address) {
 			return nil, errNotPublic
 		}
 	}

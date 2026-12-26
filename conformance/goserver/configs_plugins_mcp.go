@@ -43,7 +43,9 @@ func init() {
 			Transport: env.HTTPClient.Transport, RevalidateAfter: -1, StaleIfError: time.Hour,
 			Limits:        cimd.Limits{RetryInterval: -1, PerMinute: 1000, PerOriginPerMinute: 1000},
 			AllowDocument: func(_ context.Context, id string) (bool, error) { return host(id) != "blocked.example.net", nil },
-			AllowKeysURI:  func(_ context.Context, _, uri string) (bool, error) { return host(uri) == "keys.example.org", nil },
+			AllowKeysURI: func(_ context.Context, k oauthprovider.ClientKeysURI) (bool, error) {
+				return host(k.URI) == "keys.example.org", nil
+			},
 			OnCreated: func(_ context.Context, e cimd.Event) error {
 				env.Send("client-created", message(e))
 				return nil
@@ -80,7 +82,7 @@ func (s *mcpServer) Register(reg *betterauth.Registry) error {
 			if err != nil {
 				return err
 			}
-			s.mux.Handle(path, v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.mux.Handle(path, v.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if path == "/mcp/admin" {
 					v.WriteError(w, r, oauth.InsufficientScope("this tool is for administrators", "tools:admin"))
 					return

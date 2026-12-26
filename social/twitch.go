@@ -19,9 +19,9 @@ func Twitch(c TwitchConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "twitch",
 		name: "Twitch",
-		endpoints: Endpoints{
-			Authorization: "https://id.twitch.tv/oauth2/authorize",
-			Token:         "https://id.twitch.tv/oauth2/token",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://id.twitch.tv/oauth2/authorize",
+			TokenURL:         "https://id.twitch.tv/oauth2/token",
 		},
 		scopes:    []string{"user:read:email", "openid"},
 		authorize: oauth.AuthorizationOptions{Claims: requested},

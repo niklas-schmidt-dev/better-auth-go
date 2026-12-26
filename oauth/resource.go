@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // Error codes of rejected resource requests (RFC 6750, RFC 9449).
@@ -45,7 +46,7 @@ func invalidToken(description string, cause error) *TokenError {
 }
 
 // InsufficientScope returns the [*TokenError] for a valid token that lacks
-// scopes. Handlers behind [AccessTokenVerifier.Middleware] use it for scopes
+// scopes. Handlers behind [AccessTokenVerifier.RequireToken] use it for scopes
 // that only some operations need. An empty description names the scopes. Invalid
 // scope names or descriptions yield an ordinary error, since they are bugs in
 // the calling code.
@@ -339,9 +340,9 @@ func claimsError(err error) error {
 
 func (v *AccessTokenVerifier) introspect(ctx context.Context, token string) (map[string]any, error) {
 	in := v.cfg.Introspection
-	body := NewParams("client_id", in.ClientID, "client_secret", in.ClientSecret,
+	body := netx.Params("client_id", in.ClientID, "client_secret", in.ClientSecret,
 		"token", token, "token_type_hint", "access_token")
-	req, err := postForm(ctx, in.URL, &body)
+	req, err := postForm(ctx, in.URL, body)
 	if err != nil {
 		return nil, fmt.Errorf("oauth: introspection endpoint: %w", err)
 	}
@@ -376,16 +377,16 @@ func grantedScopes(claims map[string]any) (scopes []string, ok bool) {
 
 type accessTokenKey struct{}
 
-// AccessTokenFrom returns the token that [AccessTokenVerifier.Middleware]
+// AccessTokenFrom returns the token that [AccessTokenVerifier.RequireToken]
 // verified for the request.
 func AccessTokenFrom(ctx context.Context) (*AccessToken, bool) {
 	token, ok := ctx.Value(accessTokenKey{}).(*AccessToken)
 	return token, ok
 }
 
-// Middleware lets only requests with a valid access token reach next and
+// RequireToken lets only requests with a valid access token reach next and
 // answers all others with a WWW-Authenticate challenge.
-func (v *AccessTokenVerifier) Middleware(next http.Handler) http.Handler {
+func (v *AccessTokenVerifier) RequireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, err := v.VerifyRequest(r.Context(), v.ResourceRequest(r))
 		if err != nil {

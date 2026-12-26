@@ -33,9 +33,9 @@ type DeviceAuthorization struct {
 // DeviceAPI holds the endpoints of [DeviceAuthorization].
 type DeviceAPI struct {
 	deviceauthorization.API
-	// Code replaces the endpoint of the embedded plugin with one that also
+	// RequestCode replaces the endpoint of the embedded plugin with one that also
 	// accepts client credentials and resources.
-	Code *betterauth.Endpoint[DeviceCodeInput, *deviceauthorization.CodeResult]
+	RequestCode *betterauth.Endpoint[DeviceCodeInput, deviceauthorization.CodeResult]
 }
 
 // NewDeviceAuthorization lets registered clients sign users in on devices
@@ -64,7 +64,7 @@ func NewDeviceAuthorization(c deviceauthorization.Config) *DeviceAuthorization {
 	}
 	d.Plugin = deviceauthorization.New(c)
 	d.API.API = d.Plugin.API
-	d.API.Code = betterauth.NewEndpoint(betterauth.Spec{
+	d.API.RequestCode = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deviceCode", Methods: []string{http.MethodPost}, Path: pathDeviceCode, NoStore: true, OnInvalid: invalidDeviceRequest,
 		MediaTypes: []string{"application/json", formOnly[0]}, Optional: []string{"client_id"},
 		Doc: betterauth.Doc{
@@ -80,23 +80,27 @@ func NewDeviceAuthorization(c deviceauthorization.Config) *DeviceAuthorization {
 
 var deviceErrors = map[int]string{http.StatusUnauthorized: "Invalid Basic client authentication"}
 
+// Unwrap returns the plugin inside, which betterauth.Auth.Plugin finds with it.
+func (d *DeviceAuthorization) Unwrap() betterauth.Plugin { return d.Plugin }
+
 // Register implements betterauth.Plugin.
 func (d *DeviceAuthorization) Register(reg *betterauth.Registry) error {
 	if err := d.Plugin.Register(reg); err != nil {
 		return err
 	}
-	reg.Endpoint(d.API.Code) // instead of the one with the same name
+	reg.Endpoint(d.API.RequestCode) // instead of the one with the same name
 	auth := reg.Auth()
 	reg.OnInit(func(context.Context) error {
-		p, ok := Find(auth)
+		p, ok := auth.Plugin[*Plugin]()
 		if !ok {
 			return errors.New("the oauth-provider plugin is required")
 		}
 		d.provider = p
 		return p.Extend(&Extension{
 			Grants: map[string]GrantHandler{deviceauthorization.GrantType: d.exchange},
-			Metadata: func(_ context.Context, in *MetadataInput) (map[string]any, error) {
-				return map[string]any{"device_authorization_endpoint": endpointURL(in.Request, pathDeviceCode)}, nil
+			Metadata: func(ctx context.Context, _ MetadataInput) (map[string]any, error) {
+				r, _ := betterauth.RequestFrom(ctx)
+				return map[string]any{"device_authorization_endpoint": endpointURL(r, pathDeviceCode)}, nil
 			},
 		})
 	})
@@ -160,7 +164,7 @@ func invalidDeviceRequest(ctx context.Context, r *betterauth.Request, invalid *b
 
 type deviceInputKey struct{}
 
-func (d *DeviceAuthorization) issueCode(ctx context.Context, r *betterauth.Request, in *DeviceCodeInput) (*deviceauthorization.CodeResult, error) {
+func (d *DeviceAuthorization) issueCode(ctx context.Context, r *betterauth.Request, in *DeviceCodeInput) (deviceauthorization.CodeResult, error) {
 	r.SetValue(deviceInputKey{}, in) // for authorizeRequest
 	return d.IssueCode(ctx, r, &deviceauthorization.CodeInput{ClientID: in.ClientID, UserID: in.UserID, Scope: in.Scope})
 }
@@ -168,7 +172,8 @@ func (d *DeviceAuthorization) issueCode(ctx context.Context, r *betterauth.Reque
 // authorizeRequest checks everything about a request for codes that the token
 // endpoint will check. It leaves clients the provider does not know to the
 // configuration of the plugin.
-func (d *DeviceAuthorization) authorizeRequest(ctx context.Context, r *betterauth.Request, base *deviceauthorization.CodeInput) (*deviceauthorization.Authorization, error) {
+func (d *DeviceAuthorization) authorizeRequest(ctx context.Context, base *deviceauthorization.CodeInput) (*deviceauthorization.Authorization, error) {
+	r, _ := betterauth.RequestFrom(ctx)
 	in, _ := r.Value(deviceInputKey{}).(*DeviceCodeInput)
 	if in == nil {
 		return nil, errors.New("oauthprovider: the endpoint for device codes was replaced")
@@ -249,31 +254,31 @@ func deviceGrant(code *deviceauthorization.DeviceCode) (clientID string, resourc
 
 // checkSession keeps codes of registered clients from becoming sessions, also
 // when the client has been deleted.
-func (d *DeviceAuthorization) checkSession(_ context.Context, _ *betterauth.Request, code *deviceauthorization.DeviceCode) error {
+func (d *DeviceAuthorization) checkSession(_ context.Context, code *deviceauthorization.DeviceCode) error {
 	if clientID, _ := deviceGrant(code); clientID == "" {
 		return nil
 	}
 	return badRequest(codeInvalidGrant, "This device code must be exchanged at the OAuth token endpoint (/oauth2/token).")
 }
 
-func (d *DeviceAuthorization) describe(code *deviceauthorization.DeviceCode) map[string]any {
+func (d *DeviceAuthorization) describe(_ context.Context, code *deviceauthorization.DeviceCode) (map[string]any, error) {
 	clientID, resources := deviceGrant(code)
 	if clientID == "" || resources == nil {
-		return nil
+		return nil, nil
 	}
-	return map[string]any{"resource": audienceClaim(resources)}
+	return map[string]any{"resource": audienceClaim(resources)}, nil
 }
 
 // exchange is the grant of the token endpoint.
-func (d *DeviceAuthorization) exchange(ctx context.Context, g *Grant) (*TokenResponse, error) {
+func (d *DeviceAuthorization) exchange(ctx context.Context, g *Grant) (TokenResponse, error) {
 	deviceCode, _ := g.Input.Extra["device_code"].(string)
 	if deviceCode == "" {
-		return nil, badRequest(codeInvalidRequest, "device_code is required")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "device_code is required")
 	}
 	// Before the code, so that somebody who is no client learns nothing about it.
 	client, err := g.AuthenticateClient(ctx, ClientAuthOptions{AllowPublic: true})
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	var (
 		scopes, bound, resources []string
@@ -300,22 +305,22 @@ func (d *DeviceAuthorization) exchange(ctx context.Context, g *Grant) (*TokenRes
 			} else if bound == nil || !containsAll(bound, resources) {
 				return badRequest(codeInvalidTarget, "Requested resource was not authorized by the user")
 			}
-			policy, err := g.p.policy(ctx, g.Request, client.ClientID, resources, scopes)
+			policy, err := g.p.policy(ctx, g.r, client.ClientID, resources, scopes)
 			if err != nil || client.Confirmation != nil {
 				return err
 			}
-			proof, err = g.p.bind(ctx, g.Request, bindingRequest{client: client.Client, required: policy.dpopRequired})
+			proof, err = g.p.bind(ctx, g.r, bindingRequest{client: client.Client, required: policy.dpopRequired})
 			return err
 		},
 	})
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	confirmation := client.Confirmation
 	if proof != nil {
 		// After the code is taken; see binding.
 		if err := proof.claim(ctx); err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 		confirmation = proof.confirmation
 	}

@@ -29,7 +29,8 @@ import (
 // value literally. Without Fold, whether strings compare case-sensitively is up
 // to the collation of the backend. Where NULL sorts is up to the backend too.
 //
-// Errors: a violated primary key or unique index matches [ErrUnique], and a
+// Errors: a violated primary key or unique index matches [ErrUnique], a table that
+// is missing [ErrNoTable], and a
 // canceled context matches context.Canceled. A driver may report the error of a
 // statement from the returned Rows instead of the call.
 //

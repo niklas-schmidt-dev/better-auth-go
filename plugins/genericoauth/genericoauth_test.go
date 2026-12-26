@@ -20,6 +20,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/genericoauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
@@ -198,7 +199,7 @@ func TestAuthorizationURL(t *testing.T) {
 			plain(func(c *genericoauth.ProviderConfig) {
 				c.Prompt, c.AccessType, c.ResponseMode, c.ResponseType = "consent", "offline", "form_post", "code"
 				c.DisablePKCE, c.RedirectURI = true, "https://app.example.com/back"
-				c.AuthorizationParams = oauth.NewParams("audience", "api", "nonce", "fixed", "state", "fixed", "hd", "a")
+				c.AuthorizationParams = netx.Params("audience", "api", "nonce", "fixed", "state", "fixed", "hd", "a")
 			}),
 			map[string]any{"additionalParams": map[string]string{"hd": "b"}, "loginHint": "ada"},
 			map[string]string{
@@ -265,7 +266,7 @@ func TestTokenRequest(t *testing.T) {
 		}},
 		"basic with parameters and headers": {func(c *genericoauth.ProviderConfig) {
 			c.Auth = oauth.AuthBasic
-			c.TokenParams = oauth.NewParams("audience", "api", "grant_type", "password")
+			c.TokenParams = netx.Params("audience", "api", "grant_type", "password")
 			c.TokenHeader = http.Header{"X-Staging": {"token"}}
 			c.DisablePKCE = true
 		}, func(t *testing.T, r betterauthtest.OutgoingRequest) {
@@ -280,7 +281,7 @@ func TestTokenRequest(t *testing.T) {
 		"private key": {func(c *genericoauth.ProviderConfig) {
 			c.ClientSecret = ""
 			c.Auth = oauth.PrivateKeyJWT(func(_ context.Context, r oauth.AssertionRequest) (string, error) {
-				return jose.SignFor(key, jose.Claims{Issuer: r.ClientID, Audience: jose.Audience{r.TokenEndpoint}}, time.Minute)
+				return jose.SignFor(key, jose.Claims{Issuer: r.ClientID, Audience: jose.Audience{r.TokenURL}}, time.Minute)
 			})
 		}, func(t *testing.T, r betterauthtest.OutgoingRequest) {
 			f := r.Form()
@@ -476,7 +477,7 @@ func TestMapProfile(t *testing.T) {
 	idp := newIDP()
 	idp.SetUser(map[string]any{"id": 12345678, "username": "ada_runs", "firstname": "Ada", "lastname": "Lovelace", "profile": "https://images.test/a.png"})
 	srv := start(t, idp, one(plain(func(c *genericoauth.ProviderConfig) {
-		c.UpdateUserInfoOnSignIn = true
+		c.UpdateUserInfo = true
 		c.MapProfile = func(_ context.Context, p *oauth.Profile) error {
 			str := func(name string) string { s, _ := p.Raw[name].(string); return s }
 			p.Name, p.Email, p.Image = str("firstname")+" "+str("lastname"), str("username")+"@strava.test", str("profile")
@@ -536,8 +537,8 @@ func TestPolicies(t *testing.T) {
 		"no sign-up":                {func(c *genericoauth.ProviderConfig) { c.DisableSignUp = true }, map[string]any{"requestSignUp": true}, nil, "/failed?error=signup_disabled", 0},
 		"no implicit sign-up":       {func(c *genericoauth.ProviderConfig) { c.DisableImplicitSignUp = true }, nil, nil, "/failed?error=signup_disabled", 0},
 		"requested sign-up":         {func(c *genericoauth.ProviderConfig) { c.DisableImplicitSignUp = true }, map[string]any{"requestSignUp": true}, nil, "/new", 1},
-		"verified email required":   {func(c *genericoauth.ProviderConfig) { c.RequireEmailVerified = true }, nil, map[string]any{"email_verified": "false"}, "/failed?error=email_not_verified", 1},
-		"verified email is present": {func(c *genericoauth.ProviderConfig) { c.RequireEmailVerified = true }, nil, map[string]any{"email_verified": "true"}, "/new", 1},
+		"verified email required":   {func(c *genericoauth.ProviderConfig) { c.RequireEmailVerification = true }, nil, map[string]any{"email_verified": "false"}, "/failed?error=email_not_verified", 1},
+		"verified email is present": {func(c *genericoauth.ProviderConfig) { c.RequireEmailVerification = true }, nil, map[string]any{"email_verified": "true"}, "/new", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -762,23 +763,23 @@ func TestRefresh(t *testing.T) {
 		}, "", url.Values{}},
 		"parameters": {func(c *genericoauth.ProviderConfig) {
 			c.AccessTokenExpiresIn = time.Hour
-			c.RefreshParams = func(context.Context) (oauth.Params, error) {
-				return oauth.NewParams("audience", "api", "grant_type", "password", "refresh_token", "other"), nil
+			c.RefreshParams = func(context.Context) (netx.Query, error) {
+				return netx.Params("audience", "api", "grant_type", "password", "refresh_token", "other"), nil
 			}
 		}, "", url.Values{"audience": {"api"}}},
 		"parameters from the request": {func(c *genericoauth.ProviderConfig) {
 			c.AccessTokenExpiresIn = time.Hour
-			c.RefreshParams = func(ctx context.Context) (oauth.Params, error) {
+			c.RefreshParams = func(ctx context.Context) (netx.Query, error) {
 				r, ok := betterauth.RequestFrom(ctx)
 				if !ok {
-					return oauth.Params{}, errors.New("no request")
+					return netx.Query{}, errors.New("no request")
 				}
-				return oauth.NewParams("scope", "org:"+r.Header.Get("X-Org")), nil
+				return netx.Params("scope", "org:"+r.Header.Get("X-Org")), nil
 			}
 		}, "org-1", url.Values{"scope": {"org:org-1"}}},
 		"no parameters": {func(c *genericoauth.ProviderConfig) {
 			c.AccessTokenExpiresIn = time.Hour
-			c.RefreshParams = func(context.Context) (oauth.Params, error) { return oauth.Params{}, nil }
+			c.RefreshParams = func(context.Context) (netx.Query, error) { return netx.Query{}, nil }
 		}, "", url.Values{}},
 	} {
 		t.Run(name, func(t *testing.T) {

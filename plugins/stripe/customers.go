@@ -142,7 +142,7 @@ func (p *Plugin) signUpCustomer(ctx context.Context, u *betterauth.User) error {
 		return err
 	}
 	if f := p.config.OnCustomerCreate; f != nil {
-		return f(ctx, &CustomerEvent{Customer: c, User: linked})
+		return f(ctx, CustomerEvent{Customer: c, User: linked})
 	}
 	return nil
 }
@@ -245,7 +245,7 @@ func (p *Plugin) ensureOrganizationCustomer(ctx context.Context, o *organization
 				linked.Extra = db.Values{}
 			}
 			linked.Extra[customerColumn] = c.ID
-			if err := config.OnCustomerCreate(ctx, &OrganizationCustomerEvent{Customer: c, Organization: &linked}); err != nil {
+			if err := config.OnCustomerCreate(ctx, OrganizationCustomerEvent{Customer: c, Organization: &linked}); err != nil {
 				return "", err
 			}
 		}

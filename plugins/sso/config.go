@@ -1,9 +1,11 @@
 package sso
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso/internal/saml"
@@ -23,8 +26,9 @@ type Config struct {
 	// database, and nobody can change them through the API.
 	Providers []ConfiguredProvider
 
-	// MaxProviders is how many providers a user may register, 10 by default.
-	// MaxProvidersFunc decides per user instead; 0 forbids it.
+	// MaxProviders is how many providers a user may register, 10 by default. With a
+	// negative value there is no limit. MaxProvidersFunc decides per user instead,
+	// where 0 forbids it.
 	MaxProviders     int
 	MaxProvidersFunc func(ctx context.Context, u *betterauth.User) (int, error)
 	// DisableRegistration forbids it for everybody.
@@ -47,22 +51,23 @@ type Config struct {
 	TrustEmailVerified bool
 
 	// ResolvePrivateKey returns the key of a provider that authenticates this
-	// client with private_key_jwt. Keys are never stored in the database.
-	ResolvePrivateKey func(ctx context.Context, req PrivateKeyRequest) (*PrivateKey, error)
+	// client with private_key_jwt, for example one of jose.ParsePEM. Keys are never
+	// stored in the database.
+	ResolvePrivateKey func(ctx context.Context, req PrivateKeyRequest) (*jose.Key, error)
 
 	// ResolveUser decides which user an identity belongs to, instead of the
 	// address. It runs at every sign-in, in the transaction that stores the
 	// session; use its context for queries. It needs a database with transactions
 	// and sessions in it.
-	ResolveUser func(ctx context.Context, id *Identity) (Resolution, error)
+	ResolveUser func(ctx context.Context, id Identity) (Resolution, error)
 	// GuardMutation may refuse the update or deletion of a provider by returning
 	// an error, which is not shown to the client. It runs in the transaction of the
 	// change, before anything is written.
-	GuardMutation func(ctx context.Context, m *Mutation) error
+	GuardMutation func(ctx context.Context, m Mutation) error
 
 	// ProvisionUser runs after a new user has signed in, and with
 	// ProvisionOnEverySignIn after every sign-in. An error fails the sign-in.
-	ProvisionUser          func(ctx context.Context, p *Provisioning) error
+	ProvisionUser          func(ctx context.Context, p Provisioning) error
 	ProvisionOnEverySignIn bool
 	// Organizations adds users to the organization of their provider. It needs the
 	// organization plugin.
@@ -90,8 +95,8 @@ type ConfiguredProvider struct {
 	// One of OIDC and SAML, or both.
 	OIDC *OIDCConfig
 	SAML *SAMLConfig
-	// PrivateKey is for private_key_jwt.
-	PrivateKey *PrivateKey
+	// PrivateKey is for oauth.AuthPrivateKeyJWT.
+	PrivateKey *jose.Key
 }
 
 // PrivateKeyRequest asks for the key that authenticates this client at a
@@ -103,23 +108,13 @@ type PrivateKeyRequest struct {
 	Issuer string
 }
 
-// PrivateKey is a key for private_key_jwt, either as a JSON Web Key or in PEM.
-type PrivateKey struct {
-	JWK map[string]any
-	PEM string
-	// KeyID and Algorithm apply unless the provider sets its own. The default
-	// algorithm is RS256.
-	KeyID     string
-	Algorithm string
-}
-
 // OrganizationProvisioning configures how users become members.
 type OrganizationProvisioning struct {
 	Disabled bool
 	// Role is that of new members, "member" by default. RoleFunc decides per user
 	// instead.
 	Role     string
-	RoleFunc func(ctx context.Context, p *Provisioning) (string, error)
+	RoleFunc func(ctx context.Context, p Provisioning) (string, error)
 }
 
 // Provisioning describes a sign-in to callbacks.
@@ -158,19 +153,19 @@ type SAMLOptions struct {
 	// implies AllowIDPInitiated and also accepts responses to unknown or used
 	// requests, and those of another provider.
 	DisableRequestValidation bool
-	// RequestTTL is how long the user has to sign in at the provider, 5 minutes by
-	// default.
-	RequestTTL time.Duration
-	// ClockSkew is the tolerance for the times in an assertion, 5 minutes by
-	// default. NoClockSkew turns it off.
-	ClockSkew   time.Duration
-	NoClockSkew bool
+	// RequestExpiresIn is how long the user has to sign in at the provider, 5
+	// minutes by default.
+	RequestExpiresIn time.Duration
+	// Leeway is the tolerance for the times in an assertion, 5 minutes by default. A
+	// negative value turns it off.
+	Leeway time.Duration
 	// RequireTimestamps refuses assertions that do not say when they are valid.
 	RequireTimestamps bool
 	Algorithms        AlgorithmPolicy
 
 	// MaxResponseSize bounds the encoded response, 256 KiB by default, and
-	// MaxMetadataSize the metadata in a registration, 100 KiB by default.
+	// MaxMetadataSize the metadata in a registration, 100 KiB by default. A negative
+	// value leaves only the limit of the server for request bodies.
 	MaxResponseSize int
 	MaxMetadataSize int
 
@@ -182,9 +177,9 @@ type SAMLOptions struct {
 	// SingleLogout ends sessions here when they end at the provider, and the other
 	// way around.
 	SingleLogout bool
-	// LogoutRequestTTL is how long the answer to a logout request may take, 5
+	// LogoutRequestExpiresIn is how long the answer to a logout request may take, 5
 	// minutes by default.
-	LogoutRequestTTL time.Duration
+	LogoutRequestExpiresIn time.Duration
 	// RequireSignedLogoutRequests and RequireSignedLogoutResponses refuse messages
 	// without a valid signature. Without them anybody who knows the name of a user
 	// can end the session.
@@ -207,39 +202,41 @@ const (
 // Triple DES is refused in any case.
 type AlgorithmPolicy struct {
 	// Deprecated is about signatures and digests with SHA-1.
-	Deprecated Deprecation
-	// The lists hold algorithm URIs, such as SignatureRSASHA256.
-	Signature      []string
-	Digest         []string
-	KeyEncryption  []string
-	DataEncryption []string
+	Deprecated     Deprecation
+	Signature      []Algorithm
+	Digest         []Algorithm
+	KeyEncryption  []Algorithm
+	DataEncryption []Algorithm
 }
+
+// Algorithm is the URI of an algorithm in SAML messages.
+type Algorithm string
 
 // Algorithms for AlgorithmPolicy and SAMLConfig.
 const (
-	SignatureRSASHA1     = saml.RSASHA1
-	SignatureRSASHA256   = saml.RSASHA256
-	SignatureRSASHA384   = saml.RSASHA384
-	SignatureRSASHA512   = saml.RSASHA512
-	SignatureRSAPSS256   = saml.RSAPSS256
-	SignatureECDSASHA256 = saml.ECDSASHA256
-	SignatureECDSASHA384 = saml.ECDSASHA384
-	SignatureECDSASHA512 = saml.ECDSASHA512
+	SignatureRSASHA1     Algorithm = saml.RSASHA1
+	SignatureRSASHA256   Algorithm = saml.RSASHA256
+	SignatureRSASHA384   Algorithm = saml.RSASHA384
+	SignatureRSASHA512   Algorithm = saml.RSASHA512
+	SignatureRSAPSS256   Algorithm = saml.RSAPSS256
+	SignatureECDSASHA256 Algorithm = saml.ECDSASHA256
+	SignatureECDSASHA384 Algorithm = saml.ECDSASHA384
+	SignatureECDSASHA512 Algorithm = saml.ECDSASHA512
 
-	DigestSHA1   = saml.SHA1
-	DigestSHA256 = saml.SHA256
-	DigestSHA384 = saml.SHA384
-	DigestSHA512 = saml.SHA512
+	DigestSHA1   Algorithm = saml.SHA1
+	DigestSHA256 Algorithm = saml.SHA256
+	DigestSHA384 Algorithm = saml.SHA384
+	DigestSHA512 Algorithm = saml.SHA512
 
-	KeyEncryptionRSAOAEP       = saml.RSAOAEP
-	KeyEncryptionRSAOAEPSHA256 = saml.RSAOAEPSHA256
+	KeyEncryptionRSAOAEP       Algorithm = saml.RSAOAEP
+	KeyEncryptionRSAOAEPSHA256 Algorithm = saml.RSAOAEPSHA256
 
-	DataEncryptionAES128CBC = saml.AES128CBC
-	DataEncryptionAES192CBC = saml.AES192CBC
-	DataEncryptionAES256CBC = saml.AES256CBC
-	DataEncryptionAES128GCM = saml.AES128GCM
-	DataEncryptionAES192GCM = saml.AES192GCM
-	DataEncryptionAES256GCM = saml.AES256GCM
+	DataEncryptionAES128CBC Algorithm = saml.AES128CBC
+	DataEncryptionAES192CBC Algorithm = saml.AES192CBC
+	DataEncryptionAES256CBC Algorithm = saml.AES256CBC
+	DataEncryptionAES128GCM Algorithm = saml.AES128GCM
+	DataEncryptionAES192GCM Algorithm = saml.AES192GCM
+	DataEncryptionAES256GCM Algorithm = saml.AES256GCM
 )
 
 const (
@@ -248,31 +245,23 @@ const (
 	defaultMaxResponseSize = 256 << 10
 	defaultMaxMetadataSize = 100 << 10
 	defaultMessageTTL      = 5 * time.Minute
-	defaultClockSkew       = 5 * time.Minute
+	defaultLeeway          = 5 * time.Minute
 	// domainTokenTTL is how long there is time to publish a DNS record.
 	domainTokenTTL = 7 * 24 * time.Hour
 )
 
 func (c *Config) applyDefaults() {
-	def := func(d *time.Duration, v time.Duration) {
-		if *d == 0 {
-			*d = v
+	limit := func(n *int, def int) {
+		if *n = cmp.Or(*n, def); *n < 0 {
+			*n = math.MaxInt
 		}
 	}
-	size := func(n *int, v int) {
-		if *n == 0 {
-			*n = v
-		}
-	}
-	size(&c.MaxProviders, defaultMaxProviders)
-	size(&c.SAML.MaxResponseSize, defaultMaxResponseSize)
-	size(&c.SAML.MaxMetadataSize, defaultMaxMetadataSize)
-	def(&c.SAML.RequestTTL, defaultMessageTTL)
-	def(&c.SAML.LogoutRequestTTL, defaultMessageTTL)
-	def(&c.SAML.ClockSkew, defaultClockSkew)
-	if c.SAML.NoClockSkew {
-		c.SAML.ClockSkew = 0
-	}
+	limit(&c.MaxProviders, defaultMaxProviders)
+	limit(&c.SAML.MaxResponseSize, defaultMaxResponseSize)
+	limit(&c.SAML.MaxMetadataSize, defaultMaxMetadataSize)
+	c.SAML.RequestExpiresIn = cmp.Or(c.SAML.RequestExpiresIn, defaultMessageTTL)
+	c.SAML.LogoutRequestExpiresIn = cmp.Or(c.SAML.LogoutRequestExpiresIn, defaultMessageTTL)
+	c.SAML.Leeway = max(cmp.Or(c.SAML.Leeway, defaultLeeway), 0)
 	if c.DomainVerification.TokenPrefix == "" {
 		c.DomainVerification.TokenPrefix = defaultTokenPrefix
 	}
@@ -301,14 +290,11 @@ func (c *Config) check() error {
 		seen[p.ID] = true
 	}
 	for name, d := range map[string]time.Duration{
-		"SAML.RequestTTL": c.SAML.RequestTTL, "SAML.LogoutRequestTTL": c.SAML.LogoutRequestTTL, "SAML.ClockSkew": c.SAML.ClockSkew,
+		"SAML.RequestExpiresIn": c.SAML.RequestExpiresIn, "SAML.LogoutRequestExpiresIn": c.SAML.LogoutRequestExpiresIn,
 	} {
 		if d < 0 {
 			fail("%s must not be negative", name)
 		}
-	}
-	if c.MaxProviders < 0 || c.SAML.MaxResponseSize < 0 || c.SAML.MaxMetadataSize < 0 {
-		fail("limits must not be negative")
 	}
 	if strings.HasPrefix(c.DomainVerification.TokenPrefix, "_") {
 		fail("DomainVerification.TokenPrefix must not start with an underscore, which is added")
@@ -343,7 +329,22 @@ var (
 
 func (c *Config) policy() saml.Policy {
 	a := &c.SAML.Algorithms
-	return saml.Policy{Deprecated: a.Deprecated, Signature: a.Signature, Digest: a.Digest, KeyEncryption: a.KeyEncryption, DataEncryption: a.DataEncryption}
+	return saml.Policy{
+		Deprecated: a.Deprecated, Signature: names(a.Signature), Digest: names(a.Digest), KeyEncryption: names(a.KeyEncryption),
+		DataEncryption: names(a.DataEncryption),
+	}
+}
+
+// names returns nil only for nil, since an empty list allows nothing.
+func names(list []Algorithm) []string {
+	if list == nil {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = string(a)
+	}
+	return out
 }
 
 // redirectURI returns the callback URL of an OpenID Connect provider.

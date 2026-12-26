@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
@@ -17,13 +16,19 @@ type Membership struct {
 	Organization *Organization
 	Member       *Member
 
-	roles access.Roles
+	roles   access.Roles
+	creator bool
 }
 
-// Can reports whether one of the member's roles satisfies all rules.
-func (m *Membership) Can(rules ...access.Rule) bool {
-	return m.roles.Allow(m.Member.Roles(), access.All(rules...))
+// Allows reports whether one of the member's roles satisfies all rules. Without
+// rules it is true, since every member may do what needs no permission.
+func (m *Membership) Allows(rules ...access.Rule) bool {
+	return len(rules) == 0 || m.roles.Allows(m.Member.Roles(), rules...)
 }
+
+// IsCreator reports whether the member has Config.CreatorRole. Allows makes no
+// exception for such members: they need the permissions as well.
+func (m *Membership) IsCreator() bool { return m.creator }
 
 // Membership loads an organization and the membership of a user with one query,
 // and another for dynamic roles. The error is ErrNotMember if there is no such
@@ -41,7 +46,7 @@ func (p *Plugin) Membership(ctx context.Context, organizationID, userID string) 
 	if err != nil {
 		return nil, err
 	}
-	return &Membership{Organization: o, Member: m, roles: roles}, nil
+	return &Membership{Organization: o, Member: m, roles: roles, creator: p.isCreator(m)}, nil
 }
 
 // Active returns the membership in the organization a session works in. The
@@ -55,34 +60,35 @@ func (p *Plugin) Active(ctx context.Context, s *betterauth.SessionUser) (*Member
 	return p.Membership(ctx, id, s.User.ID)
 }
 
-type membershipKeyType struct{}
+type membershipContextKey struct{}
 
-// MembershipFrom returns what [Plugin.RequireMember] and its siblings put into
-// the context of a request.
+// MembershipFrom returns the membership that [Plugin.RequireMember],
+// [Plugin.RequireMemberOf] or, in an endpoint, [NeedRole] has checked.
 func MembershipFrom(ctx context.Context) (*Membership, bool) {
-	m, ok := ctx.Value(membershipKeyType{}).(*Membership)
+	m, ok := ctx.Value(membershipContextKey{}).(*Membership)
+	if r, inside := betterauth.RequestFrom(ctx); !ok && inside {
+		m, ok = r.Value(membershipContextKey{}).(*Membership)
+	}
 	return m, ok
 }
 
-// RequireMember is net/http middleware for handlers that need a member of the
-// active organization. It includes betterauth.Auth.RequireSession. Others are
-// answered with 401, 400 without an active organization, or 403.
-func (p *Plugin) RequireMember(next http.Handler) http.Handler { return p.RequireIn(nil)(next) }
-
-// RequirePermission is [Plugin.RequireMember] for members whose role satisfies
-// all rules.
-func (p *Plugin) RequirePermission(rules ...access.Rule) func(http.Handler) http.Handler {
-	return p.RequireIn(nil, rules...)
+// RequireMember returns net/http middleware for handlers that need a member of the
+// active organization, whose role satisfies all rules:
+//
+//	mux.Handle("DELETE /projects/{id}", org.RequireMember(ProjectDelete)(deleteProject))
+//
+// Without rules every member may pass. It includes betterauth.Auth.RequireSession.
+// Others are answered with 401, 400 without an active organization, or 403. The
+// handler gets the membership from [MembershipFrom].
+func (p *Plugin) RequireMember(rules ...access.Rule) func(http.Handler) http.Handler {
+	return p.RequireMemberOf(nil, rules...)
 }
 
-// RequireIn is [Plugin.RequirePermission] for the organization with the id that
+// RequireMemberOf is [Plugin.RequireMember] for the organization with the id that
 // the function finds in the request, for example in its path:
 //
-//	org.RequireIn(func(r *http.Request) string { return r.PathValue("org") }, organization.CanInvite)
-//
-// A nil function selects the active organization. Without rules every member may
-// pass.
-func (p *Plugin) RequireIn(organizationID func(r *http.Request) string, rules ...access.Rule) func(http.Handler) http.Handler {
+//	org.RequireMemberOf(func(r *http.Request) string { return r.PathValue("org") }, organization.InvitationCreate)
+func (p *Plugin) RequireMemberOf(organizationID func(r *http.Request) string, rules ...access.Rule) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return p.Auth().RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s, _ := betterauth.SessionFrom(r.Context())
@@ -93,32 +99,30 @@ func (p *Plugin) RequireIn(organizationID func(r *http.Request) string, rules ..
 			} else {
 				m, err = p.Membership(r.Context(), organizationID(r), s.User.ID)
 			}
-			if err == nil && len(rules) > 0 && !m.Can(rules...) {
+			if err == nil && !m.Allows(rules...) {
 				err = errForbidden
 			}
 			if err != nil {
 				p.Auth().ServeError(w, r, err)
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), membershipKeyType{}, m)))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), membershipContextKey{}, m)))
 		}))
 	}
 }
 
 var errForbidden = &betterauth.Error{Status: http.StatusForbidden, Code: "FORBIDDEN", Message: "You are not allowed to do this in the organization"}
 
-type verifiedMember struct{}
-
-// RequireRole is middleware for endpoints of other plugins. The current user must
-// be a member of the organization whose id the function returns and, if roles are
-// given, have one of them. It needs session middleware in front:
+// NeedRole is middleware for endpoints of other plugins. The current user must be a
+// member of the organization whose id the function returns and, if roles are given,
+// have one of them. It needs session middleware in front:
 //
-//	Use: []betterauth.Middleware{betterauth.NeedSession, organization.RequireRole(
+//	Use: []betterauth.Middleware{betterauth.NeedSession, organization.NeedRole(
 //		func(r *betterauth.Request) string { return r.Input().(*BillingInput).OrganizationID }, "owner", "billing",
 //	)},
 //
-// The handler gets the membership from [VerifiedMember].
-func RequireRole(organizationID func(r *betterauth.Request) string, roles ...string) betterauth.Middleware {
+// The handler gets the membership from [MembershipFrom].
+func NeedRole(organizationID func(r *betterauth.Request) string, roles ...string) betterauth.Middleware {
 	return func(ctx context.Context, r *betterauth.Request) error {
 		s := r.Session()
 		if s == nil {
@@ -132,20 +136,17 @@ func RequireRole(organizationID func(r *betterauth.Request) string, roles ...str
 		if id == "" {
 			return betterauth.StatusError(http.StatusBadRequest, "Missing required parameter: organizationId")
 		}
-		m, err := p.member(ctx, id, s.User.ID, betterauth.StatusError(http.StatusForbidden, "Not a member of this organization"))
+		m, err := p.Membership(ctx, id, s.User.ID)
+		if errors.Is(err, ErrNotMember) {
+			return betterauth.StatusError(http.StatusForbidden, "Not a member of this organization")
+		}
 		if err != nil {
 			return err
 		}
-		if len(roles) > 0 && !slices.ContainsFunc(m.Roles(), func(name string) bool { return slices.Contains(roles, name) }) {
+		if len(roles) > 0 && !m.Member.HasRole(roles...) {
 			return betterauth.StatusError(http.StatusForbidden, "Insufficient role for this operation")
 		}
-		r.SetValue(verifiedMember{}, m)
+		r.SetValue(membershipContextKey{}, m)
 		return nil
 	}
-}
-
-// VerifiedMember returns the membership [RequireRole] has checked, or nil.
-func VerifiedMember(r *betterauth.Request) *Member {
-	m, _ := r.Value(verifiedMember{}).(*Member)
-	return m
 }

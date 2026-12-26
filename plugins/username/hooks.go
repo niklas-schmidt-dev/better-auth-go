@@ -50,7 +50,7 @@ func (p *Plugin) checkBody(ctx context.Context, r *betterauth.Request) error {
 			}
 		}
 	}
-	if p.config.NoDisplayUsername {
+	if p.config.DisableDisplayUsername {
 		return nil
 	}
 	if hasDisplay {
@@ -72,7 +72,7 @@ func checked(r *betterauth.Request) bool {
 }
 
 func (p *Plugin) beforeCreate(ctx context.Context, u *betterauth.User) error {
-	name, display := Of(u), Display(u)
+	name, display := Username(u), DisplayUsername(u)
 	if r, _ := betterauth.RequestFrom(ctx); name != "" && !checked(r) {
 		if err := p.checkNames(ctx, name, display, ""); err != nil {
 			return err
@@ -82,7 +82,7 @@ func (p *Plugin) beforeCreate(ctx context.Context, u *betterauth.User) error {
 		u.Extra[usernameColumn] = p.config.Normalize(name)
 	}
 	switch {
-	case p.config.NoDisplayUsername:
+	case p.config.DisableDisplayUsername:
 	case display != "":
 		u.Extra[displayColumn] = p.config.NormalizeDisplay(display)
 	case name != "":
@@ -128,7 +128,7 @@ func (p *Plugin) beforeUpdate(ctx context.Context, u *betterauth.Update[betterau
 	if name != "" {
 		set[usernameColumn] = p.config.Normalize(name)
 	}
-	if display != "" && !p.config.NoDisplayUsername {
+	if display != "" && !p.config.DisableDisplayUsername {
 		set[displayColumn] = p.config.NormalizeDisplay(display)
 	}
 	return nil
@@ -139,7 +139,7 @@ func (p *Plugin) beforeUpdate(ctx context.Context, u *betterauth.Update[betterau
 func (p *Plugin) checkChange(ctx context.Context, s *betterauth.SessionUser, name string) error {
 	current, id := "", ""
 	if s != nil {
-		current, id = Of(&s.User), s.User.ID
+		current, id = Username(&s.User), s.User.ID
 	}
 	if p.config.Immutable && current != "" && current != p.config.Normalize(name) {
 		return ErrImmutable.WithStatus(http.StatusBadRequest)

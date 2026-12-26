@@ -165,7 +165,7 @@ func TestInternalEndpoints(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
-				p.OIDC.AuthorizationEndpoint, p.OIDC.JWKSEndpoint, p.OIDC.TokenEndpoint = issuer+"/authorize", issuer+"/jwks", c.endpoint
+				p.OIDC.AuthorizationURL, p.OIDC.KeysURL, p.OIDC.TokenURL = issuer+"/authorize", issuer+"/jwks", c.endpoint
 			})}})
 			if r := s.Client().Post(t, "/sign-in/sso", object{"providerId": "corp", "callbackURL": "/x"}).Want(t, 400); r.Message() != c.message {
 				t.Errorf("message %q", r.Message())
@@ -179,7 +179,7 @@ func TestInternalEndpoints(t *testing.T) {
 	t.Run("resolved address", func(t *testing.T) {
 		t.Parallel()
 		s := start(t, sso.Config{LookupHost: resolveTo("169.254.169.254"), Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
-			p.OIDC.AuthorizationEndpoint, p.OIDC.JWKSEndpoint, p.OIDC.TokenEndpoint = issuer+"/authorize", issuer+"/jwks", "https://rebound.example.net/token"
+			p.OIDC.AuthorizationURL, p.OIDC.KeysURL, p.OIDC.TokenURL = issuer+"/authorize", issuer+"/jwks", "https://rebound.example.net/token"
 		})}})
 		_, target := s.complete(t, object{"providerId": "corp"})
 		if _, d := failure(t, target); !strings.Contains(d, `"rebound.example.net" resolves to a non-publicly-routable address (169.254.169.254)`) {
@@ -200,12 +200,12 @@ func TestCompleteEndpoints(t *testing.T) {
 		trusted bool
 		message string // of the refusal
 	}{
-		"token endpoint":    {change: func(c *sso.OIDCConfig) { c.TokenEndpoint = "" }, trusted: true},
-		"keys":              {change: func(c *sso.OIDCConfig) { c.JWKSEndpoint = "" }, trusted: true},
-		"untrusted issuer":  {change: func(c *sso.OIDCConfig) { c.JWKSEndpoint = "" }, message: `Untrusted OIDC discovery URL: The main discovery endpoint "https://other.example.org` + document + `" is not trusted by your trusted origins configuration.`},
-		"internal token":    {change: func(c *sso.OIDCConfig) { c.TokenEndpoint = "http://10.1.2.3/x" }, message: "The tokenEndpoint URL (http://10.1.2.3/x) is not publicly routable: 10.1.2.3. If this is an internal IdP, add its origin to trustedOrigins."},
-		"internal userinfo": {change: func(c *sso.OIDCConfig) { c.UserInfoEndpoint = "http://10.1.2.3/x" }, message: "The userInfoEndpoint URL (http://10.1.2.3/x) is not publicly routable: 10.1.2.3. If this is an internal IdP, add its origin to trustedOrigins."},
-		"internal keys":     {change: func(c *sso.OIDCConfig) { c.JWKSEndpoint = "http://10.1.2.3/x" }, message: "The jwksEndpoint URL (http://10.1.2.3/x) is not publicly routable: 10.1.2.3. If this is an internal IdP, add its origin to trustedOrigins."},
+		"token endpoint":    {change: func(c *sso.OIDCConfig) { c.TokenURL = "" }, trusted: true},
+		"keys":              {change: func(c *sso.OIDCConfig) { c.KeysURL = "" }, trusted: true},
+		"untrusted issuer":  {change: func(c *sso.OIDCConfig) { c.KeysURL = "" }, message: `Untrusted OIDC discovery URL: The main discovery endpoint "https://other.example.org` + document + `" is not trusted by your trusted origins configuration.`},
+		"internal token":    {change: func(c *sso.OIDCConfig) { c.TokenURL = "http://10.1.2.3/x" }, message: "The tokenEndpoint URL (http://10.1.2.3/x) is not publicly routable: 10.1.2.3. If this is an internal IdP, add its origin to trustedOrigins."},
+		"internal userinfo": {change: func(c *sso.OIDCConfig) { c.UserInfoURL = "http://10.1.2.3/x" }, message: "The userInfoEndpoint URL (http://10.1.2.3/x) is not publicly routable: 10.1.2.3. If this is an internal IdP, add its origin to trustedOrigins."},
+		"internal keys":     {change: func(c *sso.OIDCConfig) { c.KeysURL = "http://10.1.2.3/x" }, message: "The jwksEndpoint URL (http://10.1.2.3/x) is not publicly routable: 10.1.2.3. If this is an internal IdP, add its origin to trustedOrigins."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -215,7 +215,7 @@ func TestCompleteEndpoints(t *testing.T) {
 			}
 			config := &sso.OIDCConfig{
 				Issuer: from, ClientID: "corp-client", ClientSecret: "corp-secret",
-				AuthorizationEndpoint: from + "/authorize", TokenEndpoint: from + "/token", JWKSEndpoint: from + "/jwks",
+				AuthorizationURL: from + "/authorize", TokenURL: from + "/token", KeysURL: from + "/jwks",
 			}
 			c.change(config)
 			s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{{ID: "corp", Domain: "example.com", OIDC: config}}})
@@ -234,8 +234,8 @@ func TestCompleteEndpoints(t *testing.T) {
 	for _, name := range []string{"token", "userinfo", "jwks"} {
 		s := start(t, sso.Config{LookupHost: resolveTo("10.1.2.3"), Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
 			c := p.OIDC
-			c.AuthorizationEndpoint, c.TokenEndpoint, c.UserInfoEndpoint, c.JWKSEndpoint = issuer+"/authorize", issuer+"/token", issuer+"/userinfo", issuer+"/jwks"
-			*map[string]*string{"token": &c.TokenEndpoint, "userinfo": &c.UserInfoEndpoint, "jwks": &c.JWKSEndpoint}[name] = "https://rebound.example.net/" + name
+			c.AuthorizationURL, c.TokenURL, c.UserInfoURL, c.KeysURL = issuer+"/authorize", issuer+"/token", issuer+"/userinfo", issuer+"/jwks"
+			*map[string]*string{"token": &c.TokenURL, "userinfo": &c.UserInfoURL, "jwks": &c.KeysURL}[name] = "https://rebound.example.net/" + name
 		})}})
 		s.Network.Handle("rebound.example.net", s.idp)
 		_, target := s.complete(t, object{"providerId": "corp"})

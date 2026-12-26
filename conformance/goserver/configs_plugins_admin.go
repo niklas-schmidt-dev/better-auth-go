@@ -24,9 +24,9 @@ func init() {
 				"support": access.NewRole(admin.UserList, admin.UserGet, admin.SessionList),
 				"user":    access.NewRole(),
 			},
-			AdminRoles:            []string{"admin"},
-			ImpersonationDuration: 10 * time.Minute,
-			DefaultBanDuration:    time.Hour,
+			AdminRoles:             []string{"admin"},
+			ImpersonationExpiresIn: 10 * time.Minute,
+			DefaultBanExpiresIn:    time.Hour,
 		}))
 	})
 }

@@ -84,12 +84,12 @@ func (p *Plugin) openKey(stored string) ([]byte, error) {
 
 var errTOTPDisabled = ErrTOTPNotConfigured.WithStatus(http.StatusBadRequest).WithMessage("totp isn't configured")
 
-// GenerateTOTPInput is the input of API.GenerateTOTP.
+// GenerateTOTPInput is the input of [API.GenerateTOTP].
 type GenerateTOTPInput struct {
 	Secret string `json:"secret" doc:"The secret to generate the TOTP code"`
 }
 
-// GenerateTOTPResult is the output of API.GenerateTOTP.
+// GenerateTOTPResult is the output of [API.GenerateTOTP].
 type GenerateTOTPResult struct {
 	Code string `json:"code"`
 }
@@ -101,12 +101,12 @@ func (p *Plugin) generateTOTP(_ context.Context, _ *betterauth.Request, in *Gene
 	return GenerateTOTPResult{Code: p.totp.code([]byte(in.Secret), p.totp.step(time.Now()))}, nil
 }
 
-// TOTPURIResult is the output of API.GetTOTPURI.
+// TOTPURIResult is the output of [API.TOTPURI].
 type TOTPURIResult struct {
 	TOTPURI string `json:"totpURI"`
 }
 
-func (p *Plugin) getTOTPURI(ctx context.Context, r *betterauth.Request, in *PasswordInput) (TOTPURIResult, error) {
+func (p *Plugin) totpURI(ctx context.Context, r *betterauth.Request, in *PasswordInput) (TOTPURIResult, error) {
 	if p.config.TOTP.Disabled {
 		return TOTPURIResult{}, errTOTPDisabled
 	}
@@ -122,26 +122,26 @@ func (p *Plugin) getTOTPURI(ctx context.Context, r *betterauth.Request, in *Pass
 	if err != nil {
 		return TOTPURIResult{}, err
 	}
-	if err := p.confirmPassword(ctx, u.ID, in.Password, p.config.TOTP.Passwordless.or(p.config.AllowPasswordless)); err != nil {
+	if err := p.confirmPassword(ctx, u.ID, in.Password, p.config.TOTP.AllowPasswordless.Or(p.config.AllowPasswordless)); err != nil {
 		return TOTPURIResult{}, err
 	}
 	return TOTPURIResult{TOTPURI: p.totp.uri(key, p.config.Issuer, u.Email)}, nil
 }
 
-func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *VerifyInput) (*VerifyResult, error) {
+func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *VerifyInput) (VerifyResult, error) {
 	if p.config.TOTP.Disabled {
-		return nil, errTOTPDisabled
+		return VerifyResult{}, errTOTPDisabled
 	}
 	v, err := p.identify(ctx, r)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	f, err := p.factor(ctx, v.user.ID)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if f == nil || v.signingIn() && f.pending() {
-		return nil, ErrTOTPNotEnabled.WithStatus(http.StatusBadRequest)
+		return VerifyResult{}, ErrTOTPNotEnabled.WithStatus(http.StatusBadRequest)
 	}
 	invalid := ErrInvalidCode.WithStatus(http.StatusUnauthorized)
 	err = v.guess(ctx, f, func() (bool, error) {
@@ -149,11 +149,11 @@ func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *Veri
 		return err == nil && p.totp.verify(key, in.Code, time.Now()), err
 	}, invalid)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if v.signingIn() {
 		if err := p.unlock(ctx, f); err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
 	}
 	if f.Verified == nil || !*f.Verified {
@@ -172,7 +172,7 @@ func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *Veri
 			_, err = p.setEnabled(ctx, r, &betterauth.SessionUser{Session: *v.session, User: *v.user}, true, complete)
 		}
 		if err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
 	}
 	return v.finish(ctx, in.TrustDevice)

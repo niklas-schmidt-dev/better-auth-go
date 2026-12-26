@@ -8,10 +8,10 @@ func Roblox(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "roblox",
 		name: "Roblox",
-		endpoints: Endpoints{
-			Authorization: "https://apis.roblox.com/oauth/v1/authorize",
-			Token:         "https://apis.roblox.com/oauth/v1/token",
-			UserInfo:      "https://apis.roblox.com/oauth/v1/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://apis.roblox.com/oauth/v1/authorize",
+			TokenURL:         "https://apis.roblox.com/oauth/v1/token",
+			UserInfoURL:      "https://apis.roblox.com/oauth/v1/userinfo",
 		},
 		scopes:    []string{"openid", "profile"},
 		features:  prompt,

@@ -14,11 +14,11 @@ func Kakao(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "kakao",
 		name: "Kakao",
-		endpoints: Endpoints{
-			Authorization: "https://kauth.kakao.com/oauth/authorize",
-			Token:         "https://kauth.kakao.com/oauth/token",
-			UserInfo:      "https://kapi.kakao.com/v2/user/me",
-			Keys:          "https://kauth.kakao.com/.well-known/jwks.json",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://kauth.kakao.com/oauth/authorize",
+			TokenURL:         "https://kauth.kakao.com/oauth/token",
+			UserInfoURL:      "https://kapi.kakao.com/v2/user/me",
+			KeysURL:          "https://kauth.kakao.com/.well-known/jwks.json",
 		},
 		scopes:   []string{"account_email", "profile_image", "profile_nickname"},
 		features: pkce | loginHint,

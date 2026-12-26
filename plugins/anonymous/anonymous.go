@@ -12,7 +12,7 @@
 //
 // POST /sign-in/anonymous creates a user with a placeholder address. When the
 // same browser signs in or up in another way, OnLink runs and the anonymous user
-// is deleted. [Is] tells anonymous users apart.
+// is deleted. [IsAnonymous] tells anonymous users apart.
 package anonymous
 
 import (
@@ -34,9 +34,9 @@ type Config struct {
 	//
 	// A sign-in that waits for a second factor does not link.
 	OnLink func(ctx context.Context, l Link) error
-	// Keep does not delete anonymous users, neither after OnLink nor on their own
-	// request.
-	Keep bool
+	// DisableDeletion keeps anonymous users, after OnLink as well as when they ask
+	// to be deleted.
+	DisableDeletion bool
 
 	// GenerateName names new users, who are "Anonymous" by default or if it
 	// returns "".
@@ -56,7 +56,7 @@ type Link struct {
 // Errors of this plugin, besides betterauth.ErrFailedToCreateUser.
 var (
 	ErrInvalidEmailFormat     = betterauth.NewError("INVALID_EMAIL_FORMAT", "Email was not generated in a valid format")
-	ErrCouldNotCreateSession  = betterauth.NewError("COULD_NOT_CREATE_SESSION", "Could not create session")
+	ErrFailedToCreateSession  = betterauth.NewError("COULD_NOT_CREATE_SESSION", "Could not create session")
 	ErrAlreadyAnonymous       = betterauth.NewError("ANONYMOUS_USERS_CANNOT_SIGN_IN_AGAIN_ANONYMOUSLY", "Anonymous users cannot sign in again anonymously")
 	ErrFailedToDelete         = betterauth.NewError("FAILED_TO_DELETE_ANONYMOUS_USER", "Failed to delete anonymous user")
 	ErrFailedToDeleteSessions = betterauth.NewError("FAILED_TO_DELETE_ANONYMOUS_USER_SESSIONS", "Failed to delete anonymous user sessions")
@@ -66,8 +66,8 @@ var (
 
 const column = "isAnonymous"
 
-// Is reports whether u is an anonymous user.
-func Is(u *betterauth.User) bool { is, _ := u.Extra[column].(bool); return is }
+// IsAnonymous reports whether u is an anonymous user.
+func IsAnonymous(u *betterauth.User) bool { is, _ := u.Extra[column].(bool); return is }
 
 // API holds the endpoints of the plugin.
 type API struct {
@@ -120,7 +120,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.Endpoints(&p.API)
 	reg.Before(betterauth.Paths("/sign-in/social"), p.rememberInState)
 	reg.After(betterauth.Always, p.link)
-	reg.Errors(ErrInvalidEmailFormat, betterauth.ErrFailedToCreateUser, ErrCouldNotCreateSession, ErrAlreadyAnonymous, ErrFailedToDelete,
+	reg.Errors(ErrInvalidEmailFormat, betterauth.ErrFailedToCreateUser, ErrFailedToCreateSession, ErrAlreadyAnonymous, ErrFailedToDelete,
 		ErrFailedToDeleteSessions, ErrNotAnonymous, ErrDeleteDisabled)
 	return nil
 }
@@ -150,7 +150,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, _ *betteraut
 	if err != nil {
 		return betterauth.SignInResult{}, err
 	}
-	if current != nil && Is(&current.User) {
+	if current != nil && IsAnonymous(&current.User) {
 		return betterauth.SignInResult{}, ErrAlreadyAnonymous.WithStatus(http.StatusBadRequest)
 	}
 	email, err := p.newEmail(ctx)
@@ -176,7 +176,7 @@ func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, _ *betteraut
 	}
 	session, err := r.SignIn(ctx, user, betterauth.SignInOptions{Method: betterauth.MethodAnonymous})
 	if errors.Is(err, betterauth.ErrFailedToCreateSession) {
-		return betterauth.SignInResult{}, ErrCouldNotCreateSession.WithStatus(http.StatusBadRequest)
+		return betterauth.SignInResult{}, ErrFailedToCreateSession.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
 		return betterauth.SignInResult{}, err
@@ -188,9 +188,9 @@ func (p *Plugin) delete(ctx context.Context, r *betterauth.Request, _ *betteraut
 	user := &r.Session().User
 	var refused error
 	switch {
-	case p.config.Keep:
+	case p.config.DisableDeletion:
 		refused = ErrDeleteDisabled.WithStatus(http.StatusBadRequest)
-	case !Is(user):
+	case !IsAnonymous(user):
 		refused = ErrNotAnonymous.WithStatus(http.StatusForbidden)
 	}
 	if refused != nil {

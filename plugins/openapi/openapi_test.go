@@ -430,7 +430,7 @@ func TestDocumentFromGo(t *testing.T) {
 	if err != nil || d.Servers[0].URL != "https://api.example.com/auth" || d.Paths["/ok"]["get"] == nil {
 		t.Errorf("%+v, %v", d, err)
 	}
-	if other, err := p.API.GenerateSchema.Call(t.Context(), betterauth.None{}); err != nil || other.Servers[0].URL != betterauthtest.BaseURL+"/api/auth" {
+	if other, err := p.API.Document.Call(t.Context(), betterauth.None{}); err != nil || other.Servers[0].URL != betterauthtest.BaseURL+"/api/auth" {
 		t.Errorf("%+v, %v", other, err)
 	}
 }

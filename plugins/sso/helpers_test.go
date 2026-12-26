@@ -16,6 +16,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/adapters/sqlite"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso/internal/samltest"
@@ -171,7 +172,7 @@ func (s *server) insert(t *testing.T, p *sso.Provider, c *sso.OIDCConfig) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.AuthorizationEndpoint, c.TokenEndpoint, c.JWKSEndpoint = issuer+"/authorize", issuer+"/token", issuer+"/jwks"
+	c.AuthorizationURL, c.TokenURL, c.KeysURL = issuer+"/authorize", issuer+"/token", issuer+"/jwks"
 	b, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -235,22 +236,8 @@ func query(t *testing.T, target string) url.Values {
 	return u.Query()
 }
 
-// decode reads JSON made from v.
-func decode[T any](t *testing.T, v any) T {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out T
-	if err := json.Unmarshal(b, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
 // noKey is a ResolvePrivateKey that is only there.
-func noKey(context.Context, sso.PrivateKeyRequest) (*sso.PrivateKey, error) { return nil, nil }
+func noKey(context.Context, sso.PrivateKeyRequest) (*jose.Key, error) { return nil, nil }
 
 // resolveTo is a LookupHost with one answer for every name.
 func resolveTo(address string) func(context.Context, string) ([]netip.Addr, error) {

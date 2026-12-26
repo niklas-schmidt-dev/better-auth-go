@@ -397,8 +397,8 @@ func TestLogoutHTTPRedirect(t *testing.T) {
 	const private = "http://rp.internal.example.com/logged-out"
 	allowed := true
 	e := start(t, func(c *config) {
-		c.AllowHTTPRedirect = func(u *netURL) bool {
-			return allowed && u.Scheme == "http" && u.Hostname == "rp.internal.example.com"
+		c.AllowHTTPRedirect = func(_ context.Context, u *netURL) (bool, error) {
+			return allowed && u.Scheme == "http" && u.Hostname == "rp.internal.example.com", nil
 		}
 	})
 	c := e.client(t, mayEnd, func(in *clientInput) { in.PostLogoutRedirectURIs = []string{private} })

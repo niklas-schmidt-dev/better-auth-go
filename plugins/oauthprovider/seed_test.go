@@ -2,6 +2,7 @@ package oauthprovider_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -83,17 +84,12 @@ func TestSeedAfterFailure(t *testing.T) {
 // test on a real database does.
 func TestSeedBeforeMigration(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{
-		"SQL logic error: no such table: oauthResource (1)", `ERROR: relation "oauthResource" does not exist (SQLSTATE 42P01)`,
-		"Error 1146 (42S02): Table 'app.oauthResource' doesn't exist", "mssql: Invalid object name 'oauthResource'.",
-	} {
-		s := seed(t, onResources(textError(text)), nil)
-		if strings.Contains(s.log.String(), "level=ERROR") {
-			t.Errorf("%s is logged as an error", text)
-		}
-		s.database.on(nil)
-		s.works(t)
+	s := seed(t, onResources(fmt.Errorf("%w: from the driver", db.ErrNoTable)), nil)
+	if strings.Contains(s.log.String(), "level=ERROR") {
+		t.Error("a missing table is logged as an error")
 	}
+	s.database.on(nil)
+	s.works(t)
 	if name := os.Getenv("BETTERAUTH_TEST_DB"); name == "memory" || name == "mongodb" {
 		return // they have no tables to create
 	}
@@ -106,10 +102,6 @@ func TestSeedBeforeMigration(t *testing.T) {
 		t.Errorf("%d resources before the first lookup", n)
 	}
 }
-
-type textError string
-
-func (e textError) Error() string { return string(e) }
 
 func TestConcurrentSeeds(t *testing.T) {
 	t.Parallel()
@@ -134,13 +126,13 @@ func TestConcurrentSeeds(t *testing.T) {
 			s = &seeding{}
 			s.env = start(t, func(c *config) {
 				opened(c)
-				c.Resources, c.Registration.Resources, c.Seed = []oauthprovider.ResourceConfig{{Identifier: api, AccessTokenTTL: 300e9}}, []string{api}, mode
+				c.Resources, c.Registration.Resources, c.Seed = []oauthprovider.ResourceConfig{{Identifier: api, AccessTokenExpiresIn: 300e9}}, []string{api}, mode
 			}, options{noUser: true, server: func(c *betterauth.Config) { c.Database = other; s.log.use(c) }})
 			if strings.Contains(s.log.String(), "level=ERROR") {
 				t.Errorf("log: %s", &s.log)
 			}
 			got := s.resources(t)
-			if len(got) != 1 || got[0].Name != "first" || (got[0].AccessTokenTTL != nil) != want {
+			if len(got) != 1 || got[0].Name != "first" || (got[0].AccessTokenExpiresIn != nil) != want {
 				t.Errorf("mode %d: resources are %+v", mode, got)
 			}
 			s.works(t)

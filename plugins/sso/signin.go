@@ -3,7 +3,6 @@ package sso
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -17,30 +16,30 @@ import (
 var defaultScopes = []string{"openid", "email", "profile", "offline_access"}
 
 // signIn sends the user to the identity provider that is responsible.
-func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (*SignInResult, error) {
+func (p *Plugin) signIn(ctx context.Context, r *betterauth.Request, in *SignInInput) (SignInResult, error) {
 	provider, use, err := p.choose(ctx, in)
 	if err != nil {
-		return nil, err
+		return SignInResult{}, err
 	}
 	if p.config.DomainVerification.Enabled && !provider.DomainVerified() {
-		return nil, errDomainNotVerified
+		return SignInResult{}, errDomainNotVerified
 	}
 	target := ""
-	if use == protocolOIDC {
+	if use == ProtocolOIDC {
 		target, err = p.startOIDC(ctx, r, provider, in)
 	} else {
 		target, err = p.startSAML(ctx, r, provider, in)
 	}
 	if err != nil {
-		return nil, err
+		return SignInResult{}, err
 	}
-	return &SignInResult{URL: target, Redirect: true}, nil
+	return SignInResult{URL: target, Redirect: true}, nil
 }
 
 var errDomainNotVerified = betterauth.StatusError(http.StatusUnauthorized, "Provider domain has not been verified")
 
 // choose finds the provider for a sign-in and the protocol to use.
-func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protocol, error) {
+func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, Protocol, error) {
 	domain := in.Domain
 	if domain == "" {
 		if _, domain, _ = strings.Cut(in.Email, "@"); domain != "" {
@@ -48,13 +47,13 @@ func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protoc
 		}
 	}
 	if len(p.config.Providers) == 0 && in.Email == "" && in.OrganizationSlug == "" && in.Domain == "" && in.ProviderID == "" {
-		return nil, 0, badRequest("email, organizationSlug, domain or providerId is required")
+		return nil, "", badRequest("email, organizationSlug, domain or providerId is required")
 	}
 	organizationID := ""
 	if in.OrganizationSlug != "" {
 		var err error
 		if organizationID, err = p.organizationBySlug(ctx, in.OrganizationSlug); err != nil {
-			return nil, 0, err
+			return nil, "", err
 		}
 	}
 	configured := p.config.configured(in.ProviderID)
@@ -72,7 +71,7 @@ func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protoc
 	switch {
 	case configured != nil:
 		issuer := ""
-		if use := protocolFor(in.ProviderType, configured.OIDC != nil); use == protocolOIDC && configured.OIDC != nil {
+		if use := protocolFor(in.ProviderType, configured.OIDC != nil); use == ProtocolOIDC && configured.OIDC != nil {
 			issuer = configured.OIDC.Issuer
 		} else if configured.SAML != nil {
 			issuer = configured.SAML.Issuer
@@ -83,7 +82,7 @@ func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protoc
 	case organizationID != "":
 		provider, err = p.stored(ctx, db.Eq("organizationId", organizationID))
 	case domain == "":
-		return nil, 0, badRequest("providerId, orgId or domain is required")
+		return nil, "", badRequest("providerId, orgId or domain is required")
 	default:
 		if provider, err = p.stored(ctx, db.Eq("domain", domain)); err == nil && provider == nil {
 			var found []Provider
@@ -93,31 +92,31 @@ func (p *Plugin) choose(ctx context.Context, in *SignInInput) (*Provider, protoc
 		}
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
 	if provider == nil {
-		return nil, 0, betterauth.StatusError(http.StatusNotFound, "No provider found for the issuer")
+		return nil, "", betterauth.StatusError(http.StatusNotFound, "No provider found for the issuer")
 	}
 
 	hasOIDC, hasSAML := provider.OIDCConfig != nil && *provider.OIDCConfig != "", provider.SAMLConfig != nil && *provider.SAMLConfig != ""
 	use := protocolFor(in.ProviderType, hasOIDC)
 	switch {
-	case in.ProviderType == "oidc" && !hasOIDC:
-		return nil, 0, badRequest("OIDC provider is not configured")
-	case in.ProviderType == "saml" && !hasSAML:
-		return nil, 0, badRequest("SAML provider is not configured")
+	case in.ProviderType == ProtocolOIDC && !hasOIDC:
+		return nil, "", badRequest("OIDC provider is not configured")
+	case in.ProviderType == ProtocolSAML && !hasSAML:
+		return nil, "", badRequest("SAML provider is not configured")
 	case !hasOIDC && !hasSAML:
-		return nil, 0, badRequest("Invalid SSO provider")
+		return nil, "", badRequest("Invalid SSO provider")
 	}
 	return provider, use, nil
 }
 
 // protocolFor prefers OpenID Connect if both are configured.
-func protocolFor(asked string, hasOIDC bool) protocol {
-	if hasOIDC && asked != "saml" {
-		return protocolOIDC
+func protocolFor(asked Protocol, hasOIDC bool) Protocol {
+	if hasOIDC && asked != ProtocolSAML {
+		return ProtocolOIDC
 	}
-	return protocolSAML
+	return ProtocolSAML
 }
 
 func (p *Plugin) startOIDC(ctx context.Context, r *betterauth.Request, provider *Provider, in *SignInInput) (string, error) {
@@ -128,20 +127,21 @@ func (p *Plugin) startOIDC(ctx context.Context, r *betterauth.Request, provider 
 	if c, err = p.complete(ctx, r, provider, c); err != nil {
 		return "", discoveryResponse(err)
 	}
-	if c.AuthorizationEndpoint == "" {
+	if c.AuthorizationURL == "" {
 		return "", badRequest("Invalid OIDC configuration. Authorization URL not found.")
 	}
-	req := oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: url.Values{}}
+	req := oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: in.AdditionalParams.Query()}
 	if req.LoginHint == "" {
 		req.LoginHint = in.Email
-	}
-	for name, value := range in.AdditionalParams {
-		req.Extra.Set(name, value)
 	}
 	return p.authorizationURL(ctx, r, provider, c, &betterauth.OAuthState{
 		CallbackURL: in.CallbackURL, ErrorURL: in.ErrorCallbackURL, NewUserURL: in.NewUserCallbackURL, RequestSignUp: in.RequestSignUp,
 	}, req)
 }
+
+// stateProvider names a provider in the state of a flow. Its id could be that of a
+// social provider.
+func stateProvider(p *Provider) string { return "sso:" + p.ProviderID }
 
 // authorizationURL starts a flow and returns where the user has to go.
 func (p *Plugin) authorizationURL(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig, st *betterauth.OAuthState, req oauth.AuthorizationRequest) (string, error) {
@@ -149,7 +149,7 @@ func (p *Plugin) authorizationURL(ctx context.Context, r *betterauth.Request, pr
 	if err != nil {
 		return "", err
 	}
-	st.ServerData = map[string]any{referenceKey: ref}
+	st.Provider, st.ServerData = stateProvider(provider), map[string]any{referenceKey: ref}
 	if st.CallbackURL == "" {
 		if st.CallbackURL = p.Auth().Config().BaseURL; st.CallbackURL == "" {
 			return "", betterauth.ErrCallbackURLRequired.WithStatus(http.StatusBadRequest)
@@ -168,7 +168,7 @@ func (p *Plugin) authorizationURL(ctx context.Context, r *betterauth.Request, pr
 			req.Scopes = defaultScopes
 		}
 	}
-	client := oauth.Client{ID: c.ClientID, AuthorizationEndpoint: c.AuthorizationEndpoint}
+	client := oauth.Client{ID: c.ClientID, Endpoints: c.Endpoints}
 	target, err := client.AuthorizationURL(req, nil)
 	if err != nil {
 		return "", err
@@ -219,7 +219,7 @@ func (p *Plugin) startSAML(ctx context.Context, r *betterauth.Request, provider 
 	}
 	st := &betterauth.OAuthState{
 		CallbackURL: in.CallbackURL, ErrorURL: in.ErrorCallbackURL, NewUserURL: in.NewUserCallbackURL, RequestSignUp: in.RequestSignUp,
-		ServerData: map[string]any{referenceKey: ref},
+		Provider: stateProvider(provider), ServerData: map[string]any{referenceKey: ref},
 	}
 	if err := r.OAuth().Save(ctx, st, relayState); err != nil {
 		return "", err
@@ -236,7 +236,7 @@ func (p *Plugin) startSAML(ctx context.Context, r *betterauth.Request, provider 
 	if p.config.SAML.DisableRequestValidation {
 		return req.URL, nil
 	}
-	expires := now.Add(p.config.SAML.RequestTTL)
+	expires := now.Add(p.config.SAML.RequestExpiresIn)
 	record, err := jsonx.Marshal(requestRecord{req.ID, provider.ProviderID, ref, now.UnixMilli(), expires.UnixMilli()})
 	if err != nil {
 		return "", err

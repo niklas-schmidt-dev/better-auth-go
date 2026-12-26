@@ -23,7 +23,7 @@ func init() {
 	})
 	register("anonymous-kept", func(env *Environment) betterauth.Config {
 		return withPlugins(env, anonymous.New(anonymous.Config{
-			EmailDomain: "guests.example.com", Keep: true,
+			EmailDomain: "guests.example.com", DisableDeletion: true,
 			GenerateName: func(context.Context) (string, error) { return "Guest", nil },
 		}))
 	})

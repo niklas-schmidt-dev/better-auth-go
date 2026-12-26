@@ -50,13 +50,13 @@ func TestAttempts(t *testing.T) {
 		// a wrong one counts for that request, too.
 		code := s.send(t, email, emailotp.SignIn)
 		s.check(t, email, emailotp.SignIn, code).Want(t, 200)
-		s.check(t, email, emailotp.SignIn, "000000x").WantError(t, 400, emailotp.ErrInvalid)
+		s.check(t, email, emailotp.SignIn, "000000x").WantError(t, 400, emailotp.ErrInvalidCode)
 		s.check(t, email, emailotp.SignIn, code).Want(t, 200)
 		if got := s.stored(t, emailotp.SignIn, email); got != code+":1" {
 			t.Errorf("stored value %q", got)
 		}
 		s.signIn(t, email, code).Want(t, 200)
-		s.signIn(t, email, code).WantError(t, 400, emailotp.ErrInvalid)
+		s.signIn(t, email, code).WantError(t, 400, emailotp.ErrInvalidCode)
 
 		code = s.send(t, email, emailotp.VerifyEmail)
 		s.check(t, email, emailotp.VerifyEmail, code).Want(t, 200)
@@ -68,13 +68,13 @@ func TestAttempts(t *testing.T) {
 		code = s.send(t, email, emailotp.ResetPassword)
 		s.check(t, email, emailotp.ResetPassword, code).Want(t, 200)
 		s.reset(t, email, code, "new-password-123").Want(t, 200)
-		s.reset(t, email, code, "new-password-456").WantError(t, 400, emailotp.ErrInvalid)
+		s.reset(t, email, code, "new-password-456").WantError(t, 400, emailotp.ErrInvalidCode)
 
 		code = s.send(t, email, emailotp.SignIn)
-		s.check(t, email, emailotp.SignIn, "wrong").WantError(t, 400, emailotp.ErrInvalid)
-		s.signIn(t, email, "wrong").WantError(t, 400, emailotp.ErrInvalid)
+		s.check(t, email, emailotp.SignIn, "wrong").WantError(t, 400, emailotp.ErrInvalidCode)
+		s.signIn(t, email, "wrong").WantError(t, 400, emailotp.ErrInvalidCode)
 		s.check(t, email, emailotp.SignIn, code).WantError(t, 403, emailotp.ErrTooManyAttempts)
-		s.signIn(t, email, code).WantError(t, 400, emailotp.ErrInvalid)
+		s.signIn(t, email, code).WantError(t, 400, emailotp.ErrInvalidCode)
 	})
 
 	t.Run("default", func(t *testing.T) {
@@ -90,7 +90,7 @@ func TestAttempts(t *testing.T) {
 				s.send(t, email, purpose)
 			}
 			for range 3 {
-				if m := try("wrong-otp").WantError(t, 400, emailotp.ErrInvalid).Message(); m != "Invalid OTP" {
+				if m := try("wrong-otp").WantError(t, 400, emailotp.ErrInvalidCode).Message(); m != "Invalid OTP" {
 					t.Errorf("message %q", m)
 				}
 			}
@@ -101,19 +101,19 @@ func TestAttempts(t *testing.T) {
 	})
 	t.Run("new code after several", func(t *testing.T) {
 		t.Parallel()
-		s := newServer(t, emailotp.Config{Generate: generator("111111", "222222", "333333")})
+		s := newServer(t, emailotp.Config{GenerateCode: generator("111111", "222222", "333333")})
 		for range 3 {
 			s.send(t, testUser.Email, emailotp.VerifyEmail)
 		}
-		s.verify(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalid)
+		s.verify(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalidCode)
 		s.verify(t, testUser.Email, "333333").Want(t, 200)
 	})
 }
 
-func generator(list ...string) func(context.Context, string, emailotp.Purpose) (string, error) {
+func generator(list ...string) func(context.Context, emailotp.CodeRequest) (string, error) {
 	next := codes(list...)
 	var mu sync.Mutex
-	return func(context.Context, string, emailotp.Purpose) (string, error) {
+	return func(context.Context, emailotp.CodeRequest) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		return next(), nil
@@ -144,7 +144,7 @@ func TestConcurrentUse(t *testing.T) {
 					case 200:
 						accepted.Add(1)
 					case 400:
-						if reply.Code() != emailotp.ErrInvalid.Code {
+						if reply.Code() != emailotp.ErrInvalidCode.Code {
 							t.Errorf("%s: %s", name, reply.Body)
 						}
 					default:
@@ -168,12 +168,12 @@ func TestConcurrentGuesses(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var compared atomic.Int64
-			s := newServerOn(t, store.database, emailotp.Config{Storage: emailotp.Storage{Hash: func(_ context.Context, code string) (string, error) {
+			s := newServerOn(t, store.database, emailotp.Config{Storage: secret.HashedBy(func(_ context.Context, code string) (string, error) {
 				if code == "guess" {
 					compared.Add(1)
 				}
 				return "stored-" + code, nil
-			}}}, store.configure)
+			})}, store.configure)
 			code := s.send(t, testUser.Email, emailotp.SignIn)
 			var wg sync.WaitGroup
 			for i := range 30 {
@@ -188,7 +188,7 @@ func TestConcurrentGuesses(t *testing.T) {
 			}
 			wg.Wait()
 			for range 3 - compared.Load() {
-				s.signIn(t, testUser.Email, "guess").WantError(t, 400, emailotp.ErrInvalid)
+				s.signIn(t, testUser.Email, "guess").WantError(t, 400, emailotp.ErrInvalidCode)
 			}
 			if n := compared.Load(); n != 3 {
 				t.Errorf("%d guesses were compared, 3 are allowed", n)
@@ -233,7 +233,7 @@ func TestSendDuringCheck(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					g := newGate(guess)
 					s := newServerOn(t, store.database, emailotp.Config{
-						Generate: generator("111111", "222222"), Storage: emailotp.Storage{Hash: g.hash},
+						GenerateCode: generator("111111", "222222"), Storage: secret.HashedBy(g.hash),
 					}, store.configure)
 					s.send(t, testUser.Email, emailotp.SignIn)
 					time.Sleep(time.Second)
@@ -242,16 +242,16 @@ func TestSendDuringCheck(t *testing.T) {
 					go func() { done <- s.check(t, testUser.Email, emailotp.SignIn, guess) }()
 					<-g.started
 					// Nobody else gets to compare a guess meanwhile.
-					s.check(t, testUser.Email, emailotp.SignIn, "333333").WantError(t, 400, emailotp.ErrInvalid)
+					s.check(t, testUser.Email, emailotp.SignIn, "333333").WantError(t, 400, emailotp.ErrInvalidCode)
 					time.Sleep(time.Second)
 					s.send(t, testUser.Email, emailotp.SignIn)
 					time.Sleep(time.Second)
 					close(g.leave)
-					(<-done).WantError(t, 400, emailotp.ErrInvalid)
+					(<-done).WantError(t, 400, emailotp.ErrInvalidCode)
 					if got := s.stored(t, emailotp.SignIn, testUser.Email); got != "stored-222222:0" {
 						t.Errorf("stored value %q", got)
 					}
-					s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalid)
+					s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalidCode)
 					s.signIn(t, testUser.Email, "222222").Want(t, 200)
 				})
 			})
@@ -266,7 +266,7 @@ func TestSendAtBadMoments(t *testing.T) {
 		t.Parallel()
 		var s *server
 		during := false
-		s = newServerOn(t, "memory", emailotp.Config{Generate: generator("111111", "222222")}, func(c *betterauth.Config) {
+		s = newServerOn(t, "memory", emailotp.Config{GenerateCode: generator("111111", "222222")}, func(c *betterauth.Config) {
 			c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error {
 				if during {
 					during = false
@@ -277,8 +277,8 @@ func TestSendAtBadMoments(t *testing.T) {
 		})
 		s.send(t, testUser.Email, emailotp.SignIn)
 		during = true
-		s.check(t, testUser.Email, emailotp.SignIn, "111111").WantError(t, 400, emailotp.ErrInvalid)
-		s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalid)
+		s.check(t, testUser.Email, emailotp.SignIn, "111111").WantError(t, 400, emailotp.ErrInvalidCode)
+		s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalidCode)
 		s.signIn(t, testUser.Email, "222222").Want(t, 200)
 	})
 	t.Run("while an expired code is removed", func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestSendAtBadMoments(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var s *server
 			during := false
-			s = newServerOn(t, "memory", emailotp.Config{Generate: generator("111111", "222222")}, func(c *betterauth.Config) {
+			s = newServerOn(t, "memory", emailotp.Config{GenerateCode: generator("111111", "222222")}, func(c *betterauth.Config) {
 				c.DatabaseHooks.Verification.AfterDelete = func(context.Context, *betterauth.Verification) error {
 					if during {
 						during = false
@@ -298,7 +298,7 @@ func TestSendAtBadMoments(t *testing.T) {
 			s.send(t, testUser.Email, emailotp.SignIn)
 			time.Sleep(10 * time.Minute)
 			during = true
-			s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrExpired)
+			s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrCodeExpired)
 			if during {
 				t.Fatal("no code was sent meanwhile")
 			}
@@ -313,7 +313,7 @@ func TestSendAtBadMoments(t *testing.T) {
 			var mu sync.Mutex
 			var sent []string
 			slow := make(chan struct{})
-			s := newServer(t, emailotp.Config{Generate: generator("000001", "000002"), Send: func(_ context.Context, m emailotp.Mail) error {
+			s := newServer(t, emailotp.Config{GenerateCode: generator("000001", "000002"), Send: func(_ context.Context, m emailotp.Mail) error {
 				mu.Lock()
 				sent = append(sent, m.Code)
 				first := len(sent) == 1
@@ -336,7 +336,7 @@ func TestSendAtBadMoments(t *testing.T) {
 				t.Errorf("sent %q", sent)
 			}
 			s.check(t, testUser.Email, emailotp.SignIn, "000002").Want(t, 200)
-			s.check(t, testUser.Email, emailotp.SignIn, "000001").WantError(t, 400, emailotp.ErrInvalid)
+			s.check(t, testUser.Email, emailotp.SignIn, "000001").WantError(t, 400, emailotp.ErrInvalidCode)
 		})
 	})
 }
@@ -346,19 +346,19 @@ func TestSendAtBadMoments(t *testing.T) {
 func TestConcurrentSend(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		storage emailotp.Storage
+		storage secret.Storage
 		unique  bool
 		valid   int
 	}{
-		"encrypted":          {emailotp.Storage{Encrypted: true}, false, 2},
-		"unique identifiers": {emailotp.Storage{Encrypted: true}, true, 2},
-		"hashed":             {emailotp.Storage{Hashed: true}, false, 1},
+		"encrypted":          {secret.Encrypted, false, 2},
+		"unique identifiers": {secret.Encrypted, true, 2},
+		"hashed":             {secret.Hashed, false, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var arrivals atomic.Int64
 			both := make(chan struct{})
-			s := newServer(t, emailotp.Config{Storage: test.storage, Generate: generator("111111", "222222")}, func(c *betterauth.Config) {
+			s := newServer(t, emailotp.Config{Storage: test.storage, GenerateCode: generator("111111", "222222")}, func(c *betterauth.Config) {
 				c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error {
 					switch arrivals.Add(1) {
 					case 1:
@@ -396,15 +396,15 @@ func TestRows(t *testing.T) {
 	t.Parallel()
 	t.Run("one per identifier", func(t *testing.T) {
 		t.Parallel()
-		s := newServer(t, emailotp.Config{Generate: generator("111111", "222222"), Storage: emailotp.Storage{Hashed: true}})
+		s := newServer(t, emailotp.Config{GenerateCode: generator("111111", "222222"), Storage: secret.Hashed})
 		s.send(t, testUser.Email, emailotp.SignIn)
-		s.signIn(t, testUser.Email, "000000").WantError(t, 400, emailotp.ErrInvalid)
+		s.signIn(t, testUser.Email, "000000").WantError(t, 400, emailotp.ErrInvalidCode)
 		s.send(t, testUser.Email, emailotp.SignIn)
 		n, err := s.DB().Count[betterauth.Verification](t.Context(), db.Eq("identifier", "sign-in-otp-"+testUser.Email))
 		if n != 1 || err != nil {
 			t.Errorf("%d rows, %v", n, err)
 		}
-		s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalid)
+		s.signIn(t, testUser.Email, "111111").WantError(t, 400, emailotp.ErrInvalidCode)
 		s.signIn(t, testUser.Email, "222222").Want(t, 200)
 	})
 	t.Run("older one from before identifiers were hashed", func(t *testing.T) {
@@ -422,7 +422,7 @@ func TestRows(t *testing.T) {
 				t.Fatal(err)
 			}
 			code := s.send(t, testUser.Email, emailotp.SignIn)
-			s.check(t, testUser.Email, emailotp.SignIn, "000000").WantError(t, 400, emailotp.ErrInvalid)
+			s.check(t, testUser.Email, emailotp.SignIn, "000000").WantError(t, 400, emailotp.ErrInvalidCode)
 			if reply := s.signIn(t, testUser.Email, code); reply.Status != 200 {
 				t.Errorf("%s: status %d: %s", name, reply.Status, reply.Body)
 			}
@@ -494,12 +494,12 @@ func TestVeto(t *testing.T) {
 		if m := s.check(t, testUser.Email, emailotp.SignIn, checked).Want(t, 500).Message(); m != "Unable to complete OTP verification" {
 			t.Errorf("message %q", m)
 		}
-		s.signIn(t, testUser.Email, checked).WantError(t, 400, emailotp.ErrInvalid)
+		s.signIn(t, testUser.Email, checked).WantError(t, 400, emailotp.ErrInvalidCode)
 	})
 	t.Run("a replacement after a concurrent send", func(t *testing.T) {
 		var s *server
 		during := true
-		s = newServerOn(t, "memory", emailotp.Config{Generate: generator("111111", "222222"), Storage: emailotp.Storage{Hashed: true}}, func(c *betterauth.Config) {
+		s = newServerOn(t, "memory", emailotp.Config{GenerateCode: generator("111111", "222222"), Storage: secret.Hashed}, func(c *betterauth.Config) {
 			c.DatabaseHooks.Verification.BeforeCreate = func(context.Context, *betterauth.Verification) error {
 				if during {
 					during = false
@@ -520,7 +520,7 @@ func TestVeto(t *testing.T) {
 	})
 	t.Run("a hook that fails is no concurrent send", func(t *testing.T) {
 		fail := true
-		s := newServer(t, emailotp.Config{Storage: emailotp.Storage{Encrypted: true}}, func(c *betterauth.Config) {
+		s := newServer(t, emailotp.Config{Storage: secret.Encrypted}, func(c *betterauth.Config) {
 			c.DatabaseHooks.Verification.AfterCreate = func(context.Context, *betterauth.Verification) error {
 				if fail {
 					fail = false

@@ -67,6 +67,8 @@ func (dialect) Classify(err error) sqldb.Class {
 		return sqldb.Unique
 	case strings.Contains(msg, "database is locked"), strings.Contains(msg, "database table is locked"):
 		return sqldb.Busy
+	case strings.Contains(msg, "no such table"): // which has no code of its own
+		return sqldb.NoTable
 	}
 	return sqldb.Permanent
 }

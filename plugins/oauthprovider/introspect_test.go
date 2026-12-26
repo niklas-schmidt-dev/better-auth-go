@@ -192,7 +192,7 @@ func TestClaimsAtIntrospection(t *testing.T) {
 				anyResource(c)
 				c.Resources[0].Claims = map[string]any{"tier": "gold", "client_id": "evil"}
 				c.OpaqueTokens = opaque
-				c.AccessTokenClaims = func(_ context.Context, in *oauthprovider.ClaimsInput) (map[string]any, error) {
+				c.AccessTokenClaims = func(_ context.Context, in oauthprovider.ClaimsInput) (map[string]any, error) {
 					out := map[string]any{"first_resource": "", "for": in.Client.ClientID, "sub": "evil", "scope": "evil", "cnf": "evil"}
 					if len(in.Resources) > 0 {
 						out["first_resource"] = in.Resources[0]
@@ -306,7 +306,7 @@ func TestRefreshFormatErrors(t *testing.T) {
 		var e *env
 		e = start(t, func(c *config) {
 			c.RefreshFormat = &oauthprovider.RefreshFormat{
-				Encode: func(_ context.Context, token, _ string) (string, error) { return "v1." + token, nil },
+				Encode: func(_ context.Context, t oauthprovider.SessionToken) (string, error) { return "v1." + t.Token, nil },
 				Decode: func(_ context.Context, s string) (string, error) { return decode(e, s) },
 			}
 		})
@@ -561,7 +561,7 @@ func TestOpaqueJWT(t *testing.T) {
 	t.Parallel()
 	foreign := newSigner(t, "foreign")
 	e := start(t, func(c *config) {
-		c.Generate.AccessToken = func(context.Context) (string, error) {
+		c.GenerateAccessToken = func(context.Context) (string, error) {
 			return foreign.assertion(t, "x", api, nil), nil
 		}
 	})

@@ -20,10 +20,10 @@ func Reddit(c RedditConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "reddit",
 		name: "Reddit",
-		endpoints: Endpoints{
-			Authorization: "https://www.reddit.com/api/v1/authorize",
-			Token:         "https://www.reddit.com/api/v1/access_token",
-			UserInfo:      "https://oauth.reddit.com/api/v1/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://www.reddit.com/api/v1/authorize",
+			TokenURL:         "https://www.reddit.com/api/v1/access_token",
+			UserInfoURL:      "https://oauth.reddit.com/api/v1/me",
 		},
 		scopes:    []string{"identity"},
 		authorize: oauth.AuthorizationOptions{Duration: c.Duration},

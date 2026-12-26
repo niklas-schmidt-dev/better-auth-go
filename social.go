@@ -3,8 +3,8 @@ package betterauth
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -39,12 +39,13 @@ func (p AuthorizationParams) Validate() error {
 	return nil
 }
 
-func (p AuthorizationParams) values() url.Values {
-	v := make(url.Values, len(p))
-	for name, value := range p {
-		v.Set(name, value)
+// Query returns the parameters in alphabetical order.
+func (p AuthorizationParams) Query() netx.Query {
+	q := make(netx.Query, 0, len(p))
+	for _, name := range slices.Sorted(maps.Keys(p)) {
+		q.Add(name, p[name])
 	}
-	return v
+	return q
 }
 
 // SignInSocialInput selects the provider of [API.SignInSocial].
@@ -130,7 +131,7 @@ func (a *Auth) signInSocial(ctx context.Context, r *Request, in *SignInSocialInp
 	target, err := r.OAuth().Start(ctx, p, &OAuthState{
 		CallbackURL: in.CallbackURL, NewUserURL: in.NewUserCallbackURL, ErrorURL: in.ErrorCallbackURL,
 		RequestSignUp: in.RequestSignUp, ClientData: in.AdditionalData,
-	}, oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: in.AdditionalParams.values()})
+	}, oauth.AuthorizationRequest{Scopes: in.Scopes, LoginHint: in.LoginHint, Extra: in.AdditionalParams.Query()})
 	if err != nil {
 		return SignInSocialResult{}, err
 	}
@@ -283,7 +284,11 @@ func (a *Auth) finishOAuth(ctx context.Context, r *Request, in *OAuthCallbackInp
 		}
 		return Redirect(target.String())
 	}
-	st, err := r.OAuth().Load(ctx, deref(in.State), OAuthStateOptions{})
+	var opts OAuthStateOptions
+	if known {
+		opts.Provider = provider.ID()
+	}
+	st, err := r.OAuth().Load(ctx, deref(in.State), opts)
 	if err != nil {
 		return r.OAuth().RedirectError("", err)
 	}

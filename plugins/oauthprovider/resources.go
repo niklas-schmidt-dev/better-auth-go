@@ -154,8 +154,8 @@ func (c *ResourceConfig) row() *Resource {
 	version := int64(1)
 	return &Resource{
 		Identifier: c.Identifier, Name: name,
-		AccessTokenTTL: ptr(int64(c.AccessTokenTTL / time.Second)), RefreshTokenTTL: ptr(int64(c.RefreshTokenTTL / time.Second)),
-		Algorithm: ptr(string(c.Algorithm)), KeyID: ptr(c.KeyID), AllowedScopes: c.AllowedScopes, Claims: c.Claims,
+		AccessTokenExpiresIn: ptr(int64(c.AccessTokenExpiresIn / time.Second)), RefreshTokenExpiresIn: ptr(int64(c.RefreshTokenExpiresIn / time.Second)),
+		Algorithm: ptr(c.Algorithm), KeyID: ptr(c.KeyID), AllowedScopes: c.AllowedScopes, Claims: c.Claims,
 		DPoPRequired: &c.DPoPRequired, Disabled: &c.Disabled, PolicyVersion: &version, Metadata: c.Metadata,
 		CreatedAt: &t, UpdatedAt: &t,
 	}
@@ -164,7 +164,7 @@ func (c *ResourceConfig) row() *Resource {
 func (c *ResourceConfig) patch(mode SeedMode) db.Patch {
 	row := c.row()
 	set := db.Patch{
-		"name": row.Name, "accessTokenTtl": row.AccessTokenTTL, "refreshTokenTtl": row.RefreshTokenTTL,
+		"name": row.Name, "accessTokenTtl": row.AccessTokenExpiresIn, "refreshTokenTtl": row.RefreshTokenExpiresIn,
 		"signingAlgorithm": row.Algorithm, "signingKeyId": row.KeyID, "allowedScopes": nullable(row.AllowedScopes),
 		"customClaims": nullableObject(row.Claims), "dpopBoundAccessTokensRequired": c.DPoPRequired, "disabled": c.Disabled,
 		"policyVersion": int64(1), "metadata": nullableObject(row.Metadata), "updatedAt": *row.UpdatedAt,
@@ -173,7 +173,7 @@ func (c *ResourceConfig) patch(mode SeedMode) db.Patch {
 		return set
 	}
 	for name, given := range map[string]bool{
-		"name": c.Name != "", "accessTokenTtl": c.AccessTokenTTL != 0, "refreshTokenTtl": c.RefreshTokenTTL != 0,
+		"name": c.Name != "", "accessTokenTtl": c.AccessTokenExpiresIn != 0, "refreshTokenTtl": c.RefreshTokenExpiresIn != 0,
 		"signingAlgorithm": c.Algorithm != "", "signingKeyId": c.KeyID != "", "allowedScopes": c.AllowedScopes != nil,
 		"customClaims": c.Claims != nil, "dpopBoundAccessTokensRequired": c.DPoPRequired, "disabled": c.Disabled,
 		"metadata": c.Metadata != nil, "policyVersion": false,
@@ -267,18 +267,18 @@ func (p *Plugin) policy(ctx context.Context, r *betterauth.Request, clientID str
 				return nil, badRequest(codeInvalidScope, "none of the requested scopes are allowed for resource "+row.Identifier)
 			}
 		}
-		if row.AccessTokenTTL != nil {
-			if ttl := time.Duration(*row.AccessTokenTTL) * time.Second; !out.hasAccessTTL || ttl < out.accessTokenTTL {
+		if row.AccessTokenExpiresIn != nil {
+			if ttl := time.Duration(*row.AccessTokenExpiresIn) * time.Second; !out.hasAccessTTL || ttl < out.accessTokenTTL {
 				out.accessTokenTTL, out.hasAccessTTL = ttl, true
 			}
 		}
-		if row.RefreshTokenTTL != nil {
-			if ttl := time.Duration(*row.RefreshTokenTTL) * time.Second; !out.hasRefreshTTL || ttl < out.refreshTokenTTL {
+		if row.RefreshTokenExpiresIn != nil {
+			if ttl := time.Duration(*row.RefreshTokenExpiresIn) * time.Second; !out.hasRefreshTTL || ttl < out.refreshTokenTTL {
 				out.refreshTokenTTL, out.hasRefreshTTL = ttl, true
 			}
 		}
 		// One signature has one algorithm and one key.
-		if alg := jose.Algorithm(text(row.Algorithm)); alg != "" {
+		if alg := text(row.Algorithm); alg != "" {
 			if out.algorithm != "" && out.algorithm != alg {
 				return nil, badRequest(codeInvalidRequest, "multi-resource request has conflicting signingAlgorithm pins; a single JWS signature cannot satisfy multiple algorithms")
 			}
@@ -362,7 +362,7 @@ func (p *Plugin) resourceClaims(ctx context.Context, resources []string) (map[st
 	return claims, nil
 }
 
-func (p *Plugin) authorizeResource(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser, action, identifier string) error {
+func (p *Plugin) authorizeResource(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser, action Action, identifier string) error {
 	switch {
 	case s == nil:
 		return bare(http.StatusUnauthorized)
@@ -371,7 +371,7 @@ func (p *Plugin) authorizeResource(ctx context.Context, r *betterauth.Request, s
 	case p.config.AuthorizeResource == nil:
 		return nil
 	}
-	ok, err := p.config.AuthorizeResource(ctx, ResourceAction{Request: r, User: &s.User, Session: &s.Session, Action: action, Identifier: identifier})
+	ok, err := p.config.AuthorizeResource(ctx, ResourceAction{User: &s.User, Session: &s.Session, Action: action, Identifier: identifier})
 	if err == nil && !ok {
 		err = bare(http.StatusUnauthorized)
 	}

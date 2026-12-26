@@ -71,7 +71,7 @@ func ExamplePlugin_AccessTokenVerifier() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	http.Handle("/mcp", verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	http.Handle("/mcp", verifier.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, _ := oauth.AccessTokenFrom(r.Context())
 		if r.Header.Get("Mcp-Name") == "delete_project" && !slices.Contains(token.Scopes, "tools:admin") {
 			verifier.WriteError(w, r, oauth.InsufficientScope("deleting needs another permission", "tools:admin"))
@@ -103,5 +103,5 @@ func ExampleNewAccessTokenVerifier() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(res.Body)
 	})
-	http.Handle("/mcp", verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})))
+	http.Handle("/mcp", verifier.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})))
 }

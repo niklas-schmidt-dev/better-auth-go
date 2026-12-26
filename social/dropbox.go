@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -20,10 +21,10 @@ func Dropbox(c DropboxConfig) oauth.Provider {
 	s := spec{
 		id:   "dropbox",
 		name: "Dropbox",
-		endpoints: Endpoints{
-			Authorization: "https://www.dropbox.com/oauth2/authorize",
-			Token:         "https://api.dropboxapi.com/oauth2/token",
-			UserInfo:      "https://api.dropboxapi.com/2/users/get_current_account",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://www.dropbox.com/oauth2/authorize",
+			TokenURL:         "https://api.dropboxapi.com/oauth2/token",
+			UserInfoURL:      "https://api.dropboxapi.com/2/users/get_current_account",
 		},
 		scopes:   []string{"account_info.read"},
 		features: pkce,
@@ -31,13 +32,13 @@ func Dropbox(c DropboxConfig) oauth.Provider {
 		profile:  dropboxProfile,
 	}
 	if c.AccessType != "" {
-		s.authorize.Defaults = oauth.NewParams("token_access_type", c.AccessType)
+		s.authorize.Defaults = netx.Params("token_access_type", c.AccessType)
 	}
 	return build(c.Config, s)
 }
 
 func dropboxProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
-	req, err := bearer(ctx, p.endpoints.UserInfo, t)
+	req, err := bearer(ctx, p.endpoints.UserInfoURL, t)
 	if err != nil {
 		return nil, err
 	}

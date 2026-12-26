@@ -97,6 +97,8 @@ type Auth struct {
 	// longestSession is what plugins have told with Registry.SessionLifetime.
 	longestSession time.Duration
 	onInit         []func(context.Context) error
+	onClaim        []func(context.Context, *Update[User]) error
+	checkUser      []func(context.Context, *User) error
 	onClose        []func(context.Context) error
 
 	endpoints map[string]AnyEndpoint // by name
@@ -615,6 +617,12 @@ func (a *Auth) PublicSession(s *Session) *PublicSession {
 	p := &PublicSession{*s}
 	p.Extra = visible(a.sessionColumns, s.Extra)
 	return p
+}
+
+// PublicSessionUser removes hidden columns from s, for endpoints that answer like
+// [API.GetSession].
+func (a *Auth) PublicSessionUser(s *SessionUser) GetSessionResult {
+	return GetSessionResult{Session: a.PublicSession(&s.Session), User: a.PublicUser(&s.User)}
 }
 
 func visible(columns []*db.Column, v db.Values) db.Values {

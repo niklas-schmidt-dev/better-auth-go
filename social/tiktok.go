@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -24,10 +25,10 @@ func TikTok(c TikTokConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "tiktok",
 		name: "TikTok",
-		endpoints: Endpoints{
-			Authorization: "https://www.tiktok.com/v2/auth/authorize",
-			Token:         "https://open.tiktokapis.com/v2/oauth/token/",
-			UserInfo:      "https://open.tiktokapis.com/v2/user/info/?fields=open_id%2Cavatar_large_url%2Cdisplay_name%2Cusername",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://www.tiktok.com/v2/auth/authorize",
+			TokenURL:         "https://open.tiktokapis.com/v2/oauth/token/",
+			UserInfoURL:      "https://open.tiktokapis.com/v2/user/info/?fields=open_id%2Cavatar_large_url%2Cdisplay_name%2Cusername",
 		},
 		scopes:   []string{"user.info.profile"},
 		features: pkce,
@@ -52,11 +53,11 @@ func TikTok(c TikTokConfig) oauth.Provider {
 // tiktokURL builds the authorization URL by hand: the client id is called
 // client_key and the scopes are separated by commas.
 func tiktokURL(p *provider, req oauth.AuthorizationRequest, _ *oauth.AuthorizationOptions) (*url.URL, error) {
-	return p.manualURL(oauth.NewParams(
+	return p.manualURL(req, netx.Params(
 		"scope", strings.Join(req.Scopes, ","),
 		"response_type", "code",
 		"client_key", p.cfg.ClientID,
 		"redirect_uri", cmp.Or(p.cfg.RedirectURI, req.RedirectURI),
 		"state", req.State,
-	), req.Extra, "client_key")
+	), "client_key")
 }

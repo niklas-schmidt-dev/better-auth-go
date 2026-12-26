@@ -11,55 +11,44 @@ import (
 
 // The permissions the plugin asks for.
 const (
-	CanUpdateOrganization access.Permission = "organization:update"
-	CanDeleteOrganization access.Permission = "organization:delete"
-	CanAddMembers         access.Permission = "member:create"
-	CanUpdateMembers      access.Permission = "member:update"
-	CanDeleteMembers      access.Permission = "member:delete"
-	CanInvite             access.Permission = "invitation:create"
-	CanCancelInvitations  access.Permission = "invitation:cancel"
-	CanCreateTeams        access.Permission = "team:create"
-	CanUpdateTeams        access.Permission = "team:update"
-	CanDeleteTeams        access.Permission = "team:delete"
-	CanCreateRoles        access.Permission = "ac:create"
-	CanReadRoles          access.Permission = "ac:read"
-	CanUpdateRoles        access.Permission = "ac:update"
-	CanDeleteRoles        access.Permission = "ac:delete"
+	Update           access.Permission = "organization:update"
+	Delete           access.Permission = "organization:delete"
+	MemberCreate     access.Permission = "member:create"
+	MemberUpdate     access.Permission = "member:update"
+	MemberDelete     access.Permission = "member:delete"
+	InvitationCreate access.Permission = "invitation:create"
+	InvitationCancel access.Permission = "invitation:cancel"
+	TeamCreate       access.Permission = "team:create"
+	TeamUpdate       access.Permission = "team:update"
+	TeamDelete       access.Permission = "team:delete"
+	RoleCreate       access.Permission = "ac:create"
+	RoleRead         access.Permission = "ac:read"
+	RoleUpdate       access.Permission = "ac:update"
+	RoleDelete       access.Permission = "ac:delete"
 )
 
-// The default permissions and roles. Extend them for Config.Control and
-// Config.Roles:
-//
-//	const CreateProject access.Permission = "project:create"
-//
-//	control := access.New(organization.DefaultControl, CreateProject)
-//	roles := access.Roles{
-//		"owner":  control.MustRole(organization.OwnerRole, CreateProject),
-//		"admin":  control.MustRole(organization.AdminRole, CreateProject),
-//		"member": organization.MemberRole,
-//	}
-var (
-	DefaultControl = access.New(
-		CanUpdateOrganization, CanDeleteOrganization, CanAddMembers, CanUpdateMembers, CanDeleteMembers,
-		CanInvite, CanCancelInvitations, CanCreateTeams, CanUpdateTeams, CanDeleteTeams,
-		CanCreateRoles, CanReadRoles, CanUpdateRoles, CanDeleteRoles,
-	)
-	// OwnerRole may do everything.
-	OwnerRole = DefaultControl.MustRole(DefaultControl)
-	// AdminRole may do everything but delete the organization.
-	AdminRole = DefaultControl.MustRole(
-		CanUpdateOrganization, CanInvite, CanCancelInvitations, CanAddMembers, CanUpdateMembers, CanDeleteMembers,
-		CanCreateTeams, CanUpdateTeams, CanDeleteTeams, CanCreateRoles, CanReadRoles, CanUpdateRoles, CanDeleteRoles,
-	)
-	// MemberRole may see the roles of the organization.
-	MemberRole = DefaultControl.MustRole(
-		access.Statements{"organization": {}, "member": {}, "invitation": {}, "team": {}}, CanReadRoles,
-	)
-)
+// Statements returns all permissions of the plugin, to build an [access.Control]
+// on. See the example of [Config].
+func Statements() access.Statements { return access.Of(AdminRole(), Delete) }
+
+// OwnerRole returns the default role "owner", which may do everything.
+func OwnerRole() *access.Role { return access.NewRole(Statements()) }
+
+// AdminRole returns the default role "admin": everything but [Delete].
+func AdminRole() *access.Role {
+	return access.NewRole(Update, InvitationCreate, InvitationCancel, MemberCreate, MemberUpdate, MemberDelete,
+		TeamCreate, TeamUpdate, TeamDelete, RoleCreate, RoleRead, RoleUpdate, RoleDelete)
+}
+
+// MemberRole returns the default role "member", which may see the roles of the
+// organization.
+func MemberRole() *access.Role {
+	return access.NewRole(access.Statements{"organization": {}, "member": {}, "invitation": {}, "team": {}}, RoleRead)
+}
 
 // builtInRoles can always be given to members, also if Config.Roles replaces
 // them.
-var builtInRoles = access.Roles{"owner": OwnerRole, "admin": AdminRole, "member": MemberRole}
+var builtInRoles = access.Roles{"owner": OwnerRole(), "admin": AdminRole(), "member": MemberRole()}
 
 // staticRole reports whether the configuration knows the role.
 func (p *Plugin) staticRole(name string) bool {
@@ -96,19 +85,19 @@ func (p *Plugin) resolveRoles(ctx context.Context, organizationID string, names 
 	return roles, nil
 }
 
-// Can reports whether one of the member's roles satisfies the rule. Without
+// allows reports whether one of the member's roles satisfies the rule. Without
 // dynamic roles it needs no query.
-func (p *Plugin) Can(ctx context.Context, m *Member, rule access.Rule) (bool, error) {
+func (p *Plugin) allows(ctx context.Context, m *Member, rule access.Rule) (bool, error) {
 	roles, err := p.resolveRoles(ctx, m.OrganizationID, m.Roles())
 	if err != nil {
 		return false, err
 	}
-	return roles.Allow(m.Roles(), rule), nil
+	return roles.Allows(m.Roles(), rule), nil
 }
 
-// IsCreator reports whether the member has the role of organization creators,
-// see Config.CreatorRole.
-func (p *Plugin) IsCreator(m *Member) bool { return p.hasCreatorRole(m.Roles()) }
+// isCreator reports whether the member has the role of organization creators, see
+// Config.CreatorRole.
+func (p *Plugin) isCreator(m *Member) bool { return p.hasCreatorRole(m.Roles()) }
 
 func (p *Plugin) hasCreatorRole(roles []string) bool {
 	return slices.Contains(roles, p.config.CreatorRole)
@@ -116,7 +105,7 @@ func (p *Plugin) hasCreatorRole(roles []string) bool {
 
 // require returns refused unless the member may do it.
 func (p *Plugin) require(ctx context.Context, m *Member, permission access.Permission, refused error) error {
-	ok, err := p.Can(ctx, m, permission)
+	ok, err := p.allows(ctx, m, permission)
 	if err == nil && !ok {
 		return refused
 	}

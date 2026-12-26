@@ -20,7 +20,7 @@ import (
 
 // resolver is a server whose configured provider leaves the choice of the user to
 // decide.
-func resolver(t *testing.T, decide func(context.Context, *sso.Identity) (sso.Resolution, error), configure ...func(*betterauth.Config)) *server {
+func resolver(t *testing.T, decide func(context.Context, sso.Identity) (sso.Resolution, error), configure ...func(*betterauth.Config)) *server {
 	t.Helper()
 	s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(nil)}, ResolveUser: decide}, configure...)
 	s.idp.SetUser(object{"sub": "42", "email": "directory@example.com", "email_verified": true, "name": "Directory Employee"})
@@ -43,8 +43,8 @@ func TestResolveUser(t *testing.T) {
 	var selected string
 	var seen betterauthtest.Recorder[sso.Identity]
 	var actions []betterauth.ProvisioningAction
-	s := resolver(t, func(ctx context.Context, id *sso.Identity) (sso.Resolution, error) {
-		return sso.Resolution{UserID: selected}, seen.Record(ctx, *id)
+	s := resolver(t, func(ctx context.Context, id sso.Identity) (sso.Resolution, error) {
+		return sso.Resolution{UserID: selected}, seen.Record(ctx, id)
 	}, func(c *betterauth.Config) {
 		c.User.Validate = func(_ context.Context, src betterauth.Provisioning) error {
 			if src.Method == "sso-oidc" {
@@ -94,8 +94,8 @@ func TestResolveUserProfile(t *testing.T) {
 	t.Parallel()
 	for _, update := range []bool{false, true} {
 		var selected string
-		s := resolver(t, func(context.Context, *sso.Identity) (sso.Resolution, error) {
-			return sso.Resolution{UserID: selected, UpdateUser: update}, nil
+		s := resolver(t, func(context.Context, sso.Identity) (sso.Resolution, error) {
+			return sso.Resolution{UserID: selected, UpdateUserInfo: update}, nil
 		})
 		// The address is the same, which would usually confirm it.
 		u := s.employee(t, map[bool]string{false: "directory@example.com", true: "old@example.com"}[update])
@@ -116,7 +116,7 @@ func TestResolveUserProfile(t *testing.T) {
 func TestResolveUserConflicts(t *testing.T) {
 	t.Parallel()
 	selected := "missing"
-	s := resolver(t, func(context.Context, *sso.Identity) (sso.Resolution, error) {
+	s := resolver(t, func(context.Context, sso.Identity) (sso.Resolution, error) {
 		return sso.Resolution{UserID: selected}, nil
 	})
 	want := func(t *testing.T, code string) {
@@ -149,7 +149,7 @@ func TestResolveUserHooks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var selected, other string
-			s := resolver(t, func(context.Context, *sso.Identity) (sso.Resolution, error) {
+			s := resolver(t, func(context.Context, sso.Identity) (sso.Resolution, error) {
 				if !c.choose {
 					return sso.Resolution{}, nil
 				}
@@ -186,7 +186,7 @@ func TestResolveUserRollsBack(t *testing.T) {
 	var s *server
 	var marker string
 	refuse, mails := false, 0
-	s = resolver(t, func(ctx context.Context, _ *sso.Identity) (sso.Resolution, error) {
+	s = resolver(t, func(ctx context.Context, _ sso.Identity) (sso.Resolution, error) {
 		_, err := s.Users.Update(ctx, marker, db.Patch{"name": "must roll back"})
 		return sso.Resolution{}, err
 	}, func(c *betterauth.Config) {
@@ -237,7 +237,7 @@ func TestResolveUserRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var log bytes.Buffer
-			s := resolver(t, func(context.Context, *sso.Identity) (sso.Resolution, error) { return c.decision, c.err }, func(b *betterauth.Config) {
+			s := resolver(t, func(context.Context, sso.Identity) (sso.Resolution, error) { return c.decision, c.err }, func(b *betterauth.Config) {
 				b.Logger = slog.New(slog.NewTextHandler(&log, nil))
 			})
 			browser, target := s.complete(t, object{"providerId": "corp"})
@@ -293,7 +293,7 @@ func TestResolveUserNeeds(t *testing.T) {
 			if c.configure == nil {
 				c.configure = func(*betterauth.Config) {}
 			}
-			s := resolver(t, func(context.Context, *sso.Identity) (sso.Resolution, error) { calls++; return sso.Resolution{}, nil }, c.configure)
+			s := resolver(t, func(context.Context, sso.Identity) (sso.Resolution, error) { calls++; return sso.Resolution{}, nil }, c.configure)
 			if c.edit != nil {
 				c.edit(s)
 			}
@@ -327,7 +327,7 @@ func (b brokenKV) Set(ctx context.Context, key, value string, ttl time.Duration)
 func TestResolveUserWithBrokenSecondaryStorage(t *testing.T) {
 	t.Parallel()
 	broken := false
-	s := resolver(t, func(context.Context, *sso.Identity) (sso.Resolution, error) { return sso.Resolution{}, nil }, func(c *betterauth.Config) {
+	s := resolver(t, func(context.Context, sso.Identity) (sso.Resolution, error) { return sso.Resolution{}, nil }, func(c *betterauth.Config) {
 		c.SecondaryStorage = brokenKV{db.NewMemoryKV(), &broken}
 		c.Session.StoreInDatabase = true
 	})
@@ -368,7 +368,7 @@ func TestProviderChangesDuringSignIn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			calls := 0
-			s := start(t, sso.Config{ResolveUser: func(context.Context, *sso.Identity) (sso.Resolution, error) { calls++; return sso.Resolution{}, nil }})
+			s := start(t, sso.Config{ResolveUser: func(context.Context, sso.Identity) (sso.Resolution, error) { calls++; return sso.Resolution{}, nil }})
 			s.register(t, oidc(nil, nil))
 			s.idp.EditIDToken = func(map[string]any) { change(t, s) }
 			browser, target := s.complete(t, object{"providerId": "corp"})

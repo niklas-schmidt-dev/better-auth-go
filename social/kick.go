@@ -7,10 +7,10 @@ func Kick(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "kick",
 		name: "Kick",
-		endpoints: Endpoints{
-			Authorization: "https://id.kick.com/oauth/authorize",
-			Token:         "https://id.kick.com/oauth/token",
-			UserInfo:      "https://api.kick.com/public/v1/users",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://id.kick.com/oauth/authorize",
+			TokenURL:         "https://id.kick.com/oauth/token",
+			UserInfoURL:      "https://api.kick.com/public/v1/users",
 		},
 		scopes:   []string{"user:read"},
 		features: pkce,

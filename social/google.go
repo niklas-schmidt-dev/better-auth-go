@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -34,10 +35,10 @@ func Google(c GoogleConfig) oauth.Provider {
 	s := spec{
 		id:   "google",
 		name: "Google",
-		endpoints: Endpoints{
-			Authorization: "https://accounts.google.com/o/oauth2/v2/auth",
-			Token:         "https://oauth2.googleapis.com/token",
-			Keys:          googleKeys,
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://accounts.google.com/o/oauth2/v2/auth",
+			TokenURL:         "https://oauth2.googleapis.com/token",
+			KeysURL:          googleKeys,
 		},
 		scopes:   []string{"email", "profile", "openid"},
 		features: pkce | loginHint | display | prompt | needsSecret | needsVerifier,
@@ -52,10 +53,10 @@ func Google(c GoogleConfig) oauth.Provider {
 		idToken: googleRules(nil),
 	}
 	if !c.ExcludeGrantedScopes {
-		s.authorize.Defaults = oauth.NewParams("include_granted_scopes", "true")
+		s.authorize.Defaults = netx.Params("include_granted_scopes", "true")
 	}
 	checkDomain := func(raw map[string]any) error {
-		if !GoogleHostedDomainAllowed(c.HostedDomain, claims(raw).str("hd")) {
+		if !hostedDomainAllowed(c.HostedDomain, claims(raw).str("hd")) {
 			return errors.New("the account does not belong to the configured hosted domain")
 		}
 		return nil
@@ -113,9 +114,9 @@ func googleRules(audiences []string) *oauth.IDTokenRules {
 	}
 }
 
-// GoogleHostedDomainAllowed reports whether the hd claim of a verified token
+// hostedDomainAllowed reports whether the hd claim of a verified token
 // satisfies a configured hosted domain. An empty domain allows every account,
 // "*" every Workspace account.
-func GoogleHostedDomainAllowed(domain, claim string) bool {
+func hostedDomainAllowed(domain, claim string) bool {
 	return domain == "" || claim != "" && (domain == "*" || domain == claim)
 }

@@ -12,6 +12,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/admin"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
 )
 
@@ -106,7 +107,7 @@ func TestIdentifiersAreExact(t *testing.T) {
 	t.Parallel()
 	e := start(t, func(c *config) {
 		c.TrustedClients = []string{"Trusted-App"}
-		c.Generate.ClientID = func(context.Context) (string, error) { return "Trusted-App", nil }
+		c.GenerateClientID = func(context.Context) (string, error) { return "Trusted-App", nil }
 		c.Resources = []oauthprovider.ResourceConfig{{Identifier: api + "/Public"}}
 	}, options{server: func(c *betterauth.Config) { c.Database = caselessOpener{c.Database} }})
 	c := e.client(t, linked(api+"/Public"))
@@ -137,5 +138,91 @@ func TestManyResources(t *testing.T) {
 	u := wantPage(t, e.open(t, e.Client(), e.client(t), params{"resource": strings.Join(list, "|")}), callback)
 	if took := time.Since(begin); u.Query().Get("error") != "invalid_target" || took > 5*time.Second {
 		t.Errorf("sent to %s after %s", u, took)
+	}
+}
+
+// TestRefusedUsers covers a user who is banned after granting offline access. The
+// refresh token stays, since the ban may end, but yields nothing until then.
+func TestRefusedUsers(t *testing.T) {
+	t.Parallel()
+	e := start(t, func(c *config) { c.ReuseInterval = time.Minute }, options{plugins: []betterauth.Plugin{admin.New(admin.Config{})}})
+	c, id := e.client(t), e.userID(t)
+	first := e.grant(t, c, params{"scope": "openid offline_access"})
+	second := decodeTokens(t, e.token(t, c, refresh(first.RefreshToken)))
+	ban := func(banned bool) {
+		t.Helper()
+		if _, err := e.Users.Update(t.Context(), id, db.Patch{"banned": banned}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ban(true)
+	for name, token := range map[string]string{"current": second.RefreshToken, "used": first.RefreshToken} {
+		r := wantError(t, e.token(t, c, refresh(token)), 400, "invalid_grant", "the user is not allowed to sign in")
+		if strings.Contains(string(r.Body), "access_token") {
+			t.Errorf("%s token: %s", name, r.Body)
+		}
+	}
+	ban(false)
+	decodeTokens(t, e.token(t, c, refresh(second.RefreshToken)))
+}
+
+// TestClaimedAddress covers a user whom somebody else has registered. Clients must
+// not keep access that the owner of the address has not granted.
+func TestClaimedAddress(t *testing.T) {
+	t.Parallel()
+	e := start(t, nil)
+	c := e.client(t, needsConsent)
+	id := e.userID(t)
+	if _, err := e.p.API.Consent.Call(t.Context(), oauthprovider.ConsentInput{
+		Accept: true, Query: ptr(e.open(t, e.user, c, params{"scope": "openid offline_access"}).RawQuery),
+	}, as(e.user)); err != nil {
+		t.Fatal(err)
+	}
+	tokens := e.grant(t, c, params{"scope": "openid offline_access"})
+	u, err := e.Users.Update(t.Context(), id, db.Patch{"emailVerified": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Users.ClaimEmail(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.token(t, c, refresh(tokens.RefreshToken)); r.Status != http.StatusBadRequest {
+		t.Errorf("the refresh token is answered with %d %s", r.Status, r.Body)
+	}
+	if n := count[oauthprovider.Consent](t, e) + count[oauthprovider.RefreshToken](t, e) + count[oauthprovider.AccessToken](t, e); n != 0 {
+		t.Errorf("%d rows are left", n)
+	}
+}
+
+// TestClientLinks covers the URIs of a client that pages show to users.
+func TestClientLinks(t *testing.T) {
+	t.Parallel()
+	e := start(t, opened)
+	names := []string{"client_uri", "logo_uri", "tos_uri", "policy_uri"}
+	for uri, refused := range map[string][]string{
+		"https://client.example.com/x": nil, "http://client.example.com": nil, "client.example.com": nil,
+		"data:image/png;base64,iVBORw0KGgo=": {"client_uri", "tos_uri", "policy_uri"},
+		"data:text/html,x":                   names, "javascript:alert(1)": names, " JavaScript:alert(1)": names, "java\nscript:alert(1)": names, "vbscript:x": names,
+	} {
+		for _, name := range names {
+			body := object{"redirect_uris": []string{callback}, name: uri}
+			r := e.register(t, nil, body)
+			if slices.Contains(refused, name) {
+				wantError(t, r, 400, "invalid_client_metadata", name+" cannot use a scheme that runs code")
+			} else if got := r.Want(t, 201).Decode[object](t); got[name] != uri {
+				t.Errorf("%s %q is returned as %v", name, uri, got[name])
+			}
+		}
+	}
+
+	c := e.client(t)
+	if r := e.user.Post(t, "/oauth2/update-client", object{"client_id": c.ClientID, "update": object{"client_uri": "javascript:alert(1)"}}); r.Status != 400 {
+		t.Errorf("an update is answered with %d %s", r.Status, r.Body)
+	}
+	// A row that another server has written.
+	patch[oauthprovider.Client](t, e, db.Patch{"uri": "javascript:alert(1)", "icon": "https://client.example.com/logo.png"}, db.Eq("clientId", c.ClientID))
+	shown := e.user.Get(t, "/oauth2/public-client?client_id="+c.ClientID).Want(t, 200).Decode[object](t)
+	if shown["client_uri"] != nil || shown["logo_uri"] != "https://client.example.com/logo.png" {
+		t.Errorf("shown is %v", shown)
 	}
 }

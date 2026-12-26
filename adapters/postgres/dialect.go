@@ -47,6 +47,8 @@ func (dialect) Classify(err error) sqldb.Class {
 		return sqldb.Conflict
 	case "55P03": // lock_not_available
 		return sqldb.Busy
+	case "42P01": // undefined_table
+		return sqldb.NoTable
 	case "0A000": // feature_not_supported
 		// A migration has changed the type of a column that a prepared statement
 		// returns. The statement did not run, and pgx prepares it again.

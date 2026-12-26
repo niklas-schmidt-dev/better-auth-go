@@ -43,7 +43,7 @@ type DPoPProofRequest struct {
 // NewDPoPProof creates the DPoP header value for a request (RFC 9449). The key
 // must be a private key; the server learns its public part.
 func NewDPoPProof(key *jose.Key, r DPoPProofRequest) (string, error) {
-	htu, err := NormalizeHTU(r.URL)
+	htu, err := normalizeHTU(r.URL)
 	if err != nil {
 		return "", err
 	}
@@ -62,9 +62,9 @@ func NewDPoPProof(key *jose.Key, r DPoPProofRequest) (string, error) {
 	}{rand.Text(), r.Method, htu, jose.At(time.Now()), accessTokenHash(r.AccessToken), r.Nonce})
 }
 
-// NormalizeHTU returns the form in which the htu claim of proofs is compared:
+// normalizeHTU returns the form in which the htu claim of proofs is compared:
 // the URL without its query. A fragment is an error.
-func NormalizeHTU(rawURL string) (string, error) {
+func normalizeHTU(rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", errors.New("DPoP proof htu is not an absolute URL")
@@ -181,10 +181,10 @@ func (p DPoPPolicy) VerifyProof(ctx context.Context, c DPoPCheck) (*DPoPProof, e
 	if !strings.EqualFold(proof.Method, c.Method) {
 		return nil, proofError("DPoP proof htm does not match the request method")
 	}
-	if proof.URL, err = NormalizeHTU(c.URL); err != nil {
+	if proof.URL, err = normalizeHTU(c.URL); err != nil {
 		return nil, proofError(err.Error())
 	}
-	if htu, err := NormalizeHTU(text("htu")); err != nil {
+	if htu, err := normalizeHTU(text("htu")); err != nil {
 		return nil, proofError(err.Error())
 	} else if htu != proof.URL {
 		return nil, proofError("DPoP proof htu does not match the request URL")

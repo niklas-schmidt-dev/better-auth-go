@@ -19,7 +19,7 @@ import (
 
 func TestSignedAssertion(t *testing.T) {
 	t.Parallel()
-	request := oauth.AssertionRequest{ClientID: "client", TokenEndpoint: testTokenEndpoint, GrantType: oauth.GrantRefreshToken}
+	request := oauth.AssertionRequest{ClientID: "client", TokenURL: testTokenEndpoint, GrantType: oauth.GrantRefreshToken}
 	assert := func(t *testing.T, key *jose.Key, lifetime time.Duration) *jose.Token[jose.Claims] {
 		t.Helper()
 		auth, err := oauth.SignedAssertion(key, lifetime)
@@ -119,7 +119,7 @@ func TestSignedAssertion(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := respond(http.StatusOK, map[string]any{"access_token": "access"})
-		c := oauth.Client{ID: "client", TokenEndpoint: testTokenEndpoint, Auth: auth, HTTPClient: s.client()}
+		c := oauth.Client{ID: "client", Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, Auth: auth, HTTPClient: s.client()}
 		for grant, send := range map[string]func() (*oauth.Tokens, error){
 			oauth.GrantAuthorizationCode: func() (*oauth.Tokens, error) {
 				return c.Exchange(t.Context(), oauth.CodeExchange{Code: "code"}, nil)

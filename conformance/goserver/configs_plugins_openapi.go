@@ -42,12 +42,12 @@ func init() {
 			multisession.New(multisession.Config{}),
 			onetimetoken.New(onetimetoken.Config{}),
 			siwe.New(siwe.Config{
-				Domain: "example.com", Nonce: func(context.Context) (string, error) { return "nonce", nil },
+				Domain: "example.com", GenerateNonce: func(context.Context) (string, error) { return "nonce", nil },
 				VerifyMessage: func(context.Context, siwe.SignedMessage) (bool, error) { return true, nil },
 			}),
 			onetap.New(onetap.Config{ClientID: "id"}),
 			organization.New(organization.Config{
-				Teams: organization.Teams{Enabled: true}, Control: access.New(organization.CanReadRoles), DynamicRoles: organization.DynamicRoles{Enabled: true},
+				Teams: organization.Teams{Enabled: true}, Control: access.New(organization.RoleRead), DynamicRoles: organization.DynamicRoles{Enabled: true},
 				Tables: organization.Tables{Organization: db.TableOptions{Extra: []*db.Column{{Name: "region", Kind: db.KindString}}}},
 			}),
 			apikey.New(apikey.Config{}),

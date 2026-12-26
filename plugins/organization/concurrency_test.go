@@ -94,7 +94,7 @@ func TestAcceptOnce(t *testing.T) {
 
 func TestJoinTeamAtTheSameTime(t *testing.T) {
 	t.Parallel()
-	c := organization.Config{Teams: organization.Teams{Enabled: true, NoDefaultTeam: true, MaxMembers: 4}}
+	c := organization.Config{Teams: organization.Teams{Enabled: true, DisableDefaultTeam: true, MaxMembers: 4}}
 	onDatabases(t, c, func(t *testing.T, a *app, d database) {
 		o := a.create(t, a.owner, "acme")
 		team := a.team(t, a.owner, "Team")
@@ -126,8 +126,8 @@ func TestOneOwnerStays(t *testing.T) {
 		}
 		refusals := []*betterauth.Error{organization.ErrOnlyOwnerCannotLeave, organization.ErrOwnerRequired}
 		won := race(t, refusals,
-			attempt(t, a.org.API.LeaveOrganization, people[0], organization.LeaveOrganizationInput{OrganizationID: o.ID}),
-			attempt(t, a.org.API.LeaveOrganization, people[1], organization.LeaveOrganizationInput{OrganizationID: o.ID}),
+			attempt(t, a.org.API.Leave, people[0], organization.LeaveInput{OrganizationID: o.ID}),
+			attempt(t, a.org.API.Leave, people[1], organization.LeaveInput{OrganizationID: o.ID}),
 			attempt(t, a.org.API.UpdateMemberRole, people[2], organization.UpdateMemberRoleInput{MemberID: members[2].ID, Role: []string{"admin"}}),
 			attempt(t, a.org.API.UpdateMemberRole, people[3], organization.UpdateMemberRoleInput{MemberID: members[3].ID, Role: []string{"admin"}}),
 		)
@@ -140,7 +140,7 @@ func TestOneOwnerStays(t *testing.T) {
 func TestSameSlugAtTheSameTime(t *testing.T) {
 	t.Parallel()
 	onDatabases(t, organization.Config{}, func(t *testing.T, a *app, d database) {
-		create := attempt(t, a.org.API.CreateOrganization, nil, organization.CreateOrganizationInput{Name: "x", Slug: "x", UserID: a.owner.ID})
+		create := attempt(t, a.org.API.Create, nil, organization.CreateInput{Name: "x", Slug: "x", UserID: a.owner.ID})
 		if won := race(t, []*betterauth.Error{organization.ErrOrganizationAlreadyExists}, create, create, create); won != 1 {
 			t.Errorf("created %d times", won)
 		}

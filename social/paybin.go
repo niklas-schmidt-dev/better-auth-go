@@ -19,9 +19,9 @@ func Paybin(c PaybinConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "paybin",
 		name: "Paybin",
-		endpoints: Endpoints{
-			Authorization: issuer + "/oauth2/authorize",
-			Token:         issuer + "/oauth2/token",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: issuer + "/oauth2/authorize",
+			TokenURL:         issuer + "/oauth2/token",
 		},
 		scopes:   []string{"openid", "email", "profile"},
 		features: pkce | loginHint | prompt | needsSecret | needsVerifier,

@@ -78,10 +78,10 @@ func (s *server) wantLink(t *testing.T, browser *betterauthtest.Client, id strin
 		t.Fatalf("OnLink ran %d times", s.links.Len())
 	}
 	l, now := s.links.Last(t), current(t, browser)
-	if l.Anonymous.User.ID != id || l.Anonymous.Session.UserID != id || !anonymous.Is(&l.Anonymous.User) {
+	if l.Anonymous.User.ID != id || l.Anonymous.Session.UserID != id || !anonymous.IsAnonymous(&l.Anonymous.User) {
 		t.Errorf("linked from %+v, want the user %s", l.Anonymous, id)
 	}
-	if now == nil || l.New.User.ID != now.User.ID || l.New.Session.Token != now.Session.Token || anonymous.Is(&now.User) {
+	if now == nil || l.New.User.ID != now.User.ID || l.New.Session.Token != now.Session.Token || anonymous.IsAnonymous(&now.User) {
 		t.Errorf("linked to %+v, but signed in as %+v", l.New, now)
 	}
 	if s.exists(t, id) {
@@ -103,7 +103,7 @@ func TestSignIn(t *testing.T) {
 		t.Errorf("address %q", email)
 	}
 	now := current(t, browser)
-	if now == nil || !anonymous.Is(&now.User) || now.Session.Token != res["token"] {
+	if now == nil || !anonymous.IsAnonymous(&now.User) || now.Session.Token != res["token"] {
 		t.Fatalf("session %+v", now)
 	}
 
@@ -115,14 +115,14 @@ func TestSignIn(t *testing.T) {
 	})
 	t.Run("from Go", func(t *testing.T) {
 		res, err := s.plugin.API.SignIn.Call(t.Context(), betterauth.None{})
-		if err != nil || !anonymous.Is(&res.User.User) {
+		if err != nil || !anonymous.IsAnonymous(&res.User.User) {
 			t.Errorf("SignIn = %+v, %v", res, err)
 		}
 	})
 	t.Run("from a real account", func(t *testing.T) {
 		browser := s.SignIn(t)
 		browser.Post(t, "/sign-in/anonymous", nil).Want(t, 200)
-		if now := current(t, browser); now == nil || !anonymous.Is(&now.User) {
+		if now := current(t, browser); now == nil || !anonymous.IsAnonymous(&now.User) {
 			t.Errorf("session %+v", now)
 		}
 	})
@@ -197,7 +197,7 @@ func TestSignInRefused(t *testing.T) {
 		err    *betterauth.Error
 	}{
 		{"hook refuses the user", true, 500, betterauth.ErrFailedToCreateUser},
-		{"hook refuses the session", false, 400, anonymous.ErrCouldNotCreateSession},
+		{"hook refuses the session", false, 400, anonymous.ErrFailedToCreateSession},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -402,7 +402,7 @@ func TestLinkKeepsUser(t *testing.T) {
 	t.Parallel()
 	t.Run("by configuration", func(t *testing.T) {
 		t.Parallel()
-		s := newServer(t, anonymous.Config{Keep: true})
+		s := newServer(t, anonymous.Config{DisableDeletion: true})
 		browser, id := s.visitor(t)
 		browser.SignIn(t, testUser.Email, testUser.Password)
 		if s.links.Len() != 1 || !s.exists(t, id) {
@@ -501,7 +501,7 @@ func TestDelete(t *testing.T) {
 		t.Errorf("the session is still in secondary storage, %v", err)
 	}
 
-	kept := newServer(t, anonymous.Config{Keep: true})
+	kept := newServer(t, anonymous.Config{DisableDeletion: true})
 	browser, id = kept.visitor(t)
 	browser.Post(t, "/delete-anonymous-user", nil).WantError(t, 400, anonymous.ErrDeleteDisabled)
 	if !kept.exists(t, id) {
@@ -533,13 +533,13 @@ func TestColumnIsReadOnly(t *testing.T) {
 	s := newServer(t, anonymous.Config{})
 	browser := s.Client()
 	browser.Post(t, "/sign-up/email", object{"email": "a@example.com", "password": "password1234", "name": "A", "isAnonymous": true}).Want(t, 200)
-	if anonymous.Is(&current(t, browser).User) {
+	if anonymous.IsAnonymous(&current(t, browser).User) {
 		t.Error("anonymous after a sign-up")
 	}
 	browser.Post(t, "/update-user", object{"isAnonymous": true}).WantError(t, 400, betterauth.ErrFieldNotAllowed)
 	visitor, _ := s.visitor(t)
 	visitor.Post(t, "/update-user", object{"name": "Real", "isAnonymous": false}).Want(t, 200)
-	if !anonymous.Is(&current(t, visitor).User) {
+	if !anonymous.IsAnonymous(&current(t, visitor).User) {
 		t.Error("not anonymous anymore")
 	}
 }
@@ -556,7 +556,7 @@ func TestSecondFactor(t *testing.T) {
 			var codes betterauthtest.Recorder[twofactor.Message]
 			s := &server{links: &betterauthtest.Recorder[anonymous.Link]{}}
 			s.plugin = anonymous.New(anonymous.Config{OnLink: s.links.Record})
-			factor := twofactor.New(twofactor.Config{SkipVerification: true, OTP: twofactor.OTP{Send: codes.Record}})
+			factor := twofactor.New(twofactor.Config{DisableSetupVerification: true, OTP: twofactor.OTP{Send: codes.Record}})
 			s.Instance = betterauthtest.New(t, func(c *betterauth.Config) {
 				if c.Plugins = []betterauth.Plugin{factor, s.plugin}; first {
 					c.Plugins = []betterauth.Plugin{s.plugin, factor}
@@ -594,7 +594,7 @@ func TestStateless(t *testing.T) {
 	t.Parallel()
 	s := newServer(t, anonymous.Config{}, func(c *betterauth.Config) { c.Database = nil })
 	browser, _ := s.visitor(t)
-	if now := current(t, browser); now == nil || !anonymous.Is(&now.User) || !strings.HasSuffix(now.User.Email, ".invalid") {
+	if now := current(t, browser); now == nil || !anonymous.IsAnonymous(&now.User) || !strings.HasSuffix(now.User.Email, ".invalid") {
 		t.Errorf("session %+v", now)
 	}
 }

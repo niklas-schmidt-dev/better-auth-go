@@ -16,10 +16,10 @@ func Vercel(c VercelConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "vercel",
 		name: "Vercel",
-		endpoints: Endpoints{
-			Authorization: "https://vercel.com/oauth/authorize",
-			Token:         "https://api.vercel.com/login/oauth/token",
-			UserInfo:      "https://api.vercel.com/login/oauth/userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://vercel.com/oauth/authorize",
+			TokenURL:         "https://api.vercel.com/login/oauth/token",
+			UserInfoURL:      "https://api.vercel.com/login/oauth/userinfo",
 		},
 		features: pkce | needsVerifier | noRefresh,
 		auth:     c.ClientAuth,

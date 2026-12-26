@@ -54,7 +54,7 @@ func (p *Plugin) sharedCallback(ctx context.Context, r *betterauth.Request, in *
 // for, and the provider may do that. The code it brings is dropped: without a
 // state it could have been planted by an attacker.
 func (p *Plugin) restart(ctx context.Context, r *betterauth.Request, providerID string) error {
-	provider, err := p.find(ctx, providerID, protocolOIDC)
+	provider, err := p.find(ctx, providerID, ProtocolOIDC)
 	if provider == nil || err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (p *Plugin) authenticateOIDC(ctx context.Context, r *betterauth.Request, pr
 	if in.Code == "" || in.Error != "" {
 		return nil, flowError(betterauth.OAuthCode(cmp.Or(in.Error, "invalid_request")), cmp.Or(in.ErrorDescription, in.Error, "authorization_code_not_found"))
 	}
-	provider, err := p.find(ctx, providerID, protocolOIDC)
+	provider, err := p.find(ctx, providerID, ProtocolOIDC)
 	if err != nil {
 		return nil, err
 	}
@@ -153,13 +153,13 @@ func (p *Plugin) authenticateOIDC(ctx context.Context, r *betterauth.Request, pr
 // exchange trades the code for tokens.
 func (p *Plugin) exchange(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig, st *betterauth.OAuthState, code string) (*oauth.Tokens, error) {
 	client := oauth.Client{
-		ID: c.ClientID, Secret: c.ClientSecret, TokenEndpoint: c.TokenEndpoint, Auth: oauth.AuthBasic,
+		ID: c.ClientID, Secret: c.ClientSecret, Endpoints: c.Endpoints, Auth: oauth.AuthBasic,
 		HTTPClient: p.fetch.clientFor(tokenEndpoint, r.TrustsURL),
 	}
 	switch c.TokenEndpointAuth {
-	case AuthPost:
+	case oauth.AuthPost:
 		client.Auth = oauth.AuthPost
-	case AuthPrivateKeyJWT:
+	case oauth.AuthPrivateKeyJWT:
 		assertion, err := p.clientAssertion(ctx, provider, c)
 		if err != nil {
 			return nil, err
@@ -207,7 +207,7 @@ func endpointFailure(err error, fallback string) error {
 
 // clientAssertion returns the authentication with a private key.
 func (p *Plugin) clientAssertion(ctx context.Context, provider *Provider, c *OIDCConfig) (oauth.ClientAuth, error) {
-	var key *PrivateKey
+	var key *jose.Key
 	if configured := p.config.configured(provider.ProviderID); configured != nil {
 		key = configured.PrivateKey
 	}
@@ -217,47 +217,43 @@ func (p *Plugin) clientAssertion(ctx context.Context, provider *Provider, c *OID
 			return nil, err
 		}
 	}
-	if key == nil || key.JWK == nil && key.PEM == "" {
+	if key == nil {
 		return nil, invalidProvider("no_private_key_available")
 	}
-	signer, err := key.signer(cmp.Or(c.PrivateKeyID, key.KeyID), jose.Algorithm(cmp.Or(c.PrivateKeyAlgorithm, key.Algorithm)))
+	key, err := withAlgorithm(key, c.PrivateKeyAlgorithm)
 	if err != nil {
 		return nil, &betterauth.OAuthError{Code: "invalid_provider", Description: "token_response_error", Err: err}
 	}
-	return oauth.SignedAssertion(signer, 0)
+	if c.PrivateKeyID != "" {
+		key = key.WithID(c.PrivateKeyID)
+	}
+	assertion, err := oauth.SignedAssertion(key, 0)
+	if err != nil {
+		return nil, &betterauth.OAuthError{Code: "invalid_provider", Description: "token_response_error", Err: err}
+	}
+	return assertion, nil
 }
 
 var assertionAlgorithms = []jose.Algorithm{
 	jose.RS256, jose.RS384, jose.RS512, jose.PS256, jose.PS384, jose.PS512, jose.ES256, jose.ES384, jose.ES512, jose.EdDSA,
 }
 
-func (k *PrivateKey) signer(id string, algorithm jose.Algorithm) (*jose.Key, error) {
-	if !slices.Contains(assertionAlgorithms, algorithm) {
-		algorithm = ""
+// withAlgorithm returns the key for the algorithm that a provider asks for. One
+// that is not known is ignored.
+func withAlgorithm(key *jose.Key, algorithm jose.Algorithm) (*jose.Key, error) {
+	if algorithm == key.Algorithm() || !slices.Contains(assertionAlgorithms, algorithm) {
+		return key, nil
 	}
-	if k.JWK == nil {
-		key, err := jose.ParsePEM(cmp.Or(algorithm, jose.RS256), []byte(k.PEM))
-		if err != nil {
-			return nil, err
-		}
-		return key.WithID(id), nil
-	}
-	b, err := jsonx.Marshal(k.JWK)
+	private, err := key.PrivateJWK()
 	if err != nil {
 		return nil, err
 	}
-	var jwk jose.JWK
-	if err := jsonx.Unmarshal(b, &jwk); err != nil {
-		return nil, errors.New("sso: the private key is no JSON Web Key")
-	}
-	if algorithm == "" && jwk.Algorithm == "" && jwk.Type == "RSA" {
-		algorithm = jose.RS256
-	}
-	key, err := jwk.Key(algorithm)
+	private.Algorithm = ""
+	other, err := private.Key(algorithm)
 	if err != nil {
 		return nil, err
 	}
-	return key.WithID(cmp.Or(id, jwk.ID)), nil
+	return other.WithID(key.ID()), nil
 }
 
 // claims returns what the provider says about the user, from the userinfo
@@ -265,7 +261,7 @@ func (k *PrivateKey) signer(id string, algorithm jose.Algorithm) (*jose.Key, err
 // one. If there are both, they have to be about the same user.
 func (p *Plugin) claims(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig, tokens *oauth.Tokens) (claims, idToken map[string]any, err error) {
 	if tokens.IDToken != "" {
-		if c.JWKSEndpoint == "" {
+		if c.KeysURL == "" {
 			return nil, nil, invalidProvider("jwks_endpoint_not_found")
 		}
 		idToken, err = p.verifyIDToken(ctx, tokens.IDToken, c, provider.Issuer, r.TrustsURL)
@@ -282,13 +278,13 @@ func (p *Plugin) claims(ctx context.Context, r *betterauth.Request, provider *Pr
 	if p.config.ResolveUser != nil && idToken == nil {
 		return nil, nil, invalidProvider("id_token_required_for_user_resolution")
 	}
-	if c.UserInfoEndpoint == "" {
+	if c.UserInfoURL == "" {
 		if idToken == nil {
 			return nil, nil, invalidProvider("user_info_endpoint_not_found")
 		}
 		return idToken, idToken, nil
 	}
-	req, err := oauth.GetBearer(ctx, c.UserInfoEndpoint, tokens.AccessToken)
+	req, err := oauth.GetBearer(ctx, c.UserInfoURL, tokens.AccessToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -310,7 +306,7 @@ func (p *Plugin) verifyIDToken(ctx context.Context, token string, c *OIDCConfig,
 	if c.ClientID == "" {
 		return nil, errors.New("ID token audience is not configured")
 	}
-	verified, err := jose.Verify[map[string]any](ctx, token, p.keys.get(p.fetch, c.JWKSEndpoint, trusts(c.JWKSEndpoint)), jose.Expect{
+	verified, err := jose.Verify[map[string]any](ctx, token, p.keys.get(p.fetch, c.KeysURL, trusts(c.KeysURL)), jose.Expect{
 		Algorithms: idTokenAlgorithms, Issuers: []string{issuer}, Audiences: []string{c.ClientID},
 		Required: []string{"exp", "iat", "sub"}, Leeway: idTokenLeeway,
 	})
@@ -381,12 +377,12 @@ func (p *Plugin) signInClaims(ctx context.Context, r *betterauth.Request, provid
 		}
 	}
 	s, err := p.authenticate(ctx, r, &authentication{
-		protocol: protocolOIDC, provider: provider, reference: ref,
+		protocol: ProtocolOIDC, provider: provider, reference: ref,
 		signIn: betterauth.ExternalSignIn{
 			Identity:       betterauth.NewExternalIdentity(provider.ProviderID, &profile, tokens),
 			CallbackURL:    st.CallbackURL,
 			DisableSignUp:  p.config.DisableImplicitSignUp && !st.RequestSignUp,
-			UpdateUserInfo: c.OverrideUserInfo,
+			UpdateUserInfo: c.UpdateUserInfo,
 			Source:         betterauth.ProvisioningSource{Method: betterauth.MethodOIDC},
 		},
 		identity: Identity{
@@ -397,6 +393,6 @@ func (p *Plugin) signInClaims(ctx context.Context, r *betterauth.Request, provid
 	if err != nil {
 		return nil, err
 	}
-	in := &Provisioning{User: &s.User, UserInfo: info, Tokens: tokens, Provider: provider}
+	in := Provisioning{User: &s.User, UserInfo: info, Tokens: tokens, Provider: provider}
 	return s, p.provision(ctx, in, s.Created, nil)
 }

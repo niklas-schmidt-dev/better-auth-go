@@ -4,13 +4,16 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
@@ -35,7 +38,7 @@ func (p *Plugin) load(ctx context.Context, c *configuration, entry string, where
 		if k != nil || err != nil {
 			return k, err
 		}
-		if c.Storage == SecondaryStorage {
+		if c.Location == InSecondaryStorage {
 			return nil, db.ErrNotFound
 		}
 	}
@@ -56,9 +59,9 @@ func (p *Plugin) copied(ctx context.Context, c *configuration, k *Key) (*Key, er
 	return k, p.cache(ctx, c, k)
 }
 
-// byHash compares what it finds. The hash is the key itself with
-// Config.DisableHashing, so "by-id:<id>" would lead to the entry of an id, which is
-// no secret. The equality of the database may also be looser than ours.
+// byHash compares what it finds. With secret.Plain the hash is the key itself, so
+// "by-id:<id>" would lead to the entry of an id, which is no secret. The equality of
+// the database may also be looser than ours.
 func (p *Plugin) byHash(ctx context.Context, c *configuration, hash string) (*Key, error) {
 	k, err := p.load(ctx, c, hashEntry(hash), db.Eq("key", hash))
 	if err == nil && !secret.Equal(k.Hash, hash) {
@@ -93,7 +96,7 @@ func (p *Plugin) repaired(ctx context.Context, c *configuration, k *Key) *Key {
 		return k
 	}
 	k.Metadata = old.value
-	if c.Storage != SecondaryStorage {
+	if c.Location != InSecondaryStorage {
 		if _, err := p.Auth().DB().UpdateAll[Key](ctx, db.Patch{"metadata": k.Metadata}, db.Eq("id", k.ID)); err != nil {
 			p.Auth().Logger().WarnContext(ctx, "failed to repair the metadata of an API key", "id", k.ID, "error", err)
 		}
@@ -103,7 +106,7 @@ func (p *Plugin) repaired(ctx context.Context, c *configuration, k *Key) *Key {
 
 // create stores a new key and gives it an ID.
 func (p *Plugin) create(ctx context.Context, c *configuration, k *Key) error {
-	if c.Storage == SecondaryStorage {
+	if c.Location == InSecondaryStorage {
 		var err error
 		if k.ID, err = p.Auth().DB().NewID[Key](); err != nil {
 			return err
@@ -153,7 +156,7 @@ func (p *Plugin) cache(ctx context.Context, c *configuration, k *Key) error {
 	if err := p.write(ctx, c, k); err != nil {
 		return err
 	}
-	if c.Storage == DatabaseAndSecondaryStorage {
+	if c.Location == InBoth {
 		return c.kv.Delete(ctx, listEntry(k.ReferenceID))
 	}
 	return p.editList(ctx, c, k.ReferenceID, func(ids []string) []string {
@@ -167,7 +170,7 @@ func (p *Plugin) cache(ctx context.Context, c *configuration, k *Key) error {
 // remove deletes a key everywhere.
 func (p *Plugin) remove(ctx context.Context, c *configuration, k *Key) error {
 	if c.kv != nil {
-		if c.Storage == SecondaryStorage {
+		if c.Location == InSecondaryStorage {
 			// So that a verification that has read the key does not write it back.
 			release, err := p.keys.Acquire(ctx, k.ID)
 			if err != nil {
@@ -179,7 +182,7 @@ func (p *Plugin) remove(ctx context.Context, c *configuration, k *Key) error {
 			func(ctx context.Context) error { return c.kv.Delete(ctx, hashEntry(k.Hash)) },
 			func(ctx context.Context) error { return c.kv.Delete(ctx, idEntry(k.ID)) },
 			func(ctx context.Context) error {
-				if c.Storage == DatabaseAndSecondaryStorage {
+				if c.Location == InBoth {
 					return c.kv.Delete(ctx, listEntry(k.ReferenceID))
 				}
 				return p.editList(ctx, c, k.ReferenceID, func(ids []string) []string {
@@ -187,7 +190,7 @@ func (p *Plugin) remove(ctx context.Context, c *configuration, k *Key) error {
 				})
 			},
 		)
-		if err != nil || c.Storage == SecondaryStorage {
+		if err != nil || c.Location == InSecondaryStorage {
 			return err
 		}
 	}
@@ -195,15 +198,43 @@ func (p *Plugin) remove(ctx context.Context, c *configuration, k *Key) error {
 	return err
 }
 
-// change stores new values of a key and returns it. edit does the same as set
-// for keys that are not in the database.
-func (p *Plugin) change(ctx context.Context, c *configuration, id string, set db.Patch, edit func(k *Key)) (*Key, error) {
-	if c.Storage == SecondaryStorage {
-		return p.changeCached(ctx, c, id, func(k *Key) error {
-			edit(k)
-			k.UpdatedAt = now()
-			return nil
-		})
+// removeAll deletes the keys that a user owns, wherever they are.
+func (p *Plugin) removeAll(ctx context.Context, userID string) error {
+	var keys []Key
+	for _, c := range p.stores() {
+		var found []Key
+		var err error
+		if c.Location == InSecondaryStorage {
+			found, err = p.owned(ctx, c, userID, sorting{})
+		} else {
+			// Not through the cache, which may lack some.
+			found, err = p.Auth().DB().Find[Key](ctx, db.Eq("referenceId", userID), db.NoLimit())
+		}
+		if err != nil {
+			return err
+		}
+		keys = append(keys, found...)
+	}
+	for i := range keys {
+		c := p.lookup(keys[i].ConfigID)
+		if c == nil {
+			c = p.all[0] // one that is not configured anymore
+		}
+		if c.Owner != OwnerUser {
+			continue // an organization with the same id
+		}
+		if err := p.remove(ctx, c, &keys[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// change stores new values of a key and returns it.
+func (p *Plugin) change(ctx context.Context, c *configuration, id string, set db.Patch) (*Key, error) {
+	if c.Location == InSecondaryStorage {
+		set["updatedAt"] = js.Now()
+		return p.changeCached(ctx, c, id, func(*Key) (db.Patch, error) { return set, nil })
 	}
 	k, err := p.Auth().DB().Update[Key](ctx, set, db.Eq("id", id))
 	if err != nil {
@@ -212,9 +243,9 @@ func (p *Plugin) change(ctx context.Context, c *configuration, id string, set db
 	return p.copied(ctx, c, k)
 }
 
-// changeCached edits a key that is only in secondary storage. Within this
+// changeCached changes a key that is only in secondary storage. Within this
 // process nothing else can change it in the meantime.
-func (p *Plugin) changeCached(ctx context.Context, c *configuration, id string, edit func(k *Key) error) (*Key, error) {
+func (p *Plugin) changeCached(ctx context.Context, c *configuration, id string, decide func(k *Key) (db.Patch, error)) (*Key, error) {
 	release, err := p.keys.Acquire(ctx, id)
 	if err != nil {
 		return nil, err
@@ -224,7 +255,11 @@ func (p *Plugin) changeCached(ctx context.Context, c *configuration, id string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := edit(k); err != nil {
+	set, err := decide(k)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.Auth().DB().Apply(k, set); err != nil {
 		return nil, err
 	}
 	return k, p.write(ctx, c, k)
@@ -277,7 +312,7 @@ func (p *Plugin) owned(ctx context.Context, c *configuration, owner string, orde
 		if err != nil {
 			return nil, err
 		}
-		if len(ids) > 0 || c.Storage == SecondaryStorage {
+		if len(ids) > 0 || c.Location == InSecondaryStorage {
 			return p.ownedCached(ctx, c, ids, order)
 		}
 	}
@@ -354,86 +389,42 @@ func (s sorting) compare(a, b Key) int {
 	return n
 }
 
-// value returns a column as a string, an integer or nil.
+// value returns a column as a string, a number or nil.
 func (k *Key) value(column string) any {
-	text := func(s *string) any {
-		if s == nil {
-			return nil
+	v := reflect.ValueOf(k).Elem()
+	for f := range v.Type().Fields() {
+		if name, _, _ := strings.Cut(f.Tag.Get("db"), ","); name != column || name == "" {
+			continue
 		}
-		return *s
-	}
-	number := func(n *int64) any {
-		if n == nil {
-			return nil
+		field := v.FieldByIndex(f.Index)
+		if field.Kind() == reflect.Pointer {
+			if field.IsNil() {
+				return nil
+			}
+			field = field.Elem()
 		}
-		return *n
-	}
-	date := func(t *time.Time) any {
-		if t == nil {
-			return nil
+		switch x := field.Interface().(type) {
+		case string, int64:
+			return x
+		case time.Time:
+			return x.UnixMilli()
+		case bool:
+			if x {
+				return int64(1)
+			}
+			return int64(0)
 		}
-		return t.UnixMilli()
-	}
-	flag := func(b bool) any {
-		if b {
-			return int64(1)
-		}
-		return int64(0)
-	}
-	switch column {
-	case "id":
-		return k.ID
-	case "configId":
-		return k.ConfigID
-	case "name":
-		return text(k.Name)
-	case "start":
-		return text(k.Start)
-	case "prefix":
-		return text(k.Prefix)
-	case "referenceId":
-		return k.ReferenceID
-	case "remaining":
-		return number(k.Remaining)
-	case "refillInterval":
-		return number(k.RefillInterval)
-	case "refillAmount":
-		return number(k.RefillAmount)
-	case "rateLimitMax":
-		return number(k.RateLimitMax)
-	case "rateLimitTimeWindow":
-		return number(k.RateLimitTimeWindow)
-	case "requestCount":
-		return k.RequestCount
-	case "enabled":
-		return flag(k.Enabled)
-	case "rateLimitEnabled":
-		return flag(k.RateLimitEnabled)
-	case "lastRefillAt":
-		return date(k.LastRefillAt)
-	case "lastRequest":
-		return date(k.LastRequest)
-	case "expiresAt":
-		return date(k.ExpiresAt)
-	case "createdAt":
-		return k.CreatedAt.UnixMilli()
-	case "updatedAt":
-		return k.UpdatedAt.UnixMilli()
 	}
 	return nil
 }
 
 // compareValues orders values of one column. Missing ones come first.
 func compareValues(a, b any) int {
-	switch x := a.(type) {
-	case string:
-		if y, ok := b.(string); ok {
-			return cmp.Compare(x, y)
-		}
-	case int64:
-		if y, ok := b.(int64); ok {
-			return cmp.Compare(x, y)
-		}
+	if x, ok := a.(string); ok && b != nil {
+		return cmp.Compare(x, b.(string))
+	}
+	if x, ok := a.(int64); ok && b != nil {
+		return cmp.Compare(x, b.(int64))
 	}
 	switch {
 	case a == nil && b == nil:
@@ -443,9 +434,6 @@ func compareValues(a, b any) int {
 	}
 	return 1
 }
-
-// now returns the current time in the precision of stored times.
-func now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
 
 // orNotFound turns a missing row into the error for clients.
 func orNotFound(err error, public *betterauth.Error) error {

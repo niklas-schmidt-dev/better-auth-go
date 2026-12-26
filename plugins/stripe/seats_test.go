@@ -34,7 +34,7 @@ func (a *app) join(t testing.TB, organizationID string) *organization.Member {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m
+	return &m
 }
 
 func (a *app) leave(t testing.TB, p *person, m *organization.Member) {

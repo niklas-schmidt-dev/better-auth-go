@@ -15,7 +15,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// CreateInvitationInput is the input of CreateInvitation.
+// CreateInvitationInput is the input of [API.CreateInvitation].
 type CreateInvitationInput struct {
 	Email string `json:"email" doc:"The email address of the user to invite"`
 	// Role holds one or more names.
@@ -30,25 +30,25 @@ type CreateInvitationInput struct {
 	Extra map[string]any `json:",embed"`
 }
 
-// InvitationInput is the input of AcceptInvitation, RejectInvitation and
+// InvitationInput is the input of [API.AcceptInvitation], [API.RejectInvitation] and
 // CancelInvitation.
 type InvitationInput struct {
 	InvitationID string `json:"invitationId" doc:"The ID of the invitation"`
 }
 
-// InvitationAnswer is the output of AcceptInvitation and RejectInvitation.
+// InvitationAnswer is the output of [API.AcceptInvitation] and [API.RejectInvitation].
 type InvitationAnswer struct {
 	Invitation *Invitation `json:"invitation"`
 	// Member is the new membership, or nil after a rejection.
 	Member *Member `json:"member"`
 }
 
-// GetInvitationInput is the input of GetInvitation.
+// GetInvitationInput is the input of [API.GetInvitation].
 type GetInvitationInput struct {
 	ID string `query:"id" doc:"The ID of the invitation to get"`
 }
 
-// InvitationDetails is the output of GetInvitation.
+// InvitationDetails is the output of [API.GetInvitation].
 type InvitationDetails struct {
 	Invitation
 	OrganizationName string `json:"organizationName"`
@@ -56,12 +56,12 @@ type InvitationDetails struct {
 	InviterEmail     string `json:"inviterEmail"`
 }
 
-// ListInvitationsInput is the input of ListInvitations.
+// ListInvitationsInput is the input of [API.ListInvitations].
 type ListInvitationsInput struct {
 	OrganizationID string `query:"organizationId" check:"optional" doc:"The ID of the organization to list invitations for"`
 }
 
-// ListUserInvitationsInput is the input of ListUserInvitations.
+// ListUserInvitationsInput is the input of [API.ListUserInvitations].
 type ListUserInvitationsInput struct {
 	// Email names the recipient if the application calls without a session. It is
 	// refused over HTTP.
@@ -106,94 +106,95 @@ func (p *Plugin) invitationEndpoints() {
 		Doc: betterauth.Doc{Description: "List all invitations a user has received"},
 	}, p.listUserInvitations)
 }
-func (p *Plugin) createInvitation(ctx context.Context, r *betterauth.Request, in *CreateInvitationInput) (*Invitation, error) {
+
+func (p *Plugin) createInvitation(ctx context.Context, r *betterauth.Request, in *CreateInvitationInput) (Invitation, error) {
 	session := r.Session()
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrOrganizationNotFound.WithStatus(http.StatusBadRequest)
+		return Invitation{}, ErrOrganizationNotFound.WithStatus(http.StatusBadRequest)
 	}
 	email := js.ToLower(in.Email)
 	if !netx.IsEmail(email) {
-		return nil, betterauth.ErrInvalidEmail.WithStatus(http.StatusBadRequest)
+		return Invitation{}, betterauth.ErrInvalidEmail.WithStatus(http.StatusBadRequest)
 	}
 	m, err := p.member(ctx, id, session.User.ID, ErrMemberNotFound.WithStatus(http.StatusBadRequest))
 	if err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
-	if err := p.require(ctx, m, CanInvite, ErrNotAllowedToInvite.WithStatus(http.StatusForbidden)); err != nil {
-		return nil, err
+	if err := p.require(ctx, m, InvitationCreate, ErrNotAllowedToInvite.WithStatus(http.StatusForbidden)); err != nil {
+		return Invitation{}, err
 	}
 	roles := ParseRoles(in.Role...)
 	if len(roles) == 0 {
-		return nil, ErrRoleNotFound.WithStatus(http.StatusBadRequest)
+		return Invitation{}, ErrRoleNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err := p.checkRoles(ctx, id, roles, betterauth.StatusError(http.StatusBadRequest, "")); err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	creatorOnly := ErrNotAllowedToInviteRole.WithStatus(http.StatusForbidden)
-	if p.hasCreatorRole(roles) && !p.IsCreator(m) {
-		return nil, creatorOnly
+	if p.hasCreatorRole(roles) && !p.isCreator(m) {
+		return Invitation{}, creatorOnly
 	}
 	if existing, _, err := p.byEmail(ctx, id, email); err != nil {
-		return nil, err
+		return Invitation{}, err
 	} else if existing != nil {
-		return nil, ErrAlreadyMember.WithStatus(http.StatusBadRequest)
+		return Invitation{}, ErrAlreadyMember.WithStatus(http.StatusBadRequest)
 	}
 	pending, err := p.Auth().DB().Find[Invitation](ctx, append(openInvitations(id), db.Eq("email", email), db.NoLimit())...)
 	if err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	if len(pending) > 0 && !in.Resend && !p.config.ReplaceInvitations {
-		return nil, ErrAlreadyInvited.WithStatus(http.StatusBadRequest)
+		return Invitation{}, ErrAlreadyInvited.WithStatus(http.StatusBadRequest)
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
 	if err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	mail := InvitationMail{Organization: o, Inviter: &session.User, Member: m}
 
 	if len(pending) > 0 && in.Resend {
-		if p.hasCreatorRole(ParseRoles(pending[0].Role)) && !p.IsCreator(m) {
-			return nil, creatorOnly
+		if p.hasCreatorRole(ParseRoles(pending[0].Role)) && !p.isCreator(m) {
+			return Invitation{}, creatorOnly
 		}
-		invitation, err := p.Auth().DB().Update[Invitation](ctx, db.Patch{"expiresAt": now().Add(p.config.InvitationExpiresIn)}, db.Eq("id", pending[0].ID))
+		invitation, err := p.Auth().DB().Update[Invitation](ctx, db.Patch{"expiresAt": js.Now().Add(p.config.InvitationExpiresIn)}, db.Eq("id", pending[0].ID))
 		if errors.Is(err, db.ErrNotFound) {
-			return nil, ErrInvitationNotFound.WithStatus(http.StatusBadRequest)
+			return Invitation{}, ErrInvitationNotFound.WithStatus(http.StatusBadRequest)
 		}
 		if err != nil {
-			return nil, err
+			return Invitation{}, err
 		}
 		p.sendInvitation(ctx, mail, invitation)
-		return p.public(invitation, invitationExtra), nil
+		return *p.public(invitation, invitationExtra), nil
 	}
 
 	open, err := p.Auth().DB().Count[Invitation](ctx, openInvitations(id)...)
 	if err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	limit := p.config.MaxInvitations
-	if p.config.InvitationLimit != nil {
-		if limit, err = p.config.InvitationLimit(ctx, InvitationLimitInput{User: &session.User, Member: m, Organization: o}); err != nil {
-			return nil, err
+	if p.config.MaxInvitationsFunc != nil {
+		if limit, err = p.config.MaxInvitationsFunc(ctx, MaxInvitationsInput{User: &session.User, Member: m, Organization: o}); err != nil {
+			return Invitation{}, err
 		}
 	}
 	// Those that are about to be replaced do not count.
-	if open-len(pending) >= limit {
-		return nil, ErrInvitationLimitReached.WithStatus(http.StatusForbidden)
+	if reached(limit, open-len(pending)) {
+		return Invitation{}, ErrInvitationLimitReached.WithStatus(http.StatusForbidden)
 	}
 	teams := slices.DeleteFunc(slices.Clone(in.TeamID), func(id string) bool { return id == "" })
 	if p.config.Teams.Enabled {
 		if err := p.checkInvitedTeams(ctx, session, id, teams); err != nil {
-			return nil, err
+			return Invitation{}, err
 		}
 	}
 	extra, err := parseExtra(p.config.Tables.Invitation.Extra, in.Extra, true)
 	if err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	invitation := &Invitation{
 		OrganizationID: id, Email: email, Role: JoinRoles(roles...), Status: Pending, InviterID: session.User.ID,
-		CreatedAt: now(), ExpiresAt: now().Add(p.config.InvitationExpiresIn), Extra: extra,
+		CreatedAt: js.Now(), ExpiresAt: js.Now().Add(p.config.InvitationExpiresIn), Extra: extra,
 	}
 	if p.randomIDs() {
 		// The database may prefer ids that can be guessed, such as an ObjectId.
@@ -204,7 +205,7 @@ func (p *Plugin) createInvitation(ctx context.Context, r *betterauth.Request, in
 	}
 	e := &InvitationEvent{Invitation: invitation, Organization: o, User: &session.User}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[InvitationEvent] { return h.BeforeCreateInvitation }); err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if len(pending) > 0 {
@@ -220,13 +221,13 @@ func (p *Plugin) createInvitation(ctx context.Context, r *betterauth.Request, in
 		return p.Auth().DB().InsertWithID(ctx, invitation)
 	})
 	if err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
 	p.sendInvitation(ctx, mail, invitation)
 	if err := p.after(ctx, e, func(h *Hooks) Hook[InvitationEvent] { return h.AfterCreateInvitation }); err != nil {
-		return nil, err
+		return Invitation{}, err
 	}
-	return p.public(invitation, invitationExtra), nil
+	return *p.public(invitation, invitationExtra), nil
 }
 
 // openInvitations selects those that can be accepted.
@@ -251,13 +252,7 @@ func (p *Plugin) randomIDs() bool {
 // needsVerification reports whether the id of an invitation does not prove that
 // its holder has access to the mailbox.
 func (p *Plugin) needsVerification() bool {
-	switch p.config.EmailVerification {
-	case VerifyAlways:
-		return true
-	case VerifyNever:
-		return false
-	}
-	return !p.randomIDs() && !p.Auth().Config().Advanced.IDs.UUID()
+	return p.config.RequireEmailVerification.Or(!p.randomIDs() && !p.Auth().Config().Advanced.IDs.UUID())
 }
 
 // checkInvitedTeams makes sure that all teams belong to the organization and
@@ -278,11 +273,11 @@ func (p *Plugin) checkInvitedTeams(ctx context.Context, s *betterauth.SessionUse
 			return ErrTeamNotFound.WithStatus(http.StatusBadRequest)
 		}
 	}
-	if p.config.Teams.MaxMembers <= 0 && p.config.Teams.MemberLimit == nil {
+	if p.config.Teams.MaxMembers < 0 && p.config.Teams.MaxMembersFunc == nil {
 		return nil
 	}
 	for _, id := range ids {
-		limit, _, err := p.teamLimit(ctx, organizationID, id, s)
+		limit, err := p.teamLimit(ctx, organizationID, id, s)
 		if err != nil {
 			return err
 		}
@@ -290,7 +285,7 @@ func (p *Plugin) checkInvitedTeams(ctx context.Context, s *betterauth.SessionUse
 		if err != nil {
 			return err
 		}
-		if n >= limit {
+		if reached(limit, n) {
 			return ErrTeamMemberLimitReached.WithStatus(http.StatusForbidden)
 		}
 	}
@@ -313,26 +308,26 @@ func (p *Plugin) received(ctx context.Context, id string, u *betterauth.User, un
 	return i, nil
 }
 
-func (p *Plugin) acceptInvitation(ctx context.Context, r *betterauth.Request, in *InvitationInput) (*InvitationAnswer, error) {
+func (p *Plugin) acceptInvitation(ctx context.Context, r *betterauth.Request, in *InvitationInput) (InvitationAnswer, error) {
 	session := r.Session()
 	notFound := ErrInvitationNotFound.WithStatus(http.StatusBadRequest)
 	i, err := p.received(ctx, in.InvitationID, &session.User, ErrVerifyEmailToAnswer)
 	if i != nil && i.ExpiresAt.Before(time.Now()) || i == nil && err == nil {
-		return nil, notFound
+		return InvitationAnswer{}, notFound
 	}
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", i.OrganizationID))
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	if err := p.checkRoom(ctx, &session.User, o); err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	e := &InvitationEvent{Invitation: i, Organization: o, User: &session.User}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[InvitationEvent] { return h.BeforeAcceptInvitation }); err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 
 	var accepted *Invitation
@@ -356,7 +351,7 @@ func (p *Plugin) acceptInvitation(ctx context.Context, r *betterauth.Request, in
 		})
 	})
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	if active[activeTeam] != nil {
 		err = p.activateWithCookie(ctx, r, active)
@@ -364,13 +359,13 @@ func (p *Plugin) acceptInvitation(ctx context.Context, r *betterauth.Request, in
 		_, err = p.activate(ctx, r, active)
 	}
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	e.Invitation, e.Member = accepted, m
 	if err := p.after(ctx, e, func(h *Hooks) Hook[InvitationEvent] { return h.AfterAcceptInvitation }); err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
-	return &InvitationAnswer{Invitation: p.public(accepted, invitationExtra), Member: p.public(m, memberExtra)}, nil
+	return InvitationAnswer{Invitation: p.public(accepted, invitationExtra), Member: p.public(m, memberExtra)}, nil
 }
 
 func (p *Plugin) setStatus(ctx context.Context, id string, status InvitationStatus, guard ...db.Query) (*Invitation, error) {
@@ -401,40 +396,40 @@ func (p *Plugin) join(ctx context.Context, i *Invitation, s *betterauth.SessionU
 	if existing, err := optional(p.Member(ctx, i.OrganizationID, s.User.ID)); existing != nil || err != nil {
 		return existing, active, err
 	}
-	m := &Member{OrganizationID: i.OrganizationID, UserID: s.User.ID, Role: JoinRoles(i.Role), CreatedAt: now()}
+	m := &Member{OrganizationID: i.OrganizationID, UserID: s.User.ID, Role: JoinRoles(i.Role), CreatedAt: js.Now()}
 	return m, active, p.insertMember(ctx, m)
 }
 
-func (p *Plugin) rejectInvitation(ctx context.Context, r *betterauth.Request, in *InvitationInput) (*InvitationAnswer, error) {
+func (p *Plugin) rejectInvitation(ctx context.Context, r *betterauth.Request, in *InvitationInput) (InvitationAnswer, error) {
 	session := r.Session()
 	notFound := ErrInvitationNotFound.WithStatus(http.StatusBadRequest).WithMessage("Invitation not found!")
 	i, err := p.received(ctx, in.InvitationID, &session.User, ErrVerifyEmailToAnswer)
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	if i == nil {
-		return nil, notFound
+		return InvitationAnswer{}, notFound
 	}
 	o, err := p.organization(ctx, db.Eq("id", i.OrganizationID))
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	e := &InvitationEvent{Invitation: i, Organization: o, User: &session.User}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[InvitationEvent] { return h.BeforeRejectInvitation }); err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	rejected, err := p.setStatus(ctx, i.ID, Rejected, db.Eq("status", Pending))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, notFound
+		return InvitationAnswer{}, notFound
 	}
 	if err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
 	e.Invitation = rejected
 	if err := p.after(ctx, e, func(h *Hooks) Hook[InvitationEvent] { return h.AfterRejectInvitation }); err != nil {
-		return nil, err
+		return InvitationAnswer{}, err
 	}
-	return &InvitationAnswer{Invitation: p.public(rejected, invitationExtra)}, nil
+	return InvitationAnswer{Invitation: p.public(rejected, invitationExtra)}, nil
 }
 
 func (p *Plugin) cancelInvitation(ctx context.Context, r *betterauth.Request, in *InvitationInput) (*Invitation, error) {
@@ -450,7 +445,7 @@ func (p *Plugin) cancelInvitation(ctx context.Context, r *betterauth.Request, in
 	if err != nil {
 		return nil, err
 	}
-	if err := p.require(ctx, m, CanCancelInvitations, ErrNotAllowedToCancelInvitation.WithStatus(http.StatusForbidden)); err != nil {
+	if err := p.require(ctx, m, InvitationCancel, ErrNotAllowedToCancelInvitation.WithStatus(http.StatusForbidden)); err != nil {
 		return nil, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", i.OrganizationID))
@@ -474,33 +469,33 @@ func (p *Plugin) cancelInvitation(ctx context.Context, r *betterauth.Request, in
 	return p.public(canceled, invitationExtra), nil
 }
 
-func (p *Plugin) getInvitation(ctx context.Context, r *betterauth.Request, in *GetInvitationInput) (*InvitationDetails, error) {
+func (p *Plugin) getInvitation(ctx context.Context, r *betterauth.Request, in *GetInvitationInput) (InvitationDetails, error) {
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return InvitationDetails{}, err
 	}
 	if session == nil {
-		return nil, betterauth.StatusError(http.StatusUnauthorized, "Not authenticated")
+		return InvitationDetails{}, betterauth.StatusError(http.StatusUnauthorized, "Not authenticated")
 	}
 	i, err := p.received(ctx, in.ID, &session.User, ErrVerifyEmailToView)
 	if i != nil && i.ExpiresAt.Before(time.Now()) || i == nil && err == nil {
-		return nil, ErrInvitationNotFound.WithStatus(http.StatusBadRequest)
+		return InvitationDetails{}, ErrInvitationNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
-		return nil, err
+		return InvitationDetails{}, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", i.OrganizationID))
 	if err != nil {
-		return nil, err
+		return InvitationDetails{}, err
 	}
 	inviter, user, err := p.withUser(ctx, i.OrganizationID, i.InviterID)
 	if err != nil {
-		return nil, err
+		return InvitationDetails{}, err
 	}
 	if inviter == nil {
-		return nil, ErrInviterLeft.WithStatus(http.StatusBadRequest)
+		return InvitationDetails{}, ErrInviterLeft.WithStatus(http.StatusBadRequest)
 	}
-	return &InvitationDetails{
+	return InvitationDetails{
 		Invitation: *p.public(i, invitationExtra), OrganizationName: o.Name, OrganizationSlug: o.Slug, InviterEmail: user.Email,
 	}, nil
 }
@@ -515,7 +510,7 @@ func (p *Plugin) listInvitations(ctx context.Context, r *betterauth.Request, in 
 		return nil, err
 	}
 	// The ids work as links, so they are only for those who can invite anyway.
-	if err := p.require(ctx, m, CanInvite, ErrNotAllowedToListInvitations.WithStatus(http.StatusForbidden)); err != nil {
+	if err := p.require(ctx, m, InvitationCreate, ErrNotAllowedToListInvitations.WithStatus(http.StatusForbidden)); err != nil {
 		return nil, err
 	}
 	return p.invitationsFor(ctx, m)
@@ -528,7 +523,7 @@ func (p *Plugin) invitationsFor(ctx context.Context, m *Member) ([]Invitation, e
 	if err != nil {
 		return nil, err
 	}
-	if !p.IsCreator(m) {
+	if !p.isCreator(m) {
 		list = slices.DeleteFunc(list, func(i Invitation) bool { return p.hasCreatorRole(ParseRoles(i.Role)) })
 	}
 	return p.publicAll(list, invitationExtra), nil

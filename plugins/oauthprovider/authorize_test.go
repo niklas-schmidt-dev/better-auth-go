@@ -246,7 +246,7 @@ func TestAuthorizeSignedOut(t *testing.T) {
 	})
 	t.Run("no headers", func(t *testing.T) {
 		t.Parallel()
-		_, err := e.p.API.Authorize.Call(t.Context(), oauthprovider.AuthorizeInput{Query: map[string]any{"client_id": c.ClientID}})
+		_, err := e.p.API.Authorize.Call(t.Context(), oauthprovider.AuthorizeInput{Parameters: map[string]any{"client_id": c.ClientID}})
 		wantCallError(t, err, http.StatusUnauthorized, "invalid_request")
 	})
 }
@@ -271,7 +271,7 @@ func TestAuthorizeResponse(t *testing.T) {
 	})
 	t.Run("issuer equals metadata", func(t *testing.T) {
 		t.Parallel()
-		m, err := e.p.API.GetServerConfig.Call(t.Context(), betterauth.None{})
+		m, err := e.p.API.ServerMetadata.Call(t.Context(), betterauth.None{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,12 +394,16 @@ func TestRequestURI(t *testing.T) {
 	stored := map[string]map[string]string{}
 	e := start(t, func(c *config) {
 		c.Scopes = append(oauthprovider.DefaultScopes(), "admin")
-		c.RequestURI = func(ctx context.Context, uri, id string) (map[string]string, error) {
-			_ = calls.Record(ctx, uri)
-			if id != clientID {
+		c.ResolveRequestURI = func(ctx context.Context, u oauthprovider.RequestURI) (netx.Query, error) {
+			_ = calls.Record(ctx, u.URI)
+			if u.ClientID != clientID || stored[u.URI] == nil {
 				return nil, nil
 			}
-			return stored[uri], nil
+			q := netx.Query{}
+			for name, value := range stored[u.URI] {
+				q.Add(name, value)
+			}
+			return q, nil
 		}
 	})
 	c := e.client(t)
@@ -838,7 +842,7 @@ func TestLoopbackRedirects(t *testing.T) {
 	t.Parallel()
 	e := start(t, nil)
 	c := e.client(t, public, func(in *clientInput) {
-		in.ApplicationType = ptr("native")
+		in.ApplicationType = ptr(oauthprovider.ApplicationNative)
 		in.RedirectURIs = []string{
 			"http://localhost/callback?source=cli", "http://localhost:3000/portful-callback", "http://127.0.0.1/callback", "http://[::1]:80/six",
 		}

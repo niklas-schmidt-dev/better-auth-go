@@ -147,7 +147,7 @@ func TestUUIDs(t *testing.T) {
 	}
 }
 
-func TestOlderPath(t *testing.T) {
+func TestLegacyPath(t *testing.T) {
 	t.Parallel()
 	s := start(t, nil, nil)
 	browser := s.preview.Client()
@@ -270,10 +270,58 @@ func TestSameOrigin(t *testing.T) {
 		if !strings.HasPrefix(back, productionURL+"/api/auth/callback/google/oauth-proxy?") {
 			t.Fatalf("sent to %s", back)
 		}
-		if to := srv.Client().Open(t, back).Location(); to != "/dashboard" {
+		// The application has to pass the cookies on to the browser.
+		if to := srv.Client().Open(t, back).Location(); param(t, to, "error") != string(betterauth.OAuthStateMismatch) {
+			t.Errorf("a browser without the cookie is sent to %s", to)
+		}
+	})
+	t.Run("call from Go with cookies", func(t *testing.T) {
+		t.Parallel()
+		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{oauthproxy.New(oauthproxy.Config{})} })
+		var h http.Header
+		res, err := srv.API.SignInSocial.Call(t.Context(), betterauth.SignInSocialInput{Provider: "google", CallbackURL: "/dashboard"}, betterauth.WithResponseHeader(&h))
+		if err != nil {
+			t.Fatal(err)
+		}
+		callback, err := srv.Google.Authorize(res.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		browser := srv.Client()
+		for _, c := range (&http.Response{Header: h}).Cookies() {
+			value, err := url.QueryUnescape(c.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			browser.SetCookie(c.Name, value)
+		}
+		if to := browser.Open(t, browser.Open(t, callback).Want(t, 302).Location()).Location(); to != "/dashboard" {
 			t.Errorf("sent to %s", to)
 		}
 	})
+	// Some other server cannot be reached with a target of this one.
+	t.Run("target inside of the callback URL", func(t *testing.T) {
+		t.Parallel()
+		srv := betterauthtest.New(t, func(c *betterauth.Config) { c.Plugins = []betterauth.Plugin{oauthproxy.New(oauthproxy.Config{})} })
+		for target, want := range map[string]string{"/next": "/next", "https://other.example/": ""} {
+			browser, wrapped := srv.Client(), completionOf(target)
+			callback, err := srv.Google.Authorize(begin(t, browser, "/sign-in/social", map[string]any{"callbackURL": wrapped}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			to := browser.Open(t, callback).Want(t, 302).Location()
+			if want != "" && to != want || want == "" && to != wrapped {
+				t.Errorf("%s: sent to %s", target, to)
+			}
+			if want == "" {
+				browser.Open(t, to).WantError(t, 403, betterauth.ErrInvalidCallbackURL)
+			}
+		}
+	})
+}
+
+func completionOf(target string) string {
+	return productionURL + "/api/auth/callback/google/oauth-proxy?callbackURL=" + url.QueryEscape(target)
 }
 
 // The origin that receives the profile must not come from a header anybody can
@@ -405,13 +453,29 @@ func TestFormats(t *testing.T) {
 			}
 		})
 	}
-	// With a state in the database another domain of the preview may finish.
-	t.Run("without the state cookie", func(t *testing.T) {
+	t.Run("in another browser", func(t *testing.T) {
 		t.Parallel()
 		s := start(t, nil, nil)
-		back := s.approve(t, begin(t, s.preview.Client(), "/sign-in/social", nil))
-		if to := s.preview.Client().Open(t, back).Location(); to != "/dashboard" || users(t, s.preview, googleEmail) != 1 {
+		browser := s.preview.Client()
+		back := s.approve(t, begin(t, browser, "/sign-in/social", map[string]any{"errorCallbackURL": "/failed"}))
+		if to := s.preview.Client().Open(t, back).Location(); to != "/failed?error=state_mismatch" || users(t, s.preview, googleEmail) != 0 {
 			t.Errorf("sent to %s", to)
+		}
+	})
+	// The preview has several hosts, and the configuration chooses the one to
+	// finish on, to which the browser does not send the cookie.
+	t.Run("without the state cookie on another host", func(t *testing.T) {
+		t.Parallel()
+		const alias = "http://alias.example.com"
+		s := startWith(t, oauthproxy.Config{ProductionURL: productionURL, Secret: shared, CurrentURL: previewURL}, oauthproxy.Config{Secret: shared},
+			func(c *betterauth.Config) { c.TrustedOrigins = []string{alias} }, nil)
+		for host, want := range map[string]string{"alias.example.com": "/dashboard", "unknown.example.com": previewURL + "/api/auth/error?error=state_mismatch"} {
+			browser := s.preview.Client()
+			target := browser.Post(t, "/sign-in/social", map[string]any{"provider": "google", "callbackURL": "/dashboard"},
+				func(r *http.Request) { r.Host = host; r.Header.Set("Origin", alias) }).Want(t, 200).Decode[betterauth.SignInSocialResult](t).URL
+			if to := s.preview.Client().Open(t, s.approve(t, target)).Location(); to != want {
+				t.Errorf("%s: sent to %s", host, to)
+			}
 		}
 	})
 }
@@ -498,6 +562,9 @@ func TestRefusedProfiles(t *testing.T) {
 	short := betterauthtest.New(t, func(c *betterauth.Config) {
 		c.Plugins = []betterauth.Plugin{oauthproxy.New(oauthproxy.Config{MaxAge: 5 * time.Second})}
 	})
+	unlimited := betterauthtest.New(t, func(c *betterauth.Config) {
+		c.Plugins = []betterauth.Plugin{oauthproxy.New(oauthproxy.Config{MaxAge: -1})}
+	})
 	for name, test := range map[string]struct {
 		srv     *betterauthtest.Instance
 		profile string
@@ -518,6 +585,7 @@ func TestRefusedProfiles(t *testing.T) {
 		"too old":                   {srv, profile(t, srv, payload(map[string]any{"timestamp": seconds(-120)})), "payload_expired"},
 		"from the future":           {srv, profile(t, srv, payload(map[string]any{"timestamp": seconds(60)})), "payload_expired"},
 		"clock that is ahead":       {srv, profile(t, srv, payload(map[string]any{"timestamp": seconds(5)})), "state_mismatch"},
+		"any age":                   {unlimited, profile(t, unlimited, payload(map[string]any{"timestamp": seconds(-86400)})), "state_mismatch"},
 		"too old for a shorter age": {short, profile(t, short, payload(map[string]any{"timestamp": seconds(-10)})), "payload_expired"},
 		"state that was not issued": {srv, profile(t, srv, payload(nil)), "state_mismatch"},
 	} {
@@ -538,6 +606,15 @@ func TestRefusedProfiles(t *testing.T) {
 		t.Parallel()
 		sealed := url.QueryEscape(profile(t, srv, payload(map[string]any{"errorURL": "/failed"})))
 		if to := srv.Client().Open(t, "/callback/github/oauth-proxy?callbackURL=%2Fdashboard&profile="+sealed).Location(); to != "/failed?error=provider_mismatch" {
+			t.Errorf("sent to %s", to)
+		}
+	})
+	t.Run("foreign URL in the profile", func(t *testing.T) {
+		t.Parallel()
+		sealed := url.QueryEscape(profile(t, srv, payload(map[string]any{"callbackURL": "https://evil.example/"})))
+		srv.Client().Open(t, "/callback/google/oauth-proxy?callbackURL=%2Fdashboard&profile="+sealed).WantError(t, 403, betterauth.ErrInvalidCallbackURL)
+		sealed = url.QueryEscape(profile(t, srv, payload(map[string]any{"errorURL": "https://evil.example/"})))
+		if to := srv.Client().Open(t, "/callback/google/oauth-proxy?callbackURL=%2Fdashboard&profile="+sealed).Location(); to != productionURL+"/api/auth/error?error=state_mismatch" {
 			t.Errorf("sent to %s", to)
 		}
 	})
@@ -702,7 +779,7 @@ func TestFormPost(t *testing.T) {
 func TestConfiguration(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]oauthproxy.Config{
-		"production URL": {ProductionURL: "example.com"}, "current URL": {CurrentURL: "/preview"}, "age": {MaxAge: -1},
+		"production URL": {ProductionURL: "example.com"}, "current URL": {CurrentURL: "/preview"},
 	} {
 		if _, err := betterauth.New(t.Context(), betterauth.Config{BaseURL: productionURL, Secret: betterauthtest.Secret, Plugins: []betterauth.Plugin{oauthproxy.New(c)}}); err == nil {
 			t.Errorf("%s was accepted", name)

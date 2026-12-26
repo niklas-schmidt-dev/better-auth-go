@@ -11,23 +11,12 @@
 // depends on the permissions of the role. By default the role "admin" may do
 // everything but sign in as another administrator. Create the first one from Go:
 //
-//	res, err := admins.CreateUser.Call(ctx, admin.CreateUserInput{
+//	_, err = admins.API.CreateUser.Call(ctx, admin.CreateUserInput{
 //		Email: "root@example.com", Name: "Root", Password: password, Role: []string{"admin"},
 //	})
 //
-// Applications add their own permissions and roles:
-//
-//	const ReportRead access.Permission = "report:read"
-//
-//	var control = access.New(admin.Statements(), ReportRead)
-//
-//	admin.New(admin.Config{Roles: access.Roles{
-//		"admin":   control.MustRole(admin.AdminRole(), ReportRead),
-//		"support": control.MustRole(admin.UserList, admin.UserGet, ReportRead),
-//		"user":    control.MustRole(),
-//	}})
-//
-//	if admins.Allows(&session.User, ReportRead) { ... }
+// Applications add permissions of their own, see the example of [Config]. In Go,
+// [Plugin.Allows] asks for them.
 package admin
 
 import (
@@ -61,15 +50,15 @@ type Config struct {
 	// AllowImpersonatingAdmins lets everybody with [UserImpersonate] sign in as
 	// administrators. Prefer the permission [UserImpersonateAdmins].
 	AllowImpersonatingAdmins bool
-	// ImpersonationDuration is how long a session as another user lasts, 1 hour
-	// by default.
-	ImpersonationDuration time.Duration
+	// ImpersonationExpiresIn is how long a session as another user lasts, 1 hour by
+	// default.
+	ImpersonationExpiresIn time.Duration
 
 	// DefaultBanReason is stored if a ban gives none, "No reason" by default.
 	DefaultBanReason string
-	// DefaultBanDuration ends bans that do not say how long they last. By
-	// default they never end.
-	DefaultBanDuration time.Duration
+	// DefaultBanExpiresIn ends bans that do not say how long they last. By default
+	// they never end.
+	DefaultBanExpiresIn time.Duration
 	// BannedMessage is what banned users see when they try to sign in.
 	// BannedMessageFunc computes it for a user instead.
 	BannedMessage     string
@@ -80,31 +69,32 @@ type Config struct {
 // that the call carries, see [betterauth.WithRequest].
 type API struct {
 	// CreateUser may also be called without headers, which skips the check.
-	CreateUser *betterauth.Endpoint[CreateUserInput, *UserResult]
-	GetUser    *betterauth.Endpoint[GetUserInput, *betterauth.PublicUser]
-	ListUsers  *betterauth.Endpoint[ListUsersInput, *ListUsersResult]
+	CreateUser *betterauth.Endpoint[CreateUserInput, UserResult]
+	GetUser    *betterauth.Endpoint[GetUserInput, betterauth.PublicUser]
+	ListUsers  *betterauth.Endpoint[ListUsersInput, ListUsersResult]
+	// UpdateUser returns nil if a database hook canceled the change.
 	UpdateUser *betterauth.Endpoint[UpdateUserInput, *betterauth.PublicUser]
-	SetRole    *betterauth.Endpoint[SetRoleInput, *UserResult]
+	SetRole    *betterauth.Endpoint[SetRoleInput, UserResult]
 	// SetUserPassword also gives a password to a user without one.
 	SetUserPassword *betterauth.Endpoint[SetUserPasswordInput, betterauth.StatusResult]
-	RemoveUser      *betterauth.Endpoint[UserInput, betterauth.SuccessResult]
+	DeleteUser      *betterauth.Endpoint[UserInput, betterauth.SuccessResult]
 
 	// BanUser keeps a user from signing in and ends all of its sessions.
-	BanUser   *betterauth.Endpoint[BanUserInput, *UserResult]
-	UnbanUser *betterauth.Endpoint[UserInput, *UserResult]
+	BanUser   *betterauth.Endpoint[BanUserInput, UserResult]
+	UnbanUser *betterauth.Endpoint[UserInput, UserResult]
 
-	ListUserSessions   *betterauth.Endpoint[UserInput, *ListUserSessionsResult]
+	ListUserSessions   *betterauth.Endpoint[UserInput, ListUserSessionsResult]
 	RevokeUserSession  *betterauth.Endpoint[RevokeUserSessionInput, betterauth.SuccessResult]
 	RevokeUserSessions *betterauth.Endpoint[UserInput, betterauth.SuccessResult]
 
 	// ImpersonateUser signs the administrator in as another user, until
 	// StopImpersonating returns to the session before.
-	ImpersonateUser   *betterauth.Endpoint[UserInput, *SessionResult]
-	StopImpersonating *betterauth.Endpoint[betterauth.None, *SessionResult]
+	ImpersonateUser   *betterauth.Endpoint[UserInput, betterauth.GetSessionResult]
+	StopImpersonating *betterauth.Endpoint[betterauth.None, betterauth.GetSessionResult]
 
 	// HasPermission checks the current user or, when called without headers, any
 	// user or role. In Go code [Plugin.Allows] is simpler.
-	HasPermission *betterauth.Endpoint[HasPermissionInput, *HasPermissionResult]
+	HasPermission *betterauth.Endpoint[HasPermissionInput, access.Answer]
 }
 
 // Plugin is the admin plugin. Create it with [New].
@@ -131,7 +121,7 @@ func New(c Config) *Plugin {
 		p.ownAdmins = true
 	}
 	c.DefaultRole = cmp.Or(c.DefaultRole, "user")
-	c.ImpersonationDuration = cmp.Or(c.ImpersonationDuration, time.Hour)
+	c.ImpersonationExpiresIn = cmp.Or(c.ImpersonationExpiresIn, time.Hour)
 	c.DefaultBanReason = cmp.Or(c.DefaultBanReason, "No reason")
 	c.BannedMessage = cmp.Or(c.BannedMessage, defaultBannedMessage)
 	p.config = c
@@ -152,10 +142,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 			return err
 		}
 	}
-	if c.ImpersonationDuration < 0 || c.DefaultBanDuration < 0 {
+	if c.ImpersonationExpiresIn < 0 || c.DefaultBanExpiresIn < 0 {
 		return errors.New("durations must not be negative")
 	}
-	reg.SessionLifetime(c.ImpersonationDuration)
+	reg.SessionLifetime(c.ImpersonationExpiresIn)
 
 	reg.Tables(
 		&db.Table{Key: "user", Columns: []*db.Column{
@@ -170,8 +160,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{
 		User:    betterauth.Hooks[betterauth.User]{BeforeCreate: p.assignRole},
-		Session: betterauth.Hooks[betterauth.Session]{BeforeCreate: p.refuseBanned},
+		Session: betterauth.Hooks[betterauth.Session]{BeforeCreate: p.refuseSession},
 	})
+	reg.CheckUsers(p.refuseBanned)
 	reg.After(betterauth.Paths("/list-sessions"), hideImpersonations)
 	reg.Errors(errorCodes...)
 	reg.Endpoints(&p.API)
@@ -254,10 +245,10 @@ func (p *Plugin) addEndpoints() {
 		Name: "revokeUserSessions", Methods: post, Path: "/admin/revoke-user-sessions", Use: protected,
 		Doc: betterauth.Doc{Description: "Revoke all user sessions"},
 	}, p.revokeUserSessions)
-	p.API.RemoveUser = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.DeleteUser = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "removeUser", Methods: post, Path: "/admin/remove-user", Use: protected,
 		Doc: betterauth.Doc{Description: "Delete a user and all their sessions and accounts. Cannot be undone."},
-	}, p.removeUser)
+	}, p.deleteUser)
 	p.API.SetUserPassword = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "setUserPassword", Methods: post, Path: "/admin/set-user-password", Use: protected,
 		Doc: betterauth.Doc{Description: "Set a user's password"},
@@ -344,8 +335,8 @@ func (p *Plugin) assignRole(_ context.Context, u *betterauth.User) error {
 	return nil
 }
 
-// refuseBanned keeps banned users from getting a session, however they sign in.
-func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error {
+// refuseSession keeps banned users from getting a session, however they sign in.
+func (p *Plugin) refuseSession(ctx context.Context, s *betterauth.Session) error {
 	u, err := p.Auth().Users.Get(ctx, s.UserID)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
@@ -353,6 +344,11 @@ func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error 
 	if err != nil {
 		return err
 	}
+	return p.refuseBanned(ctx, u)
+}
+
+// refuseBanned returns the answer to a banned user. It ends a ban that has expired.
+func (p *Plugin) refuseBanned(ctx context.Context, u *betterauth.User) error {
 	if !Banned(u) {
 		return nil
 	}
@@ -365,7 +361,7 @@ func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error 
 		if !errors.Is(err, db.ErrNotFound) {
 			return err
 		}
-		if u, err = p.Auth().Users.Get(ctx, s.UserID); errors.Is(err, db.ErrNotFound) {
+		if u, err = p.Auth().Users.Get(ctx, u.ID); errors.Is(err, db.ErrNotFound) {
 			return nil
 		} else if err != nil {
 			return err
@@ -376,6 +372,7 @@ func (p *Plugin) refuseBanned(ctx context.Context, s *betterauth.Session) error 
 	}
 	message := p.config.BannedMessage
 	if p.config.BannedMessageFunc != nil {
+		var err error
 		if message, err = p.config.BannedMessageFunc(ctx, u); err != nil {
 			return err
 		}

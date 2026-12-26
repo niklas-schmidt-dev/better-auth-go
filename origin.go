@@ -65,7 +65,7 @@ func (a *Auth) resolveOrigins(ctx context.Context, req *http.Request) (originSet
 	if len(more) == 0 {
 		return originSet{a.origins}, nil
 	}
-	return originSet{append(slices.Clip(a.origins), netx.ParseOrigins(more...)...)}, nil
+	return originSet{a.origins.With(more...)}, nil
 }
 
 // TrustsProvider reports whether the provider may link accounts without

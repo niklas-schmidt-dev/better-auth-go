@@ -23,10 +23,10 @@ var (
 	ErrWebhookSecretNotFound       = betterauth.NewError("STRIPE_WEBHOOK_SECRET_NOT_FOUND", "Stripe webhook secret not found")
 	ErrWebhook                     = betterauth.NewError("STRIPE_WEBHOOK_ERROR", "Stripe webhook error")
 	ErrInvalidEvent                = betterauth.NewError("FAILED_TO_CONSTRUCT_STRIPE_EVENT", "Failed to construct Stripe event")
-	ErrPlansNotFetched             = betterauth.NewError("FAILED_TO_FETCH_PLANS", "Failed to fetch plans")
+	errPlansNotFetched             = betterauth.NewError("FAILED_TO_FETCH_PLANS", "Failed to fetch plans")
 	ErrEmailVerificationRequired   = betterauth.NewError("EMAIL_VERIFICATION_REQUIRED", "Email verification is required before you can subscribe to a plan")
 	ErrSubscriptionNotActive       = betterauth.NewError("SUBSCRIPTION_NOT_ACTIVE", "Subscription is not active")
-	ErrNotScheduledForCancellation = betterauth.NewError("SUBSCRIPTION_NOT_SCHEDULED_FOR_CANCELLATION", "Subscription is not scheduled for cancellation")
+	errNotScheduledForCancellation = betterauth.NewError("SUBSCRIPTION_NOT_SCHEDULED_FOR_CANCELLATION", "Subscription is not scheduled for cancellation")
 	ErrNoPendingChange             = betterauth.NewError("SUBSCRIPTION_NOT_PENDING_CHANGE", "Subscription has no pending cancellation or scheduled plan change")
 	ErrOrganizationNotFound        = betterauth.NewError("ORGANIZATION_NOT_FOUND", "Organization not found")
 	ErrOrganizationsNotEnabled     = betterauth.NewError("ORGANIZATION_SUBSCRIPTION_NOT_ENABLED", "Organization subscription is not enabled")
@@ -38,7 +38,7 @@ var (
 var errorCodes = []*betterauth.Error{
 	ErrUnauthorized, ErrInvalidRequestBody, ErrSubscriptionNotFound, ErrPlanNotFound, ErrAlreadySubscribed, ErrReferenceNotAllowed,
 	ErrCustomerNotFound, ErrCustomerNotCreated, ErrPortalNotCreated, ErrSignatureNotFound, ErrWebhookSecretNotFound, ErrWebhook,
-	ErrInvalidEvent, ErrPlansNotFetched, ErrEmailVerificationRequired, ErrSubscriptionNotActive, ErrNotScheduledForCancellation,
+	ErrInvalidEvent, errPlansNotFetched, ErrEmailVerificationRequired, ErrSubscriptionNotActive, errNotScheduledForCancellation,
 	ErrNoPendingChange, ErrOrganizationNotFound, ErrOrganizationsNotEnabled, ErrAuthorizeReferenceRequired, ErrOrganizationHasSubscription,
 	ErrReferenceRequired,
 }

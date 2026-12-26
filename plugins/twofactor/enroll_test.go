@@ -139,7 +139,7 @@ func TestSetupAgain(t *testing.T) {
 		// between the two.
 		var srv *server
 		var complete func()
-		srv = newServer(t, twofactor.Config{BackupCodes: twofactor.BackupCodes{Generate: func() ([]string, error) {
+		srv = newServer(t, twofactor.Config{BackupCodes: twofactor.BackupCodes{Generate: func(context.Context) ([]string, error) {
 			if complete != nil {
 				complete()
 			}
@@ -169,9 +169,9 @@ func TestLegacyRow(t *testing.T) {
 	}
 }
 
-func TestSkipVerification(t *testing.T) {
+func TestDisableSetupVerification(t *testing.T) {
 	t.Parallel()
-	srv := newServer(t, twofactor.Config{SkipVerification: true})
+	srv := newServer(t, twofactor.Config{DisableSetupVerification: true})
 	c := srv.SignIn(t)
 	before := c.Cookie("better-auth.session_token")
 	enableTOTP(t, c)
@@ -376,8 +376,8 @@ func TestPasswordless(t *testing.T) {
 	t.Run("overrides", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{
-			AllowPasswordless: true, SkipVerification: true,
-			TOTP: twofactor.TOTP{Passwordless: twofactor.Deny}, BackupCodes: twofactor.BackupCodes{Passwordless: twofactor.Allow},
+			AllowPasswordless: true, DisableSetupVerification: true,
+			TOTP: twofactor.TOTP{AllowPasswordless: betterauth.Off}, BackupCodes: twofactor.BackupCodes{AllowPasswordless: betterauth.On},
 		})
 		c := passwordless(t, srv)
 		c.Post(t, "/two-factor/enable", object{}).Want(t, 200)
@@ -449,7 +449,7 @@ func TestSessionRotation(t *testing.T) {
 	t.Parallel()
 	setup := twofactor.Config{AllowPasswordless: true}
 	atOnce := setup
-	atOnce.SkipVerification = true
+	atOnce.DisableSetupVerification = true
 	password := object{"password": user.Password}
 	for _, tt := range []struct {
 		name   string
@@ -600,13 +600,10 @@ func TestDeletedUser(t *testing.T) {
 
 func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
-	same := func(_ context.Context, s string) (string, error) { return s, nil }
 	for want, c := range map[string]twofactor.Config{
 		"TOTP.Digits must be 6 or 8":         {TOTP: twofactor.TOTP{Digits: 7}},
 		"TOTP.Period must be whole seconds":  {TOTP: twofactor.TOTP{Period: 1500 * time.Millisecond}},
-		"exclude each other":                 {OTP: twofactor.OTP{Storage: twofactor.Storage{Hashed: true, Encrypted: true}}},
-		"Encrypt and Decrypt":                {BackupCodes: twofactor.BackupCodes{Encrypt: same}},
-		"Plaintext and Encrypt":              {BackupCodes: twofactor.BackupCodes{Plaintext: true, Encrypt: same, Decrypt: same}},
+		"BackupCodes.Storage must be":        {BackupCodes: twofactor.BackupCodes{Storage: secret.Hashed}},
 		"OTP.MaxAttempts must be positive":   {OTP: twofactor.OTP{MaxAttempts: -1}},
 		"ChallengeExpiresIn must be positiv": {ChallengeExpiresIn: -time.Second},
 	} {

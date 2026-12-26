@@ -13,8 +13,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"golang.org/x/net/idna"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
 // ErrInvalidURL reports text the WHATWG URL parser rejects.

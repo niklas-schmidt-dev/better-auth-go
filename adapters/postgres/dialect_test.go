@@ -25,6 +25,7 @@ func TestClassify(t *testing.T) {
 		&pgconn.PgError{Code: "40001"}:                           sqldb.Conflict,
 		&pgconn.PgError{Code: "40P01"}:                           sqldb.Conflict,
 		&pgconn.PgError{Code: "55P03"}:                           sqldb.Busy,
+		&pgconn.PgError{Code: "42P01"}:                           sqldb.NoTable,
 		fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505"}): sqldb.Unique,
 		stateError("23505"):                                      sqldb.Unique, // lib/pq
 		errors.New("unique constraint"):                          sqldb.Permanent,

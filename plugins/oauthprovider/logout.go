@@ -17,22 +17,17 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-// EndSessionInput is the input of API.EndSession (OpenID Connect RP-Initiated
+// EndSessionInput is a request to sign the user out (OpenID Connect RP-Initiated
 // Logout 1.0), in the query of a GET or the body of a POST.
 type EndSessionInput struct {
 	_                     struct{} `check:"optional"`
-	IDTokenHint           *string  `json:"id_token_hint"`
-	ClientID              *string  `json:"client_id"`
-	PostLogoutRedirectURI *string  `json:"post_logout_redirect_uri" check:"redirecturi"`
-	State                 *string  `json:"state"`
-
-	QueryIDTokenHint           *string `query:"id_token_hint"`
-	QueryClientID              *string `query:"client_id"`
-	QueryPostLogoutRedirectURI *string `query:"post_logout_redirect_uri" check:"redirecturi"`
-	QueryState                 *string `query:"state"`
+	IDTokenHint           *string  `json:"id_token_hint" query:"id_token_hint"`
+	ClientID              *string  `json:"client_id" query:"client_id"`
+	PostLogoutRedirectURI *string  `json:"post_logout_redirect_uri" query:"post_logout_redirect_uri" check:"redirecturi"`
+	State                 *string  `json:"state" query:"state"`
 }
 
-// ConfirmEndSessionInput is the input of API.ConfirmEndSession.
+// ConfirmEndSessionInput is the form with which a user confirms the sign-out.
 type ConfirmEndSessionInput struct {
 	Action string `json:"action" check:"oneof=confirm"`
 }
@@ -41,17 +36,8 @@ type ConfirmEndSessionInput struct {
 // current session is proof enough. Without one the user has to confirm, since any
 // website can send the browser here.
 func (p *Plugin) endSession(ctx context.Context, r *betterauth.Request, in *EndSessionInput) (any, error) {
-	first := func(a, b *string) *string {
-		if a != nil {
-			return a
-		}
-		return b
-	}
-	l := &logout{
-		p: p, r: r, hint: first(in.IDTokenHint, in.QueryIDTokenHint), clientID: text(first(in.ClientID, in.QueryClientID)),
-		redirectURI: text(first(in.PostLogoutRedirectURI, in.QueryPostLogoutRedirectURI)), state: first(in.State, in.QueryState),
-	}
-	if l.redirectURI != "" && !p.allowsTransport(l.redirectURI, false) {
+	l := &logout{p: p, r: r, hint: in.IDTokenHint, clientID: text(in.ClientID), redirectURI: text(in.PostLogoutRedirectURI), state: in.State}
+	if l.redirectURI != "" && !p.allowsTransport(ctx, l.redirectURI, false) {
 		return l.refuse(http.StatusBadRequest, codeInvalidRequest, netx.ErrInsecureRedirect.Error())
 	}
 	if err := l.loadSession(ctx); err != nil {
@@ -422,7 +408,7 @@ func (l *logout) confirmedRedirect(ctx context.Context, state *confirmation) (ur
 	if state.Redirect == "" {
 		return "", true, nil
 	}
-	if !l.p.allowsTransport(state.Redirect, false) {
+	if !l.p.allowsTransport(ctx, state.Redirect, false) {
 		return "", false, nil
 	}
 	c, err := l.p.Client(ctx, state.ClientID)

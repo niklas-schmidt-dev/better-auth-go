@@ -8,10 +8,10 @@ func Spotify(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "spotify",
 		name: "Spotify",
-		endpoints: Endpoints{
-			Authorization: "https://accounts.spotify.com/authorize",
-			Token:         "https://accounts.spotify.com/api/token",
-			UserInfo:      "https://api.spotify.com/v1/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://accounts.spotify.com/authorize",
+			TokenURL:         "https://accounts.spotify.com/api/token",
+			UserInfoURL:      "https://api.spotify.com/v1/me",
 		},
 		scopes:   []string{"user-read-email"},
 		features: pkce,

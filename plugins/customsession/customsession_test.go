@@ -87,7 +87,7 @@ func TestHandlers(t *testing.T) {
 		return req
 	}
 	handler := p.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if s, ok := p.From(req.Context()); ok {
+		if s, ok := p.SessionFrom(req.Context()); ok {
 			fmt.Fprint(w, s.User.FirstName)
 		}
 	}))
@@ -108,7 +108,7 @@ func TestHandlers(t *testing.T) {
 	if s, err := p.Session(request(srv.Client())); s != nil || err != nil {
 		t.Errorf("signed out: %+v, %v", s, err)
 	}
-	if s, ok := p.From(t.Context()); ok || s != nil {
+	if s, ok := p.SessionFrom(t.Context()); ok || s != nil {
 		t.Errorf("From = %+v without RequireSession", s)
 	}
 	fail = refuse

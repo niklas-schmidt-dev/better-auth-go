@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -34,11 +35,11 @@ func Cognito(c CognitoConfig) oauth.Provider {
 	s := spec{
 		id:   "cognito",
 		name: "Cognito",
-		endpoints: Endpoints{
-			Authorization: "https://" + host + "/oauth2/authorize",
-			Token:         "https://" + host + "/oauth2/token",
-			UserInfo:      "https://" + host + "/oauth2/userinfo",
-			Keys:          issuer + "/.well-known/jwks.json",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://" + host + "/oauth2/authorize",
+			TokenURL:         "https://" + host + "/oauth2/token",
+			UserInfoURL:      "https://" + host + "/oauth2/userinfo",
+			KeysURL:          issuer + "/.well-known/jwks.json",
 		},
 		scopes:   []string{"openid", "profile", "email"},
 		features: pkce | prompt,
@@ -55,7 +56,7 @@ func Cognito(c CognitoConfig) oauth.Provider {
 		s.features |= needsSecret
 	}
 	if c.IdentityProvider != "" {
-		s.authorize.Defaults = oauth.NewParams("identity_provider", c.IdentityProvider)
+		s.authorize.Defaults = netx.Params("identity_provider", c.IdentityProvider)
 	}
 	if c.Domain == "" || c.Region == "" || c.UserPoolID == "" {
 		s.err = errors.New("social: Cognito needs Domain, Region and UserPoolID")

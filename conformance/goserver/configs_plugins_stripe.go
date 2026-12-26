@@ -15,7 +15,7 @@ func init() {
 	register("stripe", func(env *Environment) betterauth.Config {
 		return withPlugins(env, stripe.New(stripe.Config{
 			Client: stripeClient(), WebhookSecret: "whsec_test", CreateCustomerOnSignUp: true,
-			OnCustomerCreate: func(_ context.Context, e *stripe.CustomerEvent) error {
+			OnCustomerCreate: func(_ context.Context, e stripe.CustomerEvent) error {
 				env.Send("stripe-customer", Message{"email": e.User.Email, "customer": e.Customer.ID})
 				return nil
 			},
@@ -49,7 +49,7 @@ func init() {
 }
 
 func stripeOptions(env *Environment) betterauth.Config {
-	type event = *stripe.SubscriptionEvent
+	type event = stripe.SubscriptionEvent
 	send := func(kind string, message func(event) Message) func(context.Context, event) error {
 		return func(_ context.Context, e event) error { env.Send(kind, message(e)); return nil }
 	}
@@ -85,7 +85,7 @@ func stripeOptions(env *Environment) betterauth.Config {
 			CustomerParams: func(_ context.Context, o *organization.Organization) (stripeapi.Params, error) {
 				return stripeapi.Params{"email": "billing@" + o.Slug + ".example.com", "metadata": stripeapi.Params{"slug": o.Slug, "organizationId": "ignored"}}, nil
 			},
-			OnCustomerCreate: func(_ context.Context, e *stripe.OrganizationCustomerEvent) error {
+			OnCustomerCreate: func(_ context.Context, e stripe.OrganizationCustomerEvent) error {
 				env.Send("stripe-organization-customer", Message{
 					"organization": e.Organization.Slug, "customer": e.Customer.ID, "linked": stripe.OrganizationCustomerID(e.Organization),
 				})
@@ -105,8 +105,8 @@ func stripeOptions(env *Environment) betterauth.Config {
 				env.Send("authorize", Message{"action": r.Action, "own": r.ID == r.User.ID})
 				return r.ID != "forbidden", nil
 			},
-			CheckoutParams: func(_ context.Context, c stripe.Checkout) (*stripe.CheckoutParams, error) {
-				custom := &stripe.CheckoutParams{Params: stripeapi.Params{
+			CheckoutParams: func(_ context.Context, c stripe.Checkout) (stripe.CheckoutParams, error) {
+				custom := stripe.CheckoutParams{Params: stripeapi.Params{
 					"mode": "payment", "customer": "cus_other", "success_url": "https://evil.example.net", "line_items": []stripeapi.Params{{"price": "price_evil", "quantity": 9}},
 					"allow_promotion_codes": true, "locale": "ko",
 					"custom_text": stripeapi.Params{"submit": stripeapi.Params{"message": "Welcome " + c.User.Name}},
@@ -156,19 +156,19 @@ func subscriptions(env *Environment, more ...stripe.Plan) stripe.Subscriptions {
 			{Name: "starter", PriceID: "price_starter", AnnualPriceID: "price_starter_annual", Limits: map[string]any{"projects": 3}},
 			{Name: "pro", LookupKey: "pro", Limits: map[string]any{"projects": 20}, Trial: stripe.Trial{Days: 14}},
 		}, more...),
-		OnComplete: func(_ context.Context, e *stripe.SubscriptionEvent) error {
+		OnComplete: func(_ context.Context, e stripe.SubscriptionEvent) error {
 			env.Send("subscription-complete", Message{"plan": e.Plan.Name, "status": e.Subscription.Status})
 			return nil
 		},
-		OnUpdate: func(_ context.Context, e *stripe.SubscriptionEvent) error {
+		OnUpdate: func(_ context.Context, e stripe.SubscriptionEvent) error {
 			env.Send("subscription-update", Message{"plan": e.Subscription.Plan, "status": e.Subscription.Status})
 			return nil
 		},
-		OnCancel: func(_ context.Context, e *stripe.SubscriptionEvent) error {
+		OnCancel: func(_ context.Context, e stripe.SubscriptionEvent) error {
 			env.Send("subscription-cancel", Message{"plan": e.Subscription.Plan})
 			return nil
 		},
-		OnDelete: func(_ context.Context, e *stripe.SubscriptionEvent) error {
+		OnDelete: func(_ context.Context, e stripe.SubscriptionEvent) error {
 			env.Send("subscription-deleted", Message{"plan": e.Subscription.Plan})
 			return nil
 		},

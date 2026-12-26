@@ -18,12 +18,12 @@
 //	})
 //
 // Clients get the JSON of a Session. The type also stays with the value in Go:
-// handlers behind [Plugin.RequireSession] get it from [Plugin.From], and
+// handlers behind [Plugin.RequireSession] get it from [Plugin.SessionFrom], and
 // [API.Get] calls the endpoint.
 //
 //	mux.Handle("/api/", sessions.RequireSession(api))
 //	...
-//	s, _ := sessions.From(req.Context()) // *Session
+//	s, _ := sessions.SessionFrom(req.Context()) // *Session
 //
 // Build runs for every request that asks for the session. The cookie cache holds
 // the regular session, not the result of Build.
@@ -126,7 +126,7 @@ func (p *Plugin[T]) buildList(ctx context.Context, r *betterauth.Request) error 
 
 // build turns the session of a request to the application into a T.
 func (p *Plugin[T]) build(ctx context.Context, s *betterauth.SessionUser) (*T, error) {
-	v, err := p.config.Build(ctx, &betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)})
+	v, err := p.config.Build(ctx, new(p.Auth().PublicSessionUser(s)))
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (p *Plugin[T]) Session(req *http.Request) (*T, error) {
 type sessionKey[T any] struct{}
 
 // RequireSession is betterauth.Auth.RequireSession for handlers that get the
-// session with [Plugin.From]. An error of Build is the answer.
+// session with [Plugin.SessionFrom]. An error of Build is the answer.
 func (p *Plugin[T]) RequireSession(next http.Handler) http.Handler {
 	return p.Auth().RequireSession(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		ctx := req.Context()
@@ -160,8 +160,8 @@ func (p *Plugin[T]) RequireSession(next http.Handler) http.Handler {
 	}))
 }
 
-// From returns the session that [Plugin.RequireSession] put into ctx.
-func (*Plugin[T]) From(ctx context.Context) (*T, bool) {
+// SessionFrom returns the session that [Plugin.RequireSession] put into ctx.
+func (*Plugin[T]) SessionFrom(ctx context.Context) (*T, bool) {
 	v, ok := ctx.Value(sessionKey[T]{}).(*T)
 	return v, ok
 }

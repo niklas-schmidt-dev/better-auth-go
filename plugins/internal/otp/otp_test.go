@@ -46,7 +46,7 @@ func newCodes(t *testing.T, opts betterauthtest.Options, configure ...func(*bett
 	t.Helper()
 	opts.DisableTestUser = true
 	srv := opts.New(t, configure...)
-	return &otp.Codes{Auth: srv.Auth, ExpiresIn: 5 * time.Minute, MaxAttempts: 3}
+	return &otp.Codes{Auth: srv.Auth, Storage: secret.Plain, ExpiresIn: 5 * time.Minute, MaxAttempts: 3}
 }
 
 func eachStore(t *testing.T, test func(t *testing.T, c *otp.Codes)) {
@@ -123,10 +123,10 @@ func TestConcurrentGuesses(t *testing.T) {
 	t.Parallel()
 	eachStore(t, func(t *testing.T, c *otp.Codes) {
 		var compared atomic.Int64
-		c.Storage.Hash = func(_ context.Context, code string) (string, error) {
+		c.Storage = secret.HashedBy(func(_ context.Context, code string) (string, error) {
 			compared.Add(1)
 			return "stored-" + code, nil
-		}
+		})
 		issue(t, c, "111111")
 		compared.Store(0)
 
@@ -190,10 +190,10 @@ func TestConcurrentUse(t *testing.T) {
 
 // hold returns a storage whose comparison of a code waits until release is
 // called, after another request may have done something.
-func hold(code string) (s otp.Storage, started <-chan struct{}, release func()) {
+func hold(code string) (s secret.Storage, started <-chan struct{}, release func()) {
 	begin, end := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	s.Hash = func(ctx context.Context, given string) (string, error) {
+	s = secret.HashedBy(func(ctx context.Context, given string) (string, error) {
 		if given == code {
 			wait := false
 			once.Do(func() { wait = true })
@@ -207,7 +207,7 @@ func hold(code string) (s otp.Storage, started <-chan struct{}, release func()) 
 			}
 		}
 		return "stored-" + given, nil
-	}
+	})
 	return s, begin, func() { close(end) }
 }
 
@@ -227,7 +227,7 @@ func TestIssueDuringComparison(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			eachStore(t, func(t *testing.T, c *otp.Codes) {
-				plain := otp.Storage{Hash: func(_ context.Context, code string) (string, error) { return "stored-" + code, nil }}
+				plain := secret.HashedBy(func(_ context.Context, code string) (string, error) { return "stored-" + code, nil })
 				c.Storage = plain
 				issue(t, c, "111111")
 				slow := *c
@@ -309,14 +309,14 @@ func TestConcurrentIssue(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		database string
-		storage  otp.Storage
+		storage  secret.Storage
 		unique   bool
 		valid    int // how many of the two codes that are sent are accepted
 	}{
-		{"both send the same code", "sqlite", otp.Storage{Encrypted: true}, false, 2},
-		{"both send the same code on postgres", "postgres", otp.Storage{}, false, 2},
-		{"unique identifiers", "sqlite", otp.Storage{Encrypted: true}, true, 2},
-		{"one code is valid if they are hashed", "sqlite", otp.Storage{Hashed: true}, false, 1},
+		{"both send the same code", "sqlite", secret.Encrypted, false, 2},
+		{"both send the same code on postgres", "postgres", secret.Plain, false, 2},
+		{"unique identifiers", "sqlite", secret.Encrypted, true, 2},
+		{"one code is valid if they are hashed", "sqlite", secret.Hashed, false, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -414,8 +414,8 @@ func TestExpiryAndReuse(t *testing.T) {
 				time.Sleep(4 * time.Minute)
 				reuse("111111")
 				time.Sleep(4 * time.Minute)
-				if code, ok, err := c.Peek(ctx, key); code != "111111" || !ok || err != nil {
-					t.Errorf("Peek = %q, %v, %v", code, ok, err)
+				if code, err := c.Peek(ctx, key); code != "111111" || err != nil {
+					t.Errorf("Peek = %q, %v", code, err)
 				}
 				time.Sleep(2 * time.Minute)
 				expired := otp.ErrExpired
@@ -424,7 +424,7 @@ func TestExpiryAndReuse(t *testing.T) {
 				}
 				want(t, "expired", c.Spend(ctx, key, "111111"), expired)
 				reuse("")
-				_, _, err := c.Peek(ctx, key)
+				_, err := c.Peek(ctx, key)
 				want(t, "peek", err, otp.ErrNotFound)
 
 				// Attempts survive, and a code without any is not sent again.
@@ -445,33 +445,30 @@ func TestStorage(t *testing.T) {
 	custom := func(_ context.Context, s string) (string, error) { return "custom:" + s, nil }
 	for _, test := range []struct {
 		name     string
-		storage  otp.Storage
+		storage  secret.Storage
 		want     string // "" for one that is not known
 		readable bool
 	}{
-		{"plain", otp.Storage{}, "123456:0", true},
-		{"hashed", otp.Storage{Hashed: true}, "jZae727K08KaOmKSgOaGzww_XVqGr_PKEgIMkjrcbJI:0", false},
-		{"encrypted", otp.Storage{Encrypted: true}, "", true},
-		{"custom hash", otp.Storage{Hash: custom}, "custom:123456:0", false},
-		{"custom cipher", otp.Storage{Encrypt: custom, Decrypt: func(_ context.Context, s string) (string, error) {
+		{"plain", secret.Plain, "123456:0", true},
+		{"hashed", secret.Hashed, "jZae727K08KaOmKSgOaGzww_XVqGr_PKEgIMkjrcbJI:0", false},
+		{"encrypted", secret.Encrypted, "", true},
+		{"custom hash", secret.HashedBy(custom), "custom:123456:0", false},
+		{"custom cipher", secret.EncryptedBy(custom, func(_ context.Context, s string) (string, error) {
 			return strings.TrimPrefix(s, "custom:"), nil
-		}}, "custom:123456:0", true},
+		}), "custom:123456:0", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			c := newCodes(t, betterauthtest.Options{})
 			c.Storage = test.storage
-			if err := c.Storage.Validate(); err != nil {
-				t.Fatal(err)
-			}
 			issue(t, c, "123456")
 			value := stored(t, c)
 			if test.want != "" && value != test.want || test.want == "" && strings.Contains(value, "123456") {
 				t.Errorf("stored value %q, want %q", value, test.want)
 			}
-			code, ok, err := c.Peek(t.Context(), key)
-			if ok != test.readable || err != nil || ok && code != "123456" {
-				t.Errorf("Peek = %q, %v, %v", code, ok, err)
+			code, err := c.Peek(t.Context(), key)
+			if test.readable && (code != "123456" || err != nil) || !test.readable && !errors.Is(err, secret.ErrOneWay) {
+				t.Errorf("Peek = %q, %v", code, err)
 			}
 			want(t, "wrong", c.Spend(t.Context(), key, "123457"), otp.ErrWrong)
 			want(t, "stored form", c.Spend(t.Context(), key, strings.TrimSuffix(value, ":0")), map[bool]error{true: nil, false: otp.ErrWrong}[test.name == "plain"])
@@ -484,14 +481,9 @@ func TestStorage(t *testing.T) {
 	fail := errors.New("no key")
 	broken := func(context.Context, string) (string, error) { return "", fail }
 	c := newCodes(t, betterauthtest.Options{})
-	c.Storage = otp.Storage{Hash: broken}
+	c.Storage = secret.HashedBy(broken)
 	_, err := c.Issue(t.Context(), key, "1")
 	want(t, "issue", err, fail)
-	for _, s := range []otp.Storage{{Hashed: true, Encrypted: true}, {Encrypt: broken}, {Decrypt: broken}, {Hash: broken, Hashed: true}} {
-		if s.Validate() == nil {
-			t.Errorf("Validate accepts %+v", s)
-		}
-	}
 }
 
 // Values that another version or a mistake left behind must not get endless

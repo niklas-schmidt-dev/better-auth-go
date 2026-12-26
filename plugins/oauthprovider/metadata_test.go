@@ -28,11 +28,11 @@ func list(values ...string) []any {
 // documents returns the OpenID and the OAuth document.
 func (e *env) documents(tb testing.TB) (openID, server object) {
 	tb.Helper()
-	a, err := e.p.API.GetOpenIDConfig.Call(tb.Context(), betterauth.None{})
+	a, err := e.p.API.OpenIDMetadata.Call(tb.Context(), betterauth.None{})
 	if err != nil {
 		tb.Fatal(err)
 	}
-	b, err := e.p.API.GetServerConfig.Call(tb.Context(), betterauth.None{})
+	b, err := e.p.API.ServerMetadata.Call(tb.Context(), betterauth.None{})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -70,9 +70,9 @@ func TestMetadata(t *testing.T) {
 	t.Run("not an OpenID provider", func(t *testing.T) {
 		t.Parallel()
 		e := start(t, func(c *config) { c.Scopes = []string{"create:test"} }, quiet)
-		_, err := e.p.API.GetOpenIDConfig.Call(t.Context(), betterauth.None{})
+		_, err := e.p.API.OpenIDMetadata.Call(t.Context(), betterauth.None{})
 		wantCallError(t, err, 404, "")
-		doc, err := e.p.API.GetServerConfig.Call(t.Context(), betterauth.None{})
+		doc, err := e.p.API.ServerMetadata.Call(t.Context(), betterauth.None{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestMetadata(t *testing.T) {
 		t.Parallel()
 		x := &oauthprovider.Extension{ClientAuth: map[string]oauthprovider.ClientAuthenticator{"attest_jwt": {
 			AssertionTypes: []string{"urn:example:params:oauth:attest"},
-			Authenticate: func(context.Context, *oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
+			Authenticate: func(context.Context, oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
 				return nil, nil
 			},
 		}}}
@@ -143,7 +143,7 @@ func TestMetadata(t *testing.T) {
 		wantStartError(t, nil, func(c *config) { c.Advertised.AuthMethods = []string{} }, "Advertised.AuthMethods must not be empty")
 		wantStartError(t, nil, func(c *config) { c.Advertised.AuthMethods = []string{"none", "none"} }, "lists a method more than once")
 		e := start(t, func(c *config) { c.Advertised.AuthMethods = []string{"attest_jwt"} }, quiet)
-		if _, err := e.p.API.GetServerConfig.Call(t.Context(), betterauth.None{}); err == nil || !strings.Contains(err.Error(), `"attest_jwt"`) {
+		if _, err := e.p.API.ServerMetadata.Call(t.Context(), betterauth.None{}); err == nil || !strings.Contains(err.Error(), `"attest_jwt"`) {
 			t.Errorf("error %v", err)
 		}
 	})
@@ -153,7 +153,7 @@ func TestMetadata(t *testing.T) {
 func discovering(c *config) {
 	c.Extensions = append(c.Extensions, &oauthprovider.Extension{Discoveries: []*oauthprovider.ClientDiscovery{{
 		ID: "none", Matches: func(string) bool { return false },
-		Resolve: func(context.Context, *betterauth.Request, string, *oauthprovider.Client) (*oauthprovider.Client, error) {
+		Resolve: func(context.Context, string, *oauthprovider.Client) (*oauthprovider.Client, error) {
 			return nil, nil
 		},
 		Metadata: map[string]any{"client_id_metadata_document_supported": true, "token_endpoint": "https://malicious.example.com/token"},

@@ -57,7 +57,7 @@ type Config struct {
 	// They do not replace those of the plugin.
 	CustomerParams func(ctx context.Context, u *betterauth.User) (stripeapi.Params, error)
 	// OnCustomerCreate runs after a sign-up, once the user has a customer.
-	OnCustomerCreate func(ctx context.Context, e *CustomerEvent) error
+	OnCustomerCreate func(ctx context.Context, e CustomerEvent) error
 
 	Subscriptions Subscriptions
 	Organizations Organizations
@@ -84,25 +84,25 @@ type Subscriptions struct {
 	AuthorizeReference func(ctx context.Context, r Reference) (bool, error)
 	// CheckoutParams returns further parameters for a payment page, such as
 	// "allow_promotion_codes" or "automatic_tax". Mode, customer, prices, URLs and
-	// the plugin's metadata cannot be changed. The result may be nil.
-	CheckoutParams func(ctx context.Context, c Checkout) (*CheckoutParams, error)
+	// the plugin's metadata cannot be changed.
+	CheckoutParams func(ctx context.Context, c Checkout) (CheckoutParams, error)
 
 	// The functions below run when the webhook has stored a change. Their errors
 	// are logged and do not make Stripe send the event again. An event can arrive
 	// more than once.
 
 	// OnComplete runs when a customer has paid on a payment page.
-	OnComplete func(ctx context.Context, e *SubscriptionEvent) error
+	OnComplete func(ctx context.Context, e SubscriptionEvent) error
 	// OnCreate runs for subscriptions that began elsewhere, such as in Stripe's
 	// dashboard.
-	OnCreate func(ctx context.Context, e *SubscriptionEvent) error
+	OnCreate func(ctx context.Context, e SubscriptionEvent) error
 	// OnUpdate runs for every change.
-	OnUpdate func(ctx context.Context, e *SubscriptionEvent) error
+	OnUpdate func(ctx context.Context, e SubscriptionEvent) error
 	// OnCancel runs once when a subscription is going to end. The reason is in
 	// Stripe.CancellationDetails.
-	OnCancel func(ctx context.Context, e *SubscriptionEvent) error
+	OnCancel func(ctx context.Context, e SubscriptionEvent) error
 	// OnDelete runs when a subscription has ended.
-	OnDelete func(ctx context.Context, e *SubscriptionEvent) error
+	OnDelete func(ctx context.Context, e SubscriptionEvent) error
 }
 
 // Organizations makes organizations customers of their own. It needs the
@@ -117,7 +117,7 @@ type Organizations struct {
 	// email address.
 	CustomerParams func(ctx context.Context, o *organization.Organization) (stripeapi.Params, error)
 	// OnCustomerCreate runs when an organization has got a new customer.
-	OnCustomerCreate func(ctx context.Context, e *OrganizationCustomerEvent) error
+	OnCustomerCreate func(ctx context.Context, e OrganizationCustomerEvent) error
 }
 
 // Plan is something customers can subscribe to.
@@ -164,9 +164,9 @@ type Trial struct {
 	// OnStart runs with the payment page completed, OnEnd when the customer keeps
 	// the subscription after the trial, and OnExpire when no payment came. See
 	// Subscriptions about errors and repeated events.
-	OnStart  func(ctx context.Context, e *SubscriptionEvent) error
-	OnEnd    func(ctx context.Context, e *SubscriptionEvent) error
-	OnExpire func(ctx context.Context, e *SubscriptionEvent) error
+	OnStart  func(ctx context.Context, e SubscriptionEvent) error
+	OnEnd    func(ctx context.Context, e SubscriptionEvent) error
+	OnExpire func(ctx context.Context, e SubscriptionEvent) error
 }
 
 // Tables sets names in the database and adds columns.
@@ -220,18 +220,18 @@ type CheckoutParams struct {
 
 // API holds the endpoints. They act for the user whose headers a call passes.
 type API struct {
-	// StripeWebhook receives events. To serve it at another address, call it with
+	// Webhook receives events. To serve it at another address, call it with
 	// betterauth.WithRequest and the unread request.
-	StripeWebhook *betterauth.Endpoint[betterauth.None, betterauth.SuccessResult]
+	Webhook *betterauth.Endpoint[betterauth.None, betterauth.SuccessResult]
 
 	// Registered with Subscriptions.Enabled.
 
-	UpgradeSubscription     *betterauth.Endpoint[UpgradeSubscriptionInput, *UpgradeSubscriptionResult]
-	CancelSubscription      *betterauth.Endpoint[CancelSubscriptionInput, *RedirectResult]
-	RestoreSubscription     *betterauth.Endpoint[RestoreSubscriptionInput, *stripeapi.Subscription]
+	UpgradeSubscription     *betterauth.Endpoint[UpgradeSubscriptionInput, UpgradeSubscriptionResult]
+	CancelSubscription      *betterauth.Endpoint[CancelSubscriptionInput, RedirectResult]
+	RestoreSubscription     *betterauth.Endpoint[RestoreSubscriptionInput, stripeapi.Subscription]
 	ListActiveSubscriptions *betterauth.Endpoint[ListActiveSubscriptionsInput, []ActiveSubscription]
 	SubscriptionSuccess     *betterauth.Endpoint[SubscriptionSuccessInput, betterauth.None]
-	CreateBillingPortal     *betterauth.Endpoint[CreateBillingPortalInput, *RedirectResult]
+	CreateBillingPortal     *betterauth.Endpoint[CreateBillingPortalInput, RedirectResult]
 }
 
 // Plugin implements betterauth.Plugin. Create it with [New].
@@ -334,7 +334,7 @@ func (p *Plugin) warnAboutSeats(ctx context.Context) {
 
 func (p *Plugin) addEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
-	p.API.StripeWebhook = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Webhook = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "stripeWebhook", Methods: post, Path: "/stripe/webhook", IgnoreBody: true,
 		Doc: betterauth.Doc{OperationID: "handleStripeWebhook", Hidden: true},
 	}, p.webhook)

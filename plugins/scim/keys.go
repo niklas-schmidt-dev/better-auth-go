@@ -64,7 +64,7 @@ func orderKey() string {
 	return fmt.Sprintf("%015d:%06d%s", t.UnixMilli(), t.Nanosecond()%int(time.Millisecond), secret.RandomStringFrom(10, secret.Alphanumeric))
 }
 
-// emailToken stands for an address in the index columns of a UserRow.
+// emailToken stands for an address in the index columns of a userRow.
 func emailToken(address string) string {
 	return scopedKey("scim-email-value", js.ToLower(js.TrimSpace(address)))
 }
@@ -81,8 +81,6 @@ func emailIndex(emails []Email, typ string) string {
 	slices.Sort(tokens)
 	return "|" + strings.Join(slices.Compact(tokens), "|") + "|"
 }
-
-func now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
 
 func pointer(s string) *string {
 	if s == "" {

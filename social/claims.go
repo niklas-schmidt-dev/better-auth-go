@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -91,7 +92,7 @@ func placeholderEmail(email, subject, namespace string) string {
 	if email != "" {
 		return email
 	}
-	placeholder, err := oauth.PlaceholderEmail(subject, namespace)
+	placeholder, err := netx.PlaceholderEmail(subject, namespace)
 	if err != nil {
 		return "" // core reports the missing address
 	}

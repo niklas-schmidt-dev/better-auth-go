@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/beevik/etree"
+
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 

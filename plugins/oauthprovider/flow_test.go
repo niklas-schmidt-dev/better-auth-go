@@ -18,6 +18,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/openapi"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // signInBody signs the test user in on the page u.
@@ -164,13 +165,13 @@ func TestPrompts(t *testing.T) {
 	var chooses, registered bool
 	registered = true
 	e := start(t, func(c *config) {
-		c.SignUp = oauthprovider.SignUp{Page: "/signup", Next: func(_ context.Context, i *oauthprovider.Interaction) (string, error) {
+		c.SignUp = oauthprovider.SignUp{Page: "/signup", Next: func(_ context.Context, i oauthprovider.Interaction) (string, error) {
 			if registered || i.User == nil {
 				return "", nil
 			}
 			return "/setup", nil
 		}}
-		c.SelectAccount = oauthprovider.SelectAccount{Page: "/select-account", Needed: func(context.Context, *oauthprovider.Interaction) (bool, error) { return chooses, nil }}
+		c.SelectAccount = oauthprovider.SelectAccount{Page: "/select-account", Needed: func(context.Context, oauthprovider.Interaction) (bool, error) { return chooses, nil }}
 	}, options{plugins: []betterauth.Plugin{hooks}})
 	c, asks := e.client(t), e.client(t, needsConsent)
 	proceed := func(t *testing.T, what string, u *url.URL) *url.URL {
@@ -276,18 +277,18 @@ var errNeedsOrganization = oauthprovider.Error(400, "set_organization", "must se
 func withOrganizations(t *testing.T, once bool) (*env, *organization.Plugin, func(slug string) string) {
 	t.Helper()
 	org := organization.New(organization.Config{})
-	needed := func(i *oauthprovider.Interaction) bool { return slices.Contains(i.Scopes, "org:read") }
+	needed := func(i oauthprovider.Interaction) bool { return slices.Contains(i.Scopes, "org:read") }
 	e := start(t, func(c *config) {
 		withScopes("org:read")(c)
 		c.PostLogin = oauthprovider.PostLogin{
 			Page: "/select-organization",
-			Needed: func(_ context.Context, i *oauthprovider.Interaction) (bool, error) {
+			Needed: func(_ context.Context, i oauthprovider.Interaction) (bool, error) {
 				if once {
 					return needed(i) && organization.ActiveOrganizationID(i.Session) == "", nil
 				}
 				return needed(i) && !i.Continued, nil
 			},
-			Reference: func(_ context.Context, i *oauthprovider.Interaction) (string, error) {
+			Reference: func(_ context.Context, i oauthprovider.Interaction) (string, error) {
 				if !needed(i) {
 					return "", nil
 				}
@@ -298,12 +299,12 @@ func withOrganizations(t *testing.T, once bool) (*env, *organization.Plugin, fun
 				return id, nil
 			},
 		}
-		c.AccessTokenClaims = func(_ context.Context, in *oauthprovider.ClaimsInput) (map[string]any, error) {
+		c.AccessTokenClaims = func(_ context.Context, in oauthprovider.ClaimsInput) (map[string]any, error) {
 			return map[string]any{"org": in.ReferenceID}, nil
 		}
 	}, options{plugins: []betterauth.Plugin{org}})
 	create := func(slug string) string {
-		o, err := org.API.CreateOrganization.Call(t.Context(), organization.CreateOrganizationInput{Name: slug, Slug: slug, UserID: e.userID(t)})
+		o, err := org.API.Create.Call(t.Context(), organization.CreateInput{Name: slug, Slug: slug, UserID: e.userID(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +412,7 @@ func TestPostLoginChecksState(t *testing.T) {
 	t.Parallel()
 	done := false
 	e := start(t, func(c *config) {
-		c.PostLogin = oauthprovider.PostLogin{Page: "/step", Needed: func(context.Context, *oauthprovider.Interaction) (bool, error) { return !done, nil }}
+		c.PostLogin = oauthprovider.PostLogin{Page: "/step", Needed: func(context.Context, oauthprovider.Interaction) (bool, error) { return !done, nil }}
 	})
 	c := e.client(t)
 	u := wantPage(t, e.open(t, e.user, c, nil), "/step")
@@ -431,7 +432,7 @@ func TestConsentReference(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := start(t, func(c *config) {
-				c.PostLogin.Reference = func(context.Context, *oauthprovider.Interaction) (string, error) { return "", nil }
+				c.PostLogin.Reference = func(context.Context, oauthprovider.Interaction) (string, error) { return "", nil }
 			}, options{server: func(c *betterauth.Config) { c.Advanced.DefaultFindLimit = 2 }})
 			c, userID := e.client(t, needsConsent), e.userID(t)
 			created := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -467,7 +468,9 @@ func TestConsentTrust(t *testing.T) {
 	const private = "http://rp.internal.example.com/callback"
 	allowHTTP, accept := true, true
 	e := start(t, func(c *config) {
-		c.AllowHTTPRedirect = func(u *netURL) bool { return allowHTTP && u.Hostname == "rp.internal.example.com" }
+		c.AllowHTTPRedirect = func(_ context.Context, u *netURL) (bool, error) {
+			return allowHTTP && u.Hostname == "rp.internal.example.com", nil
+		}
 		c.CheckRedirect = func(_ context.Context, r oauthprovider.RedirectCheck) (bool, error) { return accept && r.Matches, nil }
 	})
 	page := e.BaseURL + "/error"
@@ -490,7 +493,9 @@ func TestConsentTrust(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			allowHTTP, accept = true, true
-			c := e.client(t, needsConsent, func(in *clientInput) { in.RedirectURIs, in.ApplicationType = []string{tc.uri}, ptr("native") })
+			c := e.client(t, needsConsent, func(in *clientInput) {
+				in.RedirectURIs, in.ApplicationType = []string{tc.uri}, ptr(oauthprovider.ApplicationNative)
+			})
 			u := wantPage(t, e.open(t, e.user, c, params{"redirect_uri": tc.uri}), "/consent")
 			tc.change(c.ClientID)
 			u = wantPage(t, target(t, e.user.Post(t, "/oauth2/consent", map[string]any{"accept": false, "oauth_query": u.RawQuery})), tc.page)
@@ -505,24 +510,22 @@ func TestConfigErrors(t *testing.T) {
 		change  func(c *config)
 		problem string // "" for none
 	}{
-		"defaults":              {func(*config) {}, ""},
-		"no login page":         {func(c *config) { c.LoginPage = "" }, "LoginPage and ConsentPage are required"},
-		"no consent page":       {func(c *config) { c.ConsentPage = "" }, "LoginPage and ConsentPage are required"},
-		"short pairwise secret": {func(c *config) { c.PairwiseSecret = "short" }, "at least 32 characters"},
-		"pairwise secret":       {func(c *config) { c.PairwiseSecret = pairwiseSecret }, ""},
-		"registration scopes":   {func(c *config) { c.Registration.Scopes = []string{"other"} }, `scope "other" is not in Scopes`},
-		"advertised scopes":     {func(c *config) { c.Advertised.Scopes = []string{"other"} }, `scope "other" is not in Scopes`},
-		"no openid":             {func(c *config) { c.Scopes, c.RequireOpenID = []string{"read"}, true }, "RequireOpenID"},
-		"refresh_token alone":   {func(c *config) { c.GrantTypes = []string{oauth.GrantRefreshToken} }, "refresh_token needs authorization_code"},
-		"encrypt alone":         {func(c *config) { c.Secrets.Encrypt = fails }, "need each other"},
-		"verify alone": {func(c *config) {
-			c.Secrets.Verify = func(context.Context, string, string) (bool, error) { return false, nil }
-		}, "Secrets.Verify needs Secrets.Hash"},
-		"hash for opaque tokens":  {func(c *config) { c.OpaqueTokens, c.Secrets.Hash = true, fails }, "must not be hashed"},
-		"encryption without them": {func(c *config) { c.Secrets.Encrypt, c.Secrets.Decrypt = fails, fails }, "only encrypted with OpaqueTokens"},
-		"half a refresh format":   {func(c *config) { c.RefreshFormat = &oauthprovider.RefreshFormat{} }, "needs Encode and Decode"},
+		"defaults":                    {func(*config) {}, ""},
+		"no login page":               {func(c *config) { c.LoginPage = "" }, "LoginPage and ConsentPage are required"},
+		"no consent page":             {func(c *config) { c.ConsentPage = "" }, "LoginPage and ConsentPage are required"},
+		"short pairwise secret":       {func(c *config) { c.PairwiseSecret = "short" }, "at least 32 characters"},
+		"pairwise secret":             {func(c *config) { c.PairwiseSecret = pairwiseSecret }, ""},
+		"registration scopes":         {func(c *config) { c.Registration.Scopes = []string{"other"} }, `scope "other" is not in Scopes`},
+		"advertised scopes":           {func(c *config) { c.Advertised.Scopes = []string{"other"} }, `scope "other" is not in Scopes`},
+		"no openid":                   {func(c *config) { c.Scopes, c.RequireOpenID = []string{"read"}, true }, "RequireOpenID"},
+		"refresh_token alone":         {func(c *config) { c.GrantTypes = []string{oauth.GrantRefreshToken} }, "refresh_token needs authorization_code"},
+		"hash for opaque tokens":      {func(c *config) { c.OpaqueTokens, c.ClientSecretStorage = true, secret.Hashed }, "must not hash"},
+		"own hash for opaque tokens":  {func(c *config) { c.OpaqueTokens, c.ClientSecretStorage = true, secret.HashedBy(fails) }, "must not hash"},
+		"encryption without them":     {func(c *config) { c.ClientSecretStorage = secret.Encrypted }, "only encrypt with OpaqueTokens"},
+		"own encryption without them": {func(c *config) { c.ClientSecretStorage = secret.EncryptedBy(fails, fails) }, "only encrypt with OpaqueTokens"},
+		"half a refresh format":       {func(c *config) { c.RefreshFormat = &oauthprovider.RefreshFormat{} }, "needs Encode and Decode"},
 		"post-login without a page": {func(c *config) {
-			c.PostLogin.Needed = func(context.Context, *oauthprovider.Interaction) (bool, error) { return true, nil }
+			c.PostLogin.Needed = func(context.Context, oauthprovider.Interaction) (bool, error) { return true, nil }
 		}, "PostLogin.Needed needs PostLogin.Page"},
 		"unknown application type":      {func(c *config) { c.Registration.ApplicationType = "other" }, "must be web, native or infer"},
 		"unknown registration resource": {func(c *config) { c.Registration.Resources = []string{api} }, "is not in Resources"},

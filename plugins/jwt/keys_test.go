@@ -19,6 +19,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 type stored struct {
@@ -75,7 +76,7 @@ func expire(t *testing.T, srv *betterauthtest.Instance, id string, ago time.Dura
 
 func plaintext(alg jose.Algorithm, additional ...jose.Algorithm) jwt.Config {
 	keys := only(alg)
-	keys.StorePlaintext = true
+	keys.Storage = secret.Plain
 	for _, a := range additional {
 		keys.Additional = append(keys.Additional, jwt.KeyPair{Algorithm: a})
 	}

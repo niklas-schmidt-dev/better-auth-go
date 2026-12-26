@@ -47,7 +47,7 @@ func newRequest(domain string) scim.CreateConnectionInput {
 	return scim.CreateConnectionInput{CreationRequestID: fmt.Sprintf("creation-request-%d", requests.n), ProvisioningDomainID: domain, ActorID: "admin", Policy: policy()}
 }
 
-func (f *fixture) connect(t testing.TB, domain string) (*scim.IssuedCredential, scim.ConnectionRef) {
+func (f *fixture) connect(t testing.TB, domain string) (scim.IssuedCredential, scim.ConnectionRef) {
 	t.Helper()
 	issued, err := f.scim.API.CreateConnection.Call(t.Context(), newRequest(domain))
 	if err != nil {
@@ -56,7 +56,7 @@ func (f *fixture) connect(t testing.TB, domain string) (*scim.IssuedCredential, 
 	return issued, scim.ConnectionRef{ConnectionID: issued.Connection.ConnectionID, ProvisioningDomainID: domain}
 }
 
-func (f *fixture) rotate(t testing.TB, ref scim.ConnectionRef, p scim.Policy) *scim.IssuedCredential {
+func (f *fixture) rotate(t testing.TB, ref scim.ConnectionRef, p scim.Policy) scim.IssuedCredential {
 	t.Helper()
 	issued, err := f.scim.API.RotateCredential.Call(t.Context(), scim.RotateCredentialInput{ConnectionRef: ref, ActorID: "admin", Policy: p})
 	if err != nil {
@@ -65,7 +65,7 @@ func (f *fixture) rotate(t testing.TB, ref scim.ConnectionRef, p scim.Policy) *s
 	return issued
 }
 
-func (f *fixture) state(t testing.TB, ref scim.ConnectionRef) *scim.ConnectionState {
+func (f *fixture) state(t testing.TB, ref scim.ConnectionRef) scim.ConnectionState {
 	t.Helper()
 	s, err := f.scim.API.GetConnection.Call(t.Context(), ref)
 	if err != nil {
@@ -291,7 +291,7 @@ func TestCreationRequestID(t *testing.T) {
 	again := in
 	again.ProvisioningDomainID, again.CreationRequestID = "other", " "+in.CreationRequestID+" "
 	res, err := f.scim.API.CreateConnection.Call(t.Context(), again)
-	if !errors.Is(err, scim.ErrCreationRequestUsed) || statusOf(err) != 409 || res != nil || strings.Contains(err.Error(), first.Token) {
+	if !errors.Is(err, scim.ErrCreationRequestUsed) || statusOf(err) != 409 || res.Token != "" || strings.Contains(err.Error(), first.Token) {
 		t.Errorf("again: %+v, %v", res, err)
 	}
 	if n := len(rows[scim.ManagedCredentialRow](t, f)); n != 1 {
@@ -342,7 +342,7 @@ func TestManagedTokens(t *testing.T) {
 			}
 		}
 
-		lastUsed := func(c *scim.ManagedCredential) time.Time {
+		lastUsed := func(c scim.ManagedCredential) time.Time {
 			for _, s := range f.state(t, ref).Credentials {
 				if s.CredentialID == c.CredentialID && s.LastUsedAt != nil {
 					return *s.LastUsedAt
@@ -369,7 +369,7 @@ func TestManagedTokens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c := s.Credentials[slices.IndexFunc(s.Credentials, func(c *scim.ManagedCredential) bool { return c.CredentialID == first.Credential.CredentialID })]; c.Status != scim.CredentialRevoked || *c.RevokedBy != "eve" || c.RevokedAt == nil {
+		if c := s.Credentials[slices.IndexFunc(s.Credentials, func(c scim.ManagedCredential) bool { return c.CredentialID == first.Credential.CredentialID })]; c.Status != scim.CredentialRevoked || *c.RevokedBy != "eve" || c.RevokedAt == nil {
 			t.Errorf("revoked %+v", c)
 		}
 		wantError(t, f.as(first.Token).send(t, "GET", "/Users", nil), 401, "", "Invalid SCIM bearer token")
@@ -383,7 +383,7 @@ func TestManagedTokens(t *testing.T) {
 
 		time.Sleep(24 * time.Hour)
 		wantError(t, f.as(second.Token).send(t, "GET", "/Users", nil), 401, "", "Invalid SCIM bearer token")
-		if c := f.state(t, ref).Credentials; !slices.ContainsFunc(c, func(c *scim.ManagedCredential) bool { return c.Status == scim.CredentialExpired }) {
+		if c := f.state(t, ref).Credentials; !slices.ContainsFunc(c, func(c scim.ManagedCredential) bool { return c.Status == scim.CredentialExpired }) {
 			t.Error("no credential is shown as expired")
 		}
 	})
@@ -409,7 +409,7 @@ func TestManagedNamespace(t *testing.T) {
 	asked := 0
 	f := start(t, catalog(func(c *scim.Config) {
 		c.Connections = []scim.Connection{{ID: "static", Credentials: []scim.Credential{{ID: "a", Token: "ba_scim_credential_static.token"}}}}
-		c.VerifyToken = func(context.Context, *betterauth.Request, string) (*scim.Verification, error) {
+		c.VerifyToken = func(context.Context, string) (*scim.Verification, error) {
 			asked++
 			return tenant("tenant", "workspace"), nil
 		}
@@ -575,7 +575,7 @@ func TestRetireManagedConnection(t *testing.T) {
 	f.as(issued.Token).create(t, "/Users", person("a@example.com"))
 	user := row[betterauth.User](t, f)
 	f.session(t, user.ID)
-	retire := func() (*scim.RetiredConnection, error) {
+	retire := func() (scim.RetiredConnection, error) {
 		return f.scim.API.RetireConnection.Call(t.Context(), scim.RetireConnectionInput{ConnectionRef: ref, ActorID: "root"})
 	}
 

@@ -294,7 +294,20 @@ func TestProxyWithOAuthProxy(t *testing.T) {
 		c.Plugins = append(c.Plugins, oauthproxy.New(oauthproxy.Config{ProductionURL: "https://prod.example", CurrentURL: "https://preview.example"}))
 	})
 	issued := signIn(t, srv)
-	wantProxied(t, proxied(t, srv, issued), issued, 0)
+	r := proxied(t, srv, issued)
+	wantProxied(t, r, issued, 1)
+	u, err := url.Parse(issued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The completion on this server compares the cookie with the state itself.
+	packer, _ := srv.Plugin[*oauthproxy.Plugin]()
+	state, ok := packer.FlowState(u.Query().Get("state"))
+	if !ok || !strings.Contains(r.Header.Get("Set-Cookie"), "better-auth.state="+state+".") {
+		t.Errorf("state %q, cookie %q", state, r.Header.Get("Set-Cookie"))
+	}
+	foreign := google + "?state=" + url.QueryEscape(u.Query().Get("state")+"x")
+	wantProxied(t, proxied(t, srv, foreign), foreign, 0)
 }
 
 // flaky is a provider that cannot always build an authorization URL.

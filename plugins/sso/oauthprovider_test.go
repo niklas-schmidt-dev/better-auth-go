@@ -25,7 +25,7 @@ func TestResumeAuthorization(t *testing.T) {
 	for _, protocol := range []string{"corp", "saml"} {
 		for _, skip := range []bool{true, false} {
 			in := oauthprovider.AdminCreateClientInput{ClientMetadata: oauthprovider.ClientMetadata{
-				RedirectURIs: []string{app}, ApplicationType: new("native"),
+				RedirectURIs: []string{app}, ApplicationType: new(oauthprovider.ApplicationNative),
 			}, SkipConsent: new(skip)}
 			client, err := provider.API.AdminCreateClient.Call(t.Context(), in, betterauth.WithHeader(owner.Header()))
 			if err != nil {

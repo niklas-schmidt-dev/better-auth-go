@@ -71,13 +71,21 @@ func (b *Base) attach(a *Auth) error {
 //	if tokens, ok := auth.Plugin[*jwt.Plugin](); ok { ... }
 //
 // The type may be an interface. Of several plugins the first one counts. A plugin
-// that needs another one during Register asks [Registry.Plugin].
+// that contains another one, and has a method Unwrap() Plugin that returns it,
+// stands for both. A plugin that needs another one during Register asks [Registry.Plugin].
 func (a *Auth) Plugin[P Plugin]() (P, bool) { return pluginOf[P](a.plugins) }
 
 func pluginOf[P Plugin](list []Plugin) (P, bool) {
 	for _, p := range list {
-		if t, ok := p.(P); ok {
-			return t, true
+		for p != nil {
+			if t, ok := p.(P); ok {
+				return t, true
+			}
+			w, ok := p.(interface{ Unwrap() Plugin })
+			if !ok {
+				break
+			}
+			p = w.Unwrap()
 		}
 	}
 	var none P
@@ -191,6 +199,25 @@ func (reg *Registry) RateLimit(match Matcher, rule RateLimitRule) {
 // DatabaseHooks adds hooks around writes to the core tables.
 func (reg *Registry) DatabaseHooks(h DatabaseHooks) {
 	reg.auth.dbHooks = append(reg.auth.dbHooks, sourcedHooks{"plugin:" + reg.plugin, h})
+}
+
+// OnClaim runs f when [Users.ClaimEmail] hands a user over to whoever has proved
+// to own the address. The one who registered the user may be somebody else, so f
+// removes what would let them in again, such as keys and other credentials, and
+// what would keep the owner out, such as a second factor. Accounts and sessions are
+// gone at that time.
+//
+// u.Set holds the changes to the user and may be extended. An error stops the
+// claim. It can be repeated, so f must not mind that a part is done.
+func (reg *Registry) OnClaim(f func(ctx context.Context, u *Update[User]) error) {
+	reg.auth.onClaim = append(reg.auth.onClaim, f)
+}
+
+// CheckUsers adds a check for users who act with a credential that starts no
+// session, see [Users.Check]. A plugin that refuses users when they sign in, such
+// as admin with banned ones, refuses them here as well.
+func (reg *Registry) CheckUsers(f func(ctx context.Context, u *User) error) {
+	reg.auth.checkUser = append(reg.auth.checkUser, f)
 }
 
 // SessionLifetime announces that the plugin creates sessions that live for d. It

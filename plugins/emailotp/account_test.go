@@ -252,17 +252,17 @@ func TestVerifyCurrentEmail(t *testing.T) {
 		if m := request("").Want(t, 400).Message(); m != "OTP is required to verify current email" {
 			t.Errorf("message %q", m)
 		}
-		request("123456").WantError(t, 400, emailotp.ErrInvalid) // none was asked for
+		request("123456").WantError(t, 400, emailotp.ErrInvalidCode) // none was asked for
 		code := s.send(t, testUser.Email, emailotp.VerifyEmail)
-		request("000000x").WantError(t, 400, emailotp.ErrInvalid)
+		request("000000x").WantError(t, 400, emailotp.ErrInvalidCode)
 		time.Sleep(6 * time.Minute)
-		request(code).WantError(t, 400, emailotp.ErrExpired)
+		request(code).WantError(t, 400, emailotp.ErrCodeExpired)
 		code = s.send(t, testUser.Email, emailotp.VerifyEmail)
 		request(code).Want(t, 200)
 		if m := s.mails.Last(t); m.Email != "verified-change@test.com" || m.Purpose != emailotp.ChangeEmail {
 			t.Errorf("mail %+v", m)
 		}
-		request(code).WantError(t, 400, emailotp.ErrInvalid)
+		request(code).WantError(t, 400, emailotp.ErrInvalidCode)
 	})
 }
 
@@ -304,8 +304,8 @@ func TestChangeEmail(t *testing.T) {
 	t.Run("wrong code or address", func(t *testing.T) {
 		browser := s.signUp(t, "careful@test.com")
 		code := request(browser, "requested@test.com")
-		change(browser, "requested@test.com", "000000x").WantError(t, 400, emailotp.ErrInvalid)
-		change(browser, "wrong@test.com", code).WantError(t, 400, emailotp.ErrInvalid)
+		change(browser, "requested@test.com", "000000x").WantError(t, 400, emailotp.ErrInvalidCode)
+		change(browser, "wrong@test.com", code).WantError(t, 400, emailotp.ErrInvalidCode)
 		change(browser, "bad", code).WantError(t, 400, betterauth.ErrInvalidEmail)
 		if u := current(t, browser).User; u.Email != "careful@test.com" {
 			t.Errorf("user %+v", u)
@@ -325,8 +325,8 @@ func TestChangeEmail(t *testing.T) {
 // one change run together like those of another.
 func TestChangeEmailBinding(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, emailotp.Config{AllowEmailChange: true, Generate: func(_ context.Context, email string, _ emailotp.Purpose) (string, error) {
-		if email == "y.org-target@example.com" {
+	s := newServer(t, emailotp.Config{AllowEmailChange: true, GenerateCode: func(_ context.Context, r emailotp.CodeRequest) (string, error) {
+		if r.Email == "y.org-target@example.com" {
 			return "123456", nil
 		}
 		return "654321", nil
@@ -339,10 +339,10 @@ func TestChangeEmailBinding(t *testing.T) {
 		return b.Post(t, "/email-otp/change-email", object{"newEmail": newEmail, "otp": code})
 	}
 	request(first, "y.org-target@example.com")
-	change(second, "target@example.com", "123456").WantError(t, 400, emailotp.ErrInvalid)
-	change(second, "y.org-target@example.com", "123456").WantError(t, 400, emailotp.ErrInvalid)
+	change(second, "target@example.com", "123456").WantError(t, 400, emailotp.ErrInvalidCode)
+	change(second, "y.org-target@example.com", "123456").WantError(t, 400, emailotp.ErrInvalidCode)
 	request(second, "target@example.com")
-	change(second, "target@example.com", "123456").WantError(t, 400, emailotp.ErrInvalid)
+	change(second, "target@example.com", "123456").WantError(t, 400, emailotp.ErrInvalidCode)
 	if u := current(t, second).User; u.Email != "a@binding.test-y.org" {
 		t.Errorf("user %+v", u)
 	}
@@ -359,6 +359,6 @@ func TestChangeEmailExpires(t *testing.T) {
 		browser := s.SignIn(t)
 		browser.Post(t, "/email-otp/request-email-change", object{"newEmail": "late@test.com"}).Want(t, 200)
 		time.Sleep(61 * time.Second)
-		browser.Post(t, "/email-otp/change-email", object{"newEmail": "late@test.com", "otp": s.mails.Last(t).Code}).WantError(t, 400, emailotp.ErrExpired)
+		browser.Post(t, "/email-otp/change-email", object{"newEmail": "late@test.com", "otp": s.mails.Last(t).Code}).WantError(t, 400, emailotp.ErrCodeExpired)
 	})
 }

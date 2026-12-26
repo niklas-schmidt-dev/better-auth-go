@@ -333,3 +333,14 @@ func AppendTime(dst []byte, t time.Time) []byte {
 
 // FormatTime returns t like Date.prototype.toISOString.
 func FormatTime(t time.Time) string { return string(AppendTime(nil, t)) }
+
+// Now returns the current time in the precision of a JavaScript Date, which is that
+// of stored times.
+func Now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+
+// Seconds converts a number of seconds from a client. It may be far too large for a
+// time.Duration, so the result is limited to a century in both directions.
+func Seconds(n float64) time.Duration {
+	const century = 100 * 365 * 24 * time.Hour
+	return time.Duration(max(-1, min(n/century.Seconds(), 1)) * float64(century))
+}

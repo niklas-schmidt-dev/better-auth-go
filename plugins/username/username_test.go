@@ -143,7 +143,7 @@ func TestSignIn(t *testing.T) {
 	})
 	t.Run("from Go", func(t *testing.T) {
 		res, err := p.API.SignIn.Call(t.Context(), username.SignInInput{Username: "ada_l", Password: password})
-		if err != nil || username.Of(&res.User.User) != "ada_l" || username.Display(&res.User.User) != "Ada_L" {
+		if err != nil || username.Username(&res.User.User) != "ada_l" || username.DisplayUsername(&res.User.User) != "Ada_L" {
 			t.Errorf("SignIn = %+v, %v", res, err)
 		}
 	})
@@ -514,10 +514,10 @@ func TestImmutableWithBearerToken(t *testing.T) {
 	}
 }
 
-func TestNoDisplayUsername(t *testing.T) {
+func TestDisableDisplayUsername(t *testing.T) {
 	t.Parallel()
 	srv, _ := newServer(t, username.Config{
-		NoDisplayUsername: true, ValidateDisplay: func(context.Context, string) (bool, error) { return false, nil },
+		DisableDisplayUsername: true, ValidateDisplay: func(context.Context, string) (bool, error) { return false, nil },
 	})
 	browser, reply := signUp(t, srv, "ada@example.com", object{"username": "No_Display", "displayUsername": "Invalid Display!"})
 	reply.Want(t, 200)
@@ -560,7 +560,7 @@ func TestOtherSources(t *testing.T) {
 	}
 	t.Run("application", func(t *testing.T) {
 		u, err := create("a@example.com", db.Values{"username": "From_App"})
-		if err != nil || username.Of(u) != "from_app" || username.Display(u) != "From_App" {
+		if err != nil || username.Username(u) != "from_app" || username.DisplayUsername(u) != "From_App" {
 			t.Errorf("created %+v, %v", u, err)
 		}
 		if _, err := create("b@example.com", db.Values{"username": "from_app"}); !errors.Is(err, username.ErrTaken) {
@@ -573,7 +573,7 @@ func TestOtherSources(t *testing.T) {
 			t.Errorf("an update with a short name: %v", err)
 		}
 		u, err = srv.Users.Update(ctx, u.ID, db.Patch{"username": "Changed", "displayUsername": "Shown"})
-		if err != nil || username.Of(u) != "changed" || username.Display(u) != "Shown" {
+		if err != nil || username.Username(u) != "changed" || username.DisplayUsername(u) != "Shown" {
 			t.Errorf("updated %+v, %v", u, err)
 		}
 	})
@@ -609,7 +609,7 @@ func TestConfig(t *testing.T) {
 	if err == nil {
 		t.Error("a minimum above the maximum is accepted")
 	}
-	if u := (&betterauth.User{}); username.Of(u) != "" || username.Display(u) != "" {
+	if u := (&betterauth.User{}); username.Username(u) != "" || username.DisplayUsername(u) != "" {
 		t.Error("a user without names has some")
 	}
 }

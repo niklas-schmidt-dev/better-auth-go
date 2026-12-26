@@ -35,6 +35,14 @@ const token = /(?<date>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\
 
 type Side = { startedAt: number };
 
+/** The Go server notes in the state of a flow which provider it is for, and only
+ * accepts it at the callback of that one. The TypeScript server keeps the member. */
+function withoutProvider(state: Record<string, unknown>): Record<string, unknown> {
+	if (typeof state.callbackURL !== "string" || !isObject(state.serverContext)) return state;
+	const { oauthProvider: _, ...rest } = state.serverContext;
+	return { ...state, serverContext: Object.keys(rest).length > 0 ? rest : undefined };
+}
+
 export function compareTraces(reference: Trace, candidate: Trace): Difference[] {
 	return new Comparer(reference, candidate).run();
 }
@@ -229,9 +237,10 @@ export class Comparer {
 		}
 		if (Array.isArray(x) && Array.isArray(y)) return this.list(where, x, y, key);
 		if (isObject(x) && isObject(y)) {
-			for (const name of new Set([...Object.keys(x), ...Object.keys(y)])) {
-				if (x[name] === undefined && y[name] === undefined) continue;
-				this.value(`${where}.${name}`, x[name], y[name], name);
+			const [p, q] = [withoutProvider(x), withoutProvider(y)];
+			for (const name of new Set([...Object.keys(p), ...Object.keys(q)])) {
+				if (p[name] === undefined && q[name] === undefined) continue;
+				this.value(`${where}.${name}`, p[name], q[name], name);
 			}
 			return;
 		}

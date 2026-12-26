@@ -97,7 +97,7 @@
   {"file": "packages/expo/test/expo.test.ts", "title": "expo authorization proxy > sets the signed state cookie for a state the server issued", "go": "plugins/expo:TestProxyState"},
   {"file": "packages/expo/test/expo.test.ts", "title": "expo authorization proxy > does not sign a state the server did not issue", "go": "plugins/expo:TestProxyState"},
   {"file": "packages/expo/test/expo.test.ts", "title": "expo authorization proxy > does not sign an expired state", "go": "plugins/expo:TestProxyState"},
-  {"file": "packages/expo/test/expo.test.ts", "title": "expo authorization proxy > redirects without a state cookie when oauth-proxy rewrites the state", "go": "plugins/expo:TestProxyWithOAuthProxy"},
+  {"file": "packages/expo/test/expo.test.ts", "title": "expo authorization proxy > redirects without a state cookie when oauth-proxy rewrites the state", "go": "plugins/expo:TestProxyWithOAuthProxy", "note": "here the browser gets the cookie for the state inside, which the completion on this server compares"},
   {"file": "packages/expo/test/last-login-method.test.ts", "title": "last-login-method expo > should resolve email login method and allow to clear storage", "skip": "client-only: the storage, cookies and hooks of the client inside the Expo app"},
   {"file": "packages/expo/test/last-login-method.test.ts", "title": "last-login-method expo > should allow custom provider tracking", "skip": "client-only: the storage, cookies and hooks of the client inside the Expo app"},
   {"file": "packages/expo/test/last-login-method.test.ts", "title": "last-login-method expo > should allow to define a custom storage prefix", "skip": "client-only: the storage, cookies and hooks of the client inside the Expo app"}

@@ -35,6 +35,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -70,10 +71,9 @@ type ProviderConfig struct {
 	// not yield the issuer and the keys to verify ID tokens. Set it if the
 	// identity of users comes from claims.
 	RequireVerifiedIDToken bool
-	AuthorizationURL       string
-	TokenURL               string
-	UserInfoURL            string
-	EndSessionURL          string
+	// Endpoints has the URLs of the provider. KeysURL needs a DiscoveryURL, whose
+	// document has the issuer that ID tokens are checked against.
+	oauth.Endpoints
 
 	Scopes []string
 	// RedirectURI replaces the callback URL of the server.
@@ -93,13 +93,13 @@ type ProviderConfig struct {
 	// AuthorizationParams are added to the authorization URL, TokenParams and
 	// TokenHeader to token requests. TokenHeader is sent with refresh requests,
 	// too.
-	AuthorizationParams oauth.Params
-	TokenParams         oauth.Params
+	AuthorizationParams netx.Query
+	TokenParams         netx.Query
 	TokenHeader         http.Header
 	// RefreshParams returns parameters for a refresh request, such as a scope or
 	// a tenant. betterauth.RequestFrom gives access to the request. What comes
 	// from its headers must be checked against the rights of the user first.
-	RefreshParams func(ctx context.Context) (oauth.Params, error)
+	RefreshParams func(ctx context.Context) (netx.Query, error)
 	// AccessTokenExpiresIn is the lifetime of access tokens if the provider does
 	// not report one. Without it they are never refreshed.
 	AccessTokenExpiresIn time.Duration
@@ -125,10 +125,10 @@ type ProviderConfig struct {
 	DisableProviderLogout bool
 
 	// These have the meaning of the fields in social.Config.
-	DisableSignUp          bool
-	DisableImplicitSignUp  bool
-	RequireEmailVerified   bool
-	UpdateUserInfoOnSignIn bool
+	DisableSignUp            bool
+	DisableImplicitSignUp    bool
+	RequireEmailVerification bool
+	UpdateUserInfo           bool
 	// AllowIDPInitiated accepts users who come from a portal of the provider. It
 	// starts a flow for them.
 	AllowIDPInitiated bool
@@ -249,6 +249,8 @@ func (c *ProviderConfig) check() error {
 		return errors.New("ID must not be empty or contain a slash")
 	case c.RequireVerifiedIDToken && c.DiscoveryURL == "":
 		return errors.New("RequireVerifiedIDToken needs a DiscoveryURL, whose document has the issuer and the keys")
+	case c.KeysURL != "" && c.DiscoveryURL == "":
+		return errors.New("KeysURL needs a DiscoveryURL, whose document has the issuer")
 	}
 	return oauth.CheckClientAuth(c.Auth, c.ClientSecret != "")
 }

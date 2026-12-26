@@ -3,19 +3,21 @@ package organization
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
 
-// CreateOrganizationInput is the input of CreateOrganization.
-type CreateOrganizationInput struct {
+// CreateInput is the input of [API.Create].
+type CreateInput struct {
 	Name string `json:"name" check:"nonempty" doc:"The name of the organization"`
 	Slug string `json:"slug" check:"nonempty" doc:"The slug of the organization"`
 	// UserID is the creator if the application acts without a session. It is
@@ -36,23 +38,23 @@ type OrganizationResult struct {
 	Metadata map[string]any `json:"metadata,omitzero"`
 }
 
-// CreateOrganizationResult is the output of CreateOrganization.
-type CreateOrganizationResult struct {
+// CreateResult is the output of [API.Create].
+type CreateResult struct {
 	OrganizationResult
 	// Members holds the creator.
 	Members []Member `json:"members"`
 }
 
-// UpdateOrganizationInput is the input of UpdateOrganization.
-type UpdateOrganizationInput struct {
-	Data OrganizationUpdate `json:"data"`
+// UpdateInput is the input of [API.Update].
+type UpdateInput struct {
+	Data Changes `json:"data"`
 	// OrganizationID defaults to the active organization.
 	OrganizationID string `json:"organizationId" check:"optional" doc:"The organization ID. Eg: \"org-id\""`
 }
 
-// OrganizationUpdate holds new values for an organization. Fields that are not
+// Changes holds new values for an organization. Fields that are not
 // set stay as they are.
-type OrganizationUpdate struct {
+type Changes struct {
 	Name     *string           `json:"name" check:"nonempty" doc:"The name of the organization"`
 	Slug     *string           `json:"slug" check:"nonempty" doc:"The slug of the organization"`
 	Logo     opt.Value[string] `json:"logo" doc:"The logo of the organization"`
@@ -61,35 +63,35 @@ type OrganizationUpdate struct {
 	Extra map[string]any `json:",embed"`
 }
 
-// DeleteOrganizationInput is the input of DeleteOrganization.
-type DeleteOrganizationInput struct {
+// DeleteInput is the input of [API.Delete].
+type DeleteInput struct {
 	OrganizationID string `json:"organizationId" doc:"The organization id to delete"`
 }
 
-// SetActiveOrganizationInput is the input of SetActiveOrganization. A null
+// SetActiveInput is the input of [API.SetActive]. A null
 // OrganizationID leaves the active organization. Without any value the current
 // one is confirmed.
-type SetActiveOrganizationInput struct {
+type SetActiveInput struct {
 	OrganizationID   opt.Value[string] `json:"organizationId" doc:"The organization id to set as active. It can be null to unset the active organization. Eg: \"org-id\""`
 	OrganizationSlug string            `json:"organizationSlug" check:"optional" doc:"The organization slug to set as active. It can be null to unset the active organization if organizationId is not provided. Eg: \"org-slug\""`
 }
 
-// GetOrganizationInput is the input of GetOrganization. The slug wins over the
+// GetInput is the input of [API.Get]. The slug wins over the
 // id, and the default is the active organization.
-type GetOrganizationInput struct {
+type GetInput struct {
 	OrganizationID   string `query:"organizationId" check:"optional" doc:"The organization id to get"`
 	OrganizationSlug string `query:"organizationSlug" check:"optional" doc:"The organization slug to get"`
 }
 
-// GetFullOrganizationInput is the input of GetFullOrganization.
-type GetFullOrganizationInput struct {
+// GetFullInput is the input of [API.GetFull].
+type GetFullInput struct {
 	OrganizationID   string `query:"organizationId" check:"optional" doc:"The organization id to get"`
 	OrganizationSlug string `query:"organizationSlug" check:"optional" doc:"The organization slug to get"`
-	// MembersLimit is a number or its text. The default is 100.
-	MembersLimit any `query:"membersLimit" check:"type=number|string,optional" doc:"The limit of members to get. By default, it uses the membershipLimit option."`
+	// MembersLimit is 100 by default.
+	MembersLimit bind.Number `query:"membersLimit" check:"type=number|string,optional" doc:"The limit of members to get. By default, it uses the membershipLimit option."`
 }
 
-// FullOrganization is the output of GetFullOrganization.
+// FullOrganization is the output of [API.GetFull].
 type FullOrganization struct {
 	Organization
 	Members []MemberWithUser `json:"members"`
@@ -99,8 +101,8 @@ type FullOrganization struct {
 	Teams []Team `json:"teams,omitzero"`
 }
 
-// CheckOrganizationSlugInput is the input of CheckOrganizationSlug.
-type CheckOrganizationSlugInput struct {
+// CheckSlugInput is the input of [API.CheckSlug].
+type CheckSlugInput struct {
 	Slug string `json:"slug" doc:"The organization slug to check. Eg: \"my-org\""`
 }
 
@@ -108,35 +110,35 @@ func (p *Plugin) organizationEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
 	session := []betterauth.Middleware{betterauth.NeedSession}
 	extra := p.config.Tables.Organization.Extra
-	p.API.CreateOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Create = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "createOrganization", Methods: post, Path: "/organization/create", Columns: input("", extra, false),
 		Doc: betterauth.Doc{Description: "Create an organization"},
 	}, p.createOrganization)
-	p.API.UpdateOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Update = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "updateOrganization", Methods: post, Path: "/organization/update", NeedsHeader: true, Columns: input("data", extra, true),
 		Doc: betterauth.Doc{Description: "Update an organization"},
 	}, p.updateOrganization)
-	p.API.DeleteOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Delete = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "deleteOrganization", Methods: post, Path: "/organization/delete", NeedsHeader: true,
 		Doc: betterauth.Doc{Description: "Delete an organization"},
 	}, p.deleteOrganization)
-	p.API.SetActiveOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.SetActive = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "setActiveOrganization", Methods: post, Path: "/organization/set-active", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Set the active organization"},
 	}, p.setActiveOrganization)
-	p.API.GetOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.Get = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getOrganization", Methods: get, Path: "/organization/get-organization", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Get the organization metadata"},
 	}, p.getOrganization)
-	p.API.GetFullOrganization = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.GetFull = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "getFullOrganization", Methods: get, Path: "/organization/get-full-organization", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "Get the full organization"},
 	}, p.getFullOrganization)
-	p.API.ListOrganizations = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.List = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listOrganizations", Methods: get, Path: "/organization/list", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "List all organizations"},
 	}, p.listOrganizations)
-	p.API.CheckOrganizationSlug = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.CheckSlug = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "checkOrganizationSlug", Methods: post, Path: "/organization/check-slug",
 		Use: []betterauth.Middleware{betterauth.NeedSessionOverHTTP},
 	}, p.checkSlug)
@@ -197,43 +199,43 @@ func trusted(r *betterauth.Request) bool {
 	return r.Session() == nil && r.Trusted()
 }
 
-func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, in *CreateOrganizationInput) (*CreateOrganizationResult, error) {
+func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, in *CreateInput) (CreateResult, error) {
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
 	var user *betterauth.User
 	switch {
 	case session != nil:
 		user = &session.User
 		if err := p.mayCreate(ctx, user); err != nil {
-			return nil, err
+			return CreateResult{}, err
 		}
 	case !trusted(r) || in.UserID == "":
-		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
+		return CreateResult{}, betterauth.StatusError(http.StatusUnauthorized, "")
 	default:
 		if user, err = optional(p.Auth().Users.Get(ctx, in.UserID)); err != nil {
-			return nil, err
+			return CreateResult{}, err
 		} else if user == nil {
-			return nil, betterauth.StatusError(http.StatusUnauthorized, "")
+			return CreateResult{}, betterauth.StatusError(http.StatusUnauthorized, "")
 		}
 	}
 	if err := p.checkOrganizationLimit(ctx, user); err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
 	if taken, err := p.slugTaken(ctx, in.Slug, ""); err != nil {
-		return nil, err
+		return CreateResult{}, err
 	} else if taken {
-		return nil, ErrOrganizationAlreadyExists.WithStatus(http.StatusBadRequest)
+		return CreateResult{}, ErrOrganizationAlreadyExists.WithStatus(http.StatusBadRequest)
 	}
 	extra, err := parseExtra(p.config.Tables.Organization.Extra, in.Extra, true)
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
-	template := &Organization{Name: in.Name, Slug: in.Slug, Logo: in.Logo, Metadata: in.Metadata, CreatedAt: now(), Extra: extra}
+	template := &Organization{Name: in.Name, Slug: in.Slug, Logo: in.Logo, Metadata: in.Metadata, CreatedAt: js.Now(), Extra: extra}
 	err = p.before(ctx, &OrganizationEvent{Organization: template, User: user}, func(h *Hooks) Hook[OrganizationEvent] { return h.BeforeCreateOrganization })
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
 
 	var o *Organization
@@ -250,7 +252,7 @@ func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, 
 		}
 		m = creator
 		active := db.Patch{activeOrganization: o.ID}
-		if p.config.Teams.Enabled && !p.config.Teams.NoDefaultTeam {
+		if p.config.Teams.Enabled && !p.config.Teams.DisableDefaultTeam {
 			team, err := p.createDefaultTeam(ctx, o, user)
 			if err != nil {
 				return err
@@ -267,14 +269,14 @@ func (p *Plugin) createOrganization(ctx context.Context, r *betterauth.Request, 
 	if errors.Is(err, db.ErrUnique) {
 		// Somebody else was faster, unless it is about an additional column.
 		if taken, lookup := p.slugTaken(ctx, template.Slug, ""); lookup == nil && taken {
-			return nil, ErrOrganizationAlreadyExists.WithStatus(http.StatusBadRequest)
+			return CreateResult{}, ErrOrganizationAlreadyExists.WithStatus(http.StatusBadRequest)
 		}
 	}
 	if err != nil {
-		return nil, err
+		return CreateResult{}, err
 	}
-	return &CreateOrganizationResult{
-		OrganizationResult: *p.result(o), Members: []Member{*p.public(m, memberExtra)},
+	return CreateResult{
+		OrganizationResult: p.result(o), Members: []Member{*p.public(m, memberExtra)},
 	}, nil
 }
 
@@ -293,23 +295,21 @@ func (p *Plugin) mayCreate(ctx context.Context, u *betterauth.User) error {
 }
 
 func (p *Plugin) checkOrganizationLimit(ctx context.Context, u *betterauth.User) error {
-	var reached bool
-	if f := p.config.OrganizationLimitReached; f != nil {
+	limit := p.config.MaxOrganizations
+	if f := p.config.MaxOrganizationsFunc; f != nil {
 		var err error
-		if reached, err = f(ctx, u); err != nil {
+		if limit, err = f(ctx, u); err != nil {
 			return err
 		}
-	} else if limit := p.config.MaxOrganizations; limit > 0 {
-		n, err := p.Auth().DB().Count[Member](ctx, db.Eq("userId", u.ID))
-		if err != nil {
-			return err
-		}
-		reached = n >= limit
 	}
-	if reached {
+	if limit < 0 {
+		return nil
+	}
+	n, err := p.Auth().DB().Count[Member](ctx, db.Eq("userId", u.ID))
+	if err == nil && reached(limit, n) {
 		return ErrTooManyOrganizations.WithStatus(http.StatusForbidden)
 	}
-	return nil
+	return err
 }
 
 // slugTaken reports whether an organization other than except has the slug.
@@ -319,7 +319,7 @@ func (p *Plugin) slugTaken(ctx context.Context, slug, except string) (bool, erro
 }
 
 func (p *Plugin) addCreator(ctx context.Context, o *Organization, u *betterauth.User) (*Member, error) {
-	m := &Member{OrganizationID: o.ID, UserID: u.ID, Role: p.config.CreatorRole, CreatedAt: now()}
+	m := &Member{OrganizationID: o.ID, UserID: u.ID, Role: p.config.CreatorRole, CreatedAt: js.Now()}
 	e := &MemberEvent{Member: m, User: u, Organization: o}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[MemberEvent] { return h.BeforeAddMember }); err != nil {
 		return nil, err
@@ -331,19 +331,19 @@ func (p *Plugin) addCreator(ctx context.Context, o *Organization, u *betterauth.
 }
 
 // result returns the form in which a changed organization is shown.
-func (p *Plugin) result(o *Organization) *OrganizationResult {
-	return &OrganizationResult{Organization: *p.public(o, organizationExtra), Metadata: o.Metadata}
+func (p *Plugin) result(o *Organization) OrganizationResult {
+	return OrganizationResult{Organization: *p.public(o, organizationExtra), Metadata: o.Metadata}
 }
 
-func (p *Plugin) checkSlug(ctx context.Context, _ *betterauth.Request, in *CheckOrganizationSlugInput) (*betterauth.StatusResult, error) {
+func (p *Plugin) checkSlug(ctx context.Context, _ *betterauth.Request, in *CheckSlugInput) (betterauth.StatusResult, error) {
 	taken, err := p.slugTaken(ctx, in.Slug, "")
 	if err != nil {
-		return nil, err
+		return betterauth.StatusResult{}, err
 	}
 	if taken {
-		return nil, ErrSlugTaken.WithStatus(http.StatusBadRequest)
+		return betterauth.StatusResult{}, ErrSlugTaken.WithStatus(http.StatusBadRequest)
 	}
-	return &betterauth.StatusResult{Status: true}, nil
+	return betterauth.StatusResult{Status: true}, nil
 }
 
 // orActive returns id or, if it is empty, the active organization.
@@ -354,58 +354,58 @@ func orActive(r *betterauth.Request, id string) string {
 	return id
 }
 
-func (p *Plugin) updateOrganization(ctx context.Context, r *betterauth.Request, in *UpdateOrganizationInput) (*OrganizationResult, error) {
+func (p *Plugin) updateOrganization(ctx context.Context, r *betterauth.Request, in *UpdateInput) (OrganizationResult, error) {
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return OrganizationResult{}, err
 	}
 	if session == nil {
-		return nil, betterauth.StatusError(http.StatusUnauthorized, "User not found")
+		return OrganizationResult{}, betterauth.StatusError(http.StatusUnauthorized, "User not found")
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrOrganizationNotFound.WithStatus(http.StatusBadRequest)
+		return OrganizationResult{}, ErrOrganizationNotFound.WithStatus(http.StatusBadRequest)
 	}
 	m, err := p.member(ctx, id, session.User.ID, ErrUserNotMember.WithStatus(http.StatusBadRequest))
 	if err != nil {
-		return nil, err
+		return OrganizationResult{}, err
 	}
-	if err := p.require(ctx, m, CanUpdateOrganization, ErrNotAllowedToUpdateOrganization.WithStatus(http.StatusForbidden)); err != nil {
-		return nil, err
+	if err := p.require(ctx, m, Update, ErrNotAllowedToUpdateOrganization.WithStatus(http.StatusForbidden)); err != nil {
+		return OrganizationResult{}, err
 	}
 	update := in.Data
 	if update.Slug != nil {
 		if taken, err := p.slugTaken(ctx, *update.Slug, id); err != nil {
-			return nil, err
+			return OrganizationResult{}, err
 		} else if taken {
-			return nil, ErrSlugTaken.WithStatus(http.StatusBadRequest)
+			return OrganizationResult{}, ErrSlugTaken.WithStatus(http.StatusBadRequest)
 		}
 	}
 	extra, err := parseExtra(p.config.Tables.Organization.Extra, update.Extra, false)
 	if err != nil {
-		return nil, err
+		return OrganizationResult{}, err
 	}
 	update.Extra = extra
 	err = p.before(ctx, &OrganizationUpdateEvent{OrganizationID: id, Update: &update, User: &session.User, Member: m},
 		func(h *Hooks) Hook[OrganizationUpdateEvent] { return h.BeforeUpdateOrganization })
 	if err != nil {
-		return nil, err
+		return OrganizationResult{}, err
 	}
 	o, err := p.storeUpdate(ctx, id, &update)
 	if errors.Is(err, db.ErrUnique) && update.Slug != nil {
-		return nil, ErrSlugTaken.WithStatus(http.StatusBadRequest)
+		return OrganizationResult{}, ErrSlugTaken.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
-		return nil, err
+		return OrganizationResult{}, err
 	}
 	err = p.after(ctx, &OrganizationEvent{Organization: o, User: &session.User, Member: m}, func(h *Hooks) Hook[OrganizationEvent] { return h.AfterUpdateOrganization })
 	if err != nil {
-		return nil, err
+		return OrganizationResult{}, err
 	}
 	return p.result(o), nil
 }
 
-func (p *Plugin) storeUpdate(ctx context.Context, id string, u *OrganizationUpdate) (*Organization, error) {
+func (p *Plugin) storeUpdate(ctx context.Context, id string, u *Changes) (*Organization, error) {
 	set := patch(u.Extra, db.Patch{})
 	if u.Name != nil {
 		set["name"] = *u.Name
@@ -429,35 +429,35 @@ func (p *Plugin) storeUpdate(ctx context.Context, id string, u *OrganizationUpda
 	return o, err
 }
 
-func (p *Plugin) deleteOrganization(ctx context.Context, r *betterauth.Request, in *DeleteOrganizationInput) (*Organization, error) {
+func (p *Plugin) deleteOrganization(ctx context.Context, r *betterauth.Request, in *DeleteInput) (Organization, error) {
 	if p.config.DisableDeletion {
-		return nil, ErrDeletionDisabled.WithStatus(http.StatusNotFound)
+		return Organization{}, ErrDeletionDisabled.WithStatus(http.StatusNotFound)
 	}
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return Organization{}, err
 	}
 	if session == nil {
-		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
+		return Organization{}, betterauth.StatusError(http.StatusUnauthorized, "")
 	}
 	id := in.OrganizationID
 	if id == "" {
-		return nil, ErrOrganizationNotFound.WithStatus(http.StatusBadRequest)
+		return Organization{}, ErrOrganizationNotFound.WithStatus(http.StatusBadRequest)
 	}
 	m, err := p.member(ctx, id, session.User.ID, ErrUserNotMember.WithStatus(http.StatusBadRequest))
 	if err != nil {
-		return nil, err
+		return Organization{}, err
 	}
-	if err := p.require(ctx, m, CanDeleteOrganization, ErrNotAllowedToDeleteOrganization.WithStatus(http.StatusForbidden)); err != nil {
-		return nil, err
+	if err := p.require(ctx, m, Delete, ErrNotAllowedToDeleteOrganization.WithStatus(http.StatusForbidden)); err != nil {
+		return Organization{}, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
 	if err != nil {
-		return nil, err
+		return Organization{}, err
 	}
 	e := &OrganizationEvent{Organization: o, User: &session.User}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[OrganizationEvent] { return h.BeforeDeleteOrganization }); err != nil {
-		return nil, err
+		return Organization{}, err
 	}
 	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		if err := p.deleteRows(ctx, id); err != nil {
@@ -470,12 +470,12 @@ func (p *Plugin) deleteOrganization(ctx context.Context, r *betterauth.Request, 
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return Organization{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[OrganizationEvent] { return h.AfterDeleteOrganization }); err != nil {
-		return nil, err
+		return Organization{}, err
 	}
-	return p.public(o, organizationExtra), nil
+	return *p.public(o, organizationExtra), nil
 }
 
 // deleteRows removes an organization with everything that belongs to it. SQL
@@ -553,12 +553,12 @@ func (p *Plugin) selected(ctx context.Context, r *betterauth.Request, slug, id s
 	return o, m, nil
 }
 
-func (p *Plugin) getOrganization(ctx context.Context, r *betterauth.Request, in *GetOrganizationInput) (*Organization, error) {
+func (p *Plugin) getOrganization(ctx context.Context, r *betterauth.Request, in *GetInput) (*Organization, error) {
 	o, _, err := p.selected(ctx, r, in.OrganizationSlug, in.OrganizationID)
 	return p.public(o, organizationExtra), err
 }
 
-func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request, in *GetFullOrganizationInput) (*FullOrganization, error) {
+func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request, in *GetFullInput) (*FullOrganization, error) {
 	o, m, err := p.selected(ctx, r, in.OrganizationSlug, in.OrganizationID)
 	if o == nil || err != nil {
 		return nil, err
@@ -569,7 +569,11 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		query := []db.Query{of}
-		if limit := positive(in.MembersLimit); limit > 0 {
+		limit := int(in.MembersLimit)
+		if n := js.ParseInt(r.Query.Get("membersLimit")); limit == 0 && n > 0 && n <= math.MaxInt32 {
+			limit = int(n) // clients may rely on "10 members" being 10
+		}
+		if limit > 0 {
 			query = append(query, db.Limit(limit))
 		}
 		members, err := p.Auth().DB().Find[Member](ctx, query...)
@@ -581,7 +585,7 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 	})
 	g.Go(func() error {
 		out.Invitations = []Invitation{}
-		visible, err := p.Can(ctx, m, CanInvite)
+		visible, err := p.allows(ctx, m, InvitationCreate)
 		if !visible || err != nil {
 			return err
 		}
@@ -599,23 +603,6 @@ func (p *Plugin) getFullOrganization(ctx context.Context, r *betterauth.Request,
 		return nil, err
 	}
 	return out, nil
-}
-
-// positive reads a number that may have come as text, or returns 0.
-func positive(v any) int {
-	var n float64
-	switch v := v.(type) {
-	case string:
-		n = js.ParseInt(v)
-	case float64:
-		n = v
-	case int:
-		n = float64(v)
-	}
-	if n >= 1 && n <= 1<<31 {
-		return int(n)
-	}
-	return 0
 }
 
 // withUsers loads the users of members with one query. Members whose user is
@@ -645,7 +632,7 @@ func (p *Plugin) withUsers(ctx context.Context, members []Member) ([]MemberWithU
 	return out, nil
 }
 
-func (p *Plugin) setActiveOrganization(ctx context.Context, r *betterauth.Request, in *SetActiveOrganizationInput) (*Organization, error) {
+func (p *Plugin) setActiveOrganization(ctx context.Context, r *betterauth.Request, in *SetActiveInput) (*Organization, error) {
 	session := r.Session()
 	current := ActiveOrganizationID(&session.Session)
 	if in.OrganizationID.IsNull() {

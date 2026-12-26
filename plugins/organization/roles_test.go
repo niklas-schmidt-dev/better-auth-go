@@ -23,14 +23,14 @@ type dynamicApp struct {
 func startDynamic(t *testing.T, change func(*organization.Config), configure ...func(*betterauth.Config)) *dynamicApp {
 	t.Helper()
 	everything := access.Statements{"project": {"create", "read", "update", "delete"}, "sales": {"create", "read", "update", "delete"}}
-	control := access.New(organization.DefaultControl, everything)
+	control := access.New(organization.Statements(), everything)
 	c := organization.Config{
 		Control:      control,
 		DynamicRoles: organization.DynamicRoles{Enabled: true},
 		Roles: access.Roles{
 			"owner":  control.MustRole(control),
-			"admin":  control.MustRole(organization.AdminRole, access.Statements{"project": {"create", "read", "delete", "update"}, "sales": {"create", "read"}}),
-			"member": control.MustRole(organization.MemberRole, access.Statements{"project": {"read"}, "sales": {"read"}}),
+			"admin":  control.MustRole(organization.AdminRole(), access.Statements{"project": {"create", "read", "delete", "update"}, "sales": {"create", "read"}}),
+			"member": control.MustRole(organization.MemberRole(), access.Statements{"project": {"read"}, "sales": {"read"}}),
 		},
 	}
 	if change != nil {
@@ -46,7 +46,7 @@ func startDynamic(t *testing.T, change func(*organization.Config), configure ...
 
 func (a *dynamicApp) role(t testing.TB, name string, permission access.Statements) *organization.DynamicRole {
 	t.Helper()
-	return &call(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: name, Permission: permission}).RoleData
+	return new(call(t, a.org.API.CreateRole, a.owner, organization.CreateRoleInput{Role: name, Permission: permission}).RoleData)
 }
 
 func (a *dynamicApp) give(t testing.TB, roles ...string) {
@@ -54,8 +54,8 @@ func (a *dynamicApp) give(t testing.TB, roles ...string) {
 	call(t, a.org.API.UpdateMemberRole, a.owner, organization.UpdateMemberRoleInput{MemberID: a.memberID, Role: roles})
 }
 
-func may(resource, action string) organization.PermissionCheck {
-	return organization.Permissions(access.Statements{resource: {action}})
+func may(resource, action string) access.Requested {
+	return access.Request(access.Statements{resource: {action}})
 }
 
 func TestDynamicRoles(t *testing.T) {
@@ -95,21 +95,21 @@ func TestDynamicRoles(t *testing.T) {
 	t.Run("update", func(t *testing.T) {
 		role := a.role(t, "update-role", create)
 		more := access.Statements{"project": {"create", "delete"}}
-		got := call(t, a.org.API.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{Permission: more}})
+		got := call(t, a.org.API.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleChanges{Permission: more}})
 		if got.RoleData.Name != role.Name || !reflect.DeepEqual(got.RoleData.Permission, more) {
 			t.Errorf("updated %+v", got)
 		}
-		got = call(t, a.org.API.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleNamed(role.Name), Data: organization.RoleUpdate{RoleName: "Updated"}})
+		got = call(t, a.org.API.UpdateRole, a.owner, organization.UpdateRoleInput{RoleRef: organization.RoleNamed(role.Name), Data: organization.RoleChanges{RoleName: "Updated"}})
 		stored := call(t, a.org.API.GetRole, a.owner, organization.GetRoleInput{RoleRef: organization.RoleNamed("updated")})
 		if got.RoleData.Name != "updated" || stored.ID != role.ID || !reflect.DeepEqual(stored.Permission, more) {
 			t.Errorf("updated %+v, stored %+v", got, stored)
 		}
-		refused(t, a.org.API.UpdateRole, a.member, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: "hijacked", Permission: access.Statements{"ac": {"create"}}}},
+		refused(t, a.org.API.UpdateRole, a.member, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleChanges{RoleName: "hijacked", Permission: access.Statements{"ac": {"create"}}}},
 			http.StatusForbidden, organization.ErrNotAllowedToUpdateRole)
 		if stored := a.first[organization.DynamicRole](t, db.Eq("id", role.ID)); stored.Name != "updated" || !reflect.DeepEqual(stored.Permission, more) {
 			t.Errorf("stored %+v", stored)
 		}
-		call(t, a.org.API.UpdateRole, a.admin, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: "by-admin"}})
+		call(t, a.org.API.UpdateRole, a.admin, organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleChanges{RoleName: "by-admin"}})
 	})
 	t.Run("delete", func(t *testing.T) {
 		byID, byName := a.role(t, "by-id", create), a.role(t, "by-name", create)
@@ -179,7 +179,7 @@ func TestCreateRoleRefused(t *testing.T) {
 		refused(t, a.org.API.CreateRole, a.owner, in(name, read), http.StatusBadRequest, organization.ErrRoleNameTaken)
 	}
 	rename := func(name string) organization.UpdateRoleInput {
-		return organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleUpdate{RoleName: name}}
+		return organization.UpdateRoleInput{RoleRef: organization.RoleWithID(role.ID), Data: organization.RoleChanges{RoleName: name}}
 	}
 	refused(t, a.org.API.UpdateRole, a.owner, rename("padded,owner"), http.StatusBadRequest, organization.ErrInvalidRoleName)
 	refused(t, a.org.API.UpdateRole, a.owner, rename(" owner "), http.StatusBadRequest, organization.ErrRoleNameTaken)
@@ -192,7 +192,7 @@ func TestDynamicRoleLimit(t *testing.T) {
 	t.Parallel()
 	for name, limit := range map[string]organization.DynamicRoles{
 		"number":   {Enabled: true, Max: 1},
-		"function": {Enabled: true, Limit: func(context.Context, string) (int, error) { return 1, nil }},
+		"function": {Enabled: true, MaxFunc: func(context.Context, string) (int, error) { return 1, nil }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -213,15 +213,15 @@ func TestDynamicRoleLimit(t *testing.T) {
 func TestDynamicRoleMerge(t *testing.T) {
 	t.Parallel()
 	const createSales, deleteSales access.Permission = "sales:create", "sales:delete"
-	a := start(t, organization.Config{Control: access.New(organization.DefaultControl, createSales, deleteSales), DynamicRoles: organization.DynamicRoles{Enabled: true}})
+	a := start(t, organization.Config{Control: access.New(organization.Statements(), createSales, deleteSales), DynamicRoles: organization.DynamicRoles{Enabled: true}})
 	o := a.create(t, a.owner, "acme")
 	for _, permission := range []access.Statements{access.Of(createSales, deleteSales), {"organization": {"update"}}} {
 		role := a.insert(t, &organization.DynamicRole{OrganizationID: o.ID, Name: "owner", Permission: permission})
 		_, sales := permission["sales"]
-		if a.can(t, a.owner, organization.Permissions(deleteSales)) != sales {
+		if a.can(t, a.owner, access.Request(deleteSales)) != sales {
 			t.Error("the permissions of the database do not count")
 		}
-		if !a.can(t, a.owner, organization.Permissions(organization.CanDeleteOrganization)) || !a.can(t, a.owner, organization.Permissions(organization.CanUpdateOrganization)) {
+		if !a.can(t, a.owner, access.Request(organization.Delete)) || !a.can(t, a.owner, access.Request(organization.Update)) {
 			t.Error("the permissions of the configuration are gone")
 		}
 		if _, err := a.DB().Delete[organization.DynamicRole](t.Context(), db.Eq("id", role.ID)); err != nil {

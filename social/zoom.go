@@ -15,10 +15,10 @@ func Zoom(c ZoomConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "zoom",
 		name: "Zoom",
-		endpoints: Endpoints{
-			Authorization: "https://zoom.us/oauth/authorize",
-			Token:         "https://zoom.us/oauth/token",
-			UserInfo:      "https://api.zoom.us/v2/users/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://zoom.us/oauth/authorize",
+			TokenURL:         "https://zoom.us/oauth/token",
+			UserInfoURL:      "https://api.zoom.us/v2/users/me",
 		},
 		features: pkce | noScopes,
 		prepare: func(req *oauth.AuthorizationRequest, _ *oauth.AuthorizationOptions) {

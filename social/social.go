@@ -48,8 +48,9 @@ type Config struct {
 	Prompt string
 	// RedirectURI replaces the callback URL of the auth server.
 	RedirectURI string
-	// Endpoints replaces provider URLs, for sandboxes and tests.
-	Endpoints Endpoints
+	// Endpoints replaces URLs of the provider, for sandboxes and tests. Empty ones
+	// keep their default. EndSessionURL has no effect.
+	oauth.Endpoints
 
 	// MapProfile changes the profile before it becomes a user. Profile.Raw is
 	// the provider's response, and values for additional user columns go into
@@ -82,15 +83,6 @@ type Config struct {
 	// HTTPClient sends the requests to the provider. The default is that of the
 	// server, or one with a timeout of ten seconds without a server.
 	HTTPClient *http.Client
-}
-
-// Endpoints are the URLs of a provider. Empty fields keep the default.
-type Endpoints struct {
-	Authorization string
-	Token         string
-	UserInfo      string
-	// Keys is the JSON Web Key Set for ID tokens.
-	Keys string
 }
 
 func (c *Config) clientIDs() []string {

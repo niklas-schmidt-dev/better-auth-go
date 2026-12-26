@@ -24,12 +24,12 @@ type jsonKey struct{}
 // answerJSON makes redirectTo answer with JSON whatever the browser accepts.
 func answerJSON(r *betterauth.Request) { r.SetValue(jsonKey{}, true) }
 
-func redirectTo(r *betterauth.Request, url string) (*RedirectResult, error) {
+func redirectTo(r *betterauth.Request, url string) (RedirectResult, error) {
 	forced, _ := r.Value(jsonKey{}).(bool)
 	if forced || r.HTTP != nil && netx.IsBrowserFetch(r.HTTP.Header) || strings.Contains(r.Header.Get("Accept"), "application/json") {
-		return &RedirectResult{Redirect: true, URL: url}, nil
+		return RedirectResult{Redirect: true, URL: url}, nil
 	}
-	return nil, betterauth.Redirect(url)
+	return RedirectResult{}, betterauth.Redirect(url)
 }
 
 // isNavigation reports whether a browser shows the response to the user.
@@ -59,7 +59,7 @@ func errorURL(target, code, description string, state *string, issuer string, fr
 
 // errorPage is where errors go that must not reach the client, because nobody
 // knows whether the redirect URI is the client's.
-func (p *Plugin) errorPage(r *betterauth.Request, code, description string) (*RedirectResult, error) {
+func (p *Plugin) errorPage(r *betterauth.Request, code, description string) (RedirectResult, error) {
 	target := p.Auth().Config().OnError.URL
 	if target == "" {
 		target = baseURL(r) + "/error"
@@ -69,7 +69,7 @@ func (p *Plugin) errorPage(r *betterauth.Request, code, description string) (*Re
 
 // allowsTransport applies the rule that redirects use HTTPS. Native clients may
 // use HTTP on the loopback interface (RFC 8252 §7.3).
-func (p *Plugin) allowsTransport(uri string, webClient bool) bool {
+func (p *Plugin) allowsTransport(ctx context.Context, uri string, webClient bool) bool {
 	u, err := netx.ParseURL(uri)
 	switch {
 	case err != nil:
@@ -77,11 +77,18 @@ func (p *Plugin) allowsTransport(uri string, webClient bool) bool {
 	case u.Scheme != "http", !webClient && netx.IsLoopbackHost(u.Host()):
 		return true
 	}
-	return p.allowsHTTP(u)
+	return p.allowsHTTP(ctx, u)
 }
 
-func (p *Plugin) allowsHTTP(u *netx.URL) bool {
-	return p.config.AllowHTTPRedirect != nil && u.Username == "" && u.Password == "" && p.config.AllowHTTPRedirect(u)
+func (p *Plugin) allowsHTTP(ctx context.Context, u *netx.URL) bool {
+	if p.config.AllowHTTPRedirect == nil || u.Username != "" || u.Password != "" {
+		return false
+	}
+	ok, err := p.config.AllowHTTPRedirect(ctx, u)
+	if err != nil {
+		p.Auth().Logger().ErrorContext(ctx, "AllowHTTPRedirect failed, so the redirect URI is refused", "error", err)
+	}
+	return ok && err == nil
 }
 
 // registered reports whether a redirect URI is one of the client's: equal, except
@@ -132,7 +139,7 @@ func safeRedirect(uri string) bool {
 // checkRedirect decides whether the authorization response may go to a URI whose
 // transport is allowed.
 func (p *Plugin) checkRedirect(ctx context.Context, c *Client, uri string) bool {
-	matches := registered(c.RedirectURIs, uri, text(c.ApplicationType) == appWeb)
+	matches := registered(c.RedirectURIs, uri, text(c.ApplicationType) == ApplicationWeb)
 	if p.config.CheckRedirect == nil {
 		return matches
 	}
@@ -154,7 +161,7 @@ func (p *Plugin) trustedRedirect(ctx context.Context, clientID, uri string) stri
 		return ""
 	}
 	c, err := p.Client(ctx, clientID)
-	if err != nil || c == nil || is(c.Disabled) || !p.allowsTransport(uri, text(c.ApplicationType) == appWeb) || !p.checkRedirect(ctx, c, uri) {
+	if err != nil || c == nil || is(c.Disabled) || !p.allowsTransport(ctx, uri, text(c.ApplicationType) == ApplicationWeb) || !p.checkRedirect(ctx, c, uri) {
 		return ""
 	}
 	return uri

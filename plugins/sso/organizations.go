@@ -101,7 +101,7 @@ func (p *Plugin) managedOrganizations(ctx context.Context, userID string) ([]str
 
 // joinOrganization makes the user of a sign-in a member of the organization of
 // the provider.
-func (p *Plugin) joinOrganization(ctx context.Context, in *Provisioning) error {
+func (p *Plugin) joinOrganization(ctx context.Context, in Provisioning) error {
 	c := &p.config.Organizations
 	if c.Disabled || !p.organizations || in.Provider.OrganizationID == nil || *in.Provider.OrganizationID == "" {
 		return nil
@@ -158,7 +158,7 @@ func (p *Plugin) joinByDomain(ctx context.Context, r *betterauth.Request) error 
 			return nil
 		}
 	}
-	return p.joinOrganization(ctx, &Provisioning{User: user, UserInfo: map[string]any{}, Provider: provider})
+	return p.joinOrganization(ctx, Provisioning{User: user, UserInfo: map[string]any{}, Provider: provider})
 }
 
 // byDomain returns the providers that are responsible for a domain.
@@ -197,15 +197,14 @@ func (p *Plugin) byDomain(ctx context.Context, domain string, where ...db.Query)
 }
 
 // provision runs the callbacks after a sign-in.
-func (p *Plugin) provision(ctx context.Context, in *Provisioning, created bool, attributes map[string]any) error {
+func (p *Plugin) provision(ctx context.Context, in Provisioning, created bool, attributes map[string]any) error {
 	if p.config.ProvisionUser != nil && (created || p.config.ProvisionOnEverySignIn) {
 		if err := p.config.ProvisionUser(ctx, in); err != nil {
 			return err
 		}
 	}
-	c := *in
 	if attributes != nil {
-		c.UserInfo = attributes
+		in.UserInfo = attributes
 	}
-	return p.joinOrganization(ctx, &c)
+	return p.joinOrganization(ctx, in)
 }

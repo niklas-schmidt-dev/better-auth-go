@@ -25,10 +25,10 @@ func PayPal(c PayPalConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "paypal",
 		name: "PayPal",
-		endpoints: Endpoints{
-			Authorization: web + "/signin/authorize",
-			Token:         api + "/v1/oauth2/token",
-			UserInfo:      api + "/v1/identity/oauth2/userinfo?schema=paypalv1.1",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: web + "/signin/authorize",
+			TokenURL:         api + "/v1/oauth2/token",
+			UserInfoURL:      api + "/v1/identity/oauth2/userinfo?schema=paypalv1.1",
 		},
 		features: pkce | prompt | noScopes | needsSecret,
 		auth:     oauth.AuthBasic,

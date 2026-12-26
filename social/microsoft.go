@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -49,10 +50,10 @@ func Microsoft(c MicrosoftConfig) oauth.Provider {
 	s := spec{
 		id:   "microsoft",
 		name: "Microsoft EntraID",
-		endpoints: Endpoints{
-			Authorization: base + "/oauth2/v2.0/authorize",
-			Token:         base + "/oauth2/v2.0/token",
-			Keys:          base + "/discovery/v2.0/keys",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: base + "/oauth2/v2.0/authorize",
+			TokenURL:         base + "/oauth2/v2.0/token",
+			KeysURL:          base + "/discovery/v2.0/keys",
 		},
 		scopes:   []string{"openid", "profile", "email", "User.Read", "offline_access"},
 		features: pkce | loginHint | prompt,
@@ -63,7 +64,7 @@ func Microsoft(c MicrosoftConfig) oauth.Provider {
 		// A refreshed token is limited to the scopes of the refresh request.
 		refresh: func(ctx context.Context, p *provider, refreshToken string) (*oauth.Tokens, error) {
 			scope := strings.Join(p.scopesFor(nil), " ")
-			return p.client.Refresh(ctx, refreshToken, &oauth.TokenOptions{Params: oauth.NewParams("scope", scope)})
+			return p.client.Refresh(ctx, refreshToken, &oauth.TokenOptions{Params: netx.Params("scope", scope)})
 		},
 		idToken: &oauth.IDTokenRules{
 			Algorithms: []jose.Algorithm{jose.RS256},

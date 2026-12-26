@@ -41,7 +41,7 @@ func Example() {
 
 // A user directory that already knows everybody decides who signs in as whom.
 func ExampleConfig_resolveUser() {
-	_ = sso.Config{ResolveUser: func(ctx context.Context, id *sso.Identity) (sso.Resolution, error) {
+	_ = sso.Config{ResolveUser: func(ctx context.Context, id sso.Identity) (sso.Resolution, error) {
 		userID, err := findEmployee(ctx, id.ProviderID, id.Account.AccountID)
 		if err != nil {
 			return sso.Resolution{}, err

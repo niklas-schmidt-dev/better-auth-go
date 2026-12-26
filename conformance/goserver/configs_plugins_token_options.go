@@ -7,6 +7,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/bearer"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/deviceauthorization"
@@ -60,7 +61,7 @@ func init() {
 	})
 	register("siwe-email", func(env *Environment) betterauth.Config {
 		c := siweConfig(env)
-		c.RequireEmail, c.EmailDomain, c.ENSLookup = true, "wallets.example.com", nil
+		c.RequireEmail, c.EmailDomain, c.LookupENS = true, "wallets.example.com", nil
 		return withPlugins(env, siwe.New(c))
 	})
 	register("device-authorization-codes", func(env *Environment) betterauth.Config {
@@ -76,16 +77,16 @@ func genericOAuthOptions(env *Environment) betterauth.Config {
 	return withPlugins(env, genericoauth.New(genericoauth.Config{Providers: []genericoauth.ProviderConfig{
 		{
 			ID: "portal", Name: "Portal", ClientID: "client", ClientSecret: "secret", DiscoveryURL: discovery,
-			AllowIDPInitiated: true, RequireEmailVerified: true, AccessTokenExpiresIn: time.Minute,
-			RefreshParams: func(ctx context.Context) (oauth.Params, error) {
+			AllowIDPInitiated: true, RequireEmailVerification: true, AccessTokenExpiresIn: time.Minute,
+			RefreshParams: func(ctx context.Context) (netx.Query, error) {
 				org := "none"
 				if r, ok := betterauth.RequestFrom(ctx); ok && r.Header.Get("X-Org") != "" {
 					org = r.Header.Get("X-Org")
 				}
-				return oauth.NewParams("audience", org, "grant_type", "password"), nil
+				return netx.Params("audience", org, "grant_type", "password"), nil
 			},
-			TokenHeader: http.Header{"X-Staging": {"token"}}, TokenParams: oauth.NewParams("extra", "1", "code", "ignored"),
-			AuthorizationParams: oauth.NewParams("audience", "api", "nonce", "ignored", "state", "ignored"),
+			TokenHeader: http.Header{"X-Staging": {"token"}}, TokenParams: netx.Params("extra", "1", "code", "ignored"),
+			AuthorizationParams: netx.Params("audience", "api", "nonce", "ignored", "state", "ignored"),
 		},
 		{
 			ID: "plain", ClientID: "client", ClientSecret: "secret", Auth: oauth.AuthBasic, DisablePKCE: true, DisableImplicitSignUp: true,

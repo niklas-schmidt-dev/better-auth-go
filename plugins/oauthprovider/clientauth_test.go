@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 const wrongSignature = "client assertion signature verification failed"
@@ -203,7 +206,7 @@ func TestAssertionClock(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				e := start(t, func(c *config) { withScopes("read")(c); c.Assertions.ClockTolerance = tc.tolerance })
+				e := start(t, func(c *config) { withScopes("read")(c); c.Assertions.Leeway = tc.tolerance })
 				c := e.client(t, machine("read"), withKeys(t, key))
 				claims := map[string]any{}
 				for name, d := range tc.claims {
@@ -222,7 +225,7 @@ func TestAssertionClock(t *testing.T) {
 	t.Run("replay at the end", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			e := start(t, func(c *config) { withScopes("read")(c); c.Assertions.ClockTolerance = 30 * time.Second })
+			e := start(t, func(c *config) { withScopes("read")(c); c.Assertions.Leeway = 30 * time.Second })
 			c := e.client(t, machine("read"), withKeys(t, key))
 			f := asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", map[string]any{"exp": time.Now().Unix() + 60}), form{"grant_type": "client_credentials"})
 			decodeTokens(t, e.token(t, nil, f))
@@ -235,7 +238,7 @@ func TestAssertionClock(t *testing.T) {
 	t.Run("consume", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			e := start(t, func(c *config) { c.Assertions.ClockTolerance = 30 * time.Second }, options{noUser: true})
+			e := start(t, func(c *config) { c.Assertions.Leeway = 30 * time.Second }, options{noUser: true})
 			now := float64(time.Now().Unix())
 			err := e.p.ConsumeAssertion(t.Context(), "ns", map[string]any{"aud": "a", "exp": now - 31, "jti": "1"}, "a")
 			if err == nil || oauthprovider.ErrorCode(err) != "invalid_client" || !strings.Contains(err.Error(), "client assertion has expired") {
@@ -391,6 +394,24 @@ func TestStrangeClientIDs(t *testing.T) {
 	}
 }
 
+// salted is a hash with a salt, which stands in front of it.
+type salted struct{ n atomic.Int32 }
+
+func (s *salted) Seal(ctx context.Context, keys *secret.Keyring, value string) (string, error) {
+	salt := strconv.Itoa(int(s.n.Add(1)))
+	hash, err := secret.Hashed.Seal(ctx, keys, salt+value)
+	return salt + "." + hash, err
+}
+
+func (*salted) Open(context.Context, *secret.Keyring, string) (string, error) {
+	return "", secret.ErrOneWay
+}
+
+func (*salted) Matches(ctx context.Context, keys *secret.Keyring, sealed, value string) (bool, error) {
+	salt, hash, _ := strings.Cut(sealed, ".")
+	return secret.Hashed.Matches(ctx, keys, hash, salt+value)
+}
+
 func TestSecretStorage(t *testing.T) {
 	t.Parallel()
 	reverse := func(_ context.Context, s string) (string, error) {
@@ -402,24 +423,23 @@ func TestSecretStorage(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		opaque  bool
-		storage oauthprovider.SecretStorage
+		storage secret.Storage
 		stored  func(secret, stored string) bool
 	}{
 		"hashed":   {stored: func(secret, stored string) bool { return len(stored) == 43 && stored != secret }},
-		"own hash": {storage: oauthprovider.SecretStorage{Hash: reverse}, stored: func(_, stored string) bool { return strings.HasPrefix(stored, "r:") }},
-		"salted hash": {storage: oauthprovider.SecretStorage{Hash: reverse, Verify: func(ctx context.Context, secret, stored string) (bool, error) {
-			h, _ := reverse(ctx, secret)
-			return h == stored, nil
-		}}, stored: func(_, stored string) bool { return strings.HasPrefix(stored, "r:") }},
+		"own hash": {storage: secret.HashedBy(reverse), stored: func(_, stored string) bool { return strings.HasPrefix(stored, "r:") }},
+		"salted hash": {storage: &salted{}, stored: func(secret, stored string) bool {
+			return strings.HasPrefix(stored, "1.") && !strings.Contains(stored, secret)
+		}},
 		"encrypted": {opaque: true, stored: func(secret, stored string) bool { return !strings.Contains(stored, secret) }},
-		"own encryption": {opaque: true, storage: oauthprovider.SecretStorage{Encrypt: reverse, Decrypt: func(ctx context.Context, s string) (string, error) {
+		"own encryption": {opaque: true, storage: secret.EncryptedBy(reverse, func(ctx context.Context, s string) (string, error) {
 			s, err := reverse(ctx, strings.TrimPrefix(s, "r:"))
 			return strings.TrimPrefix(s, "r:"), err
-		}}, stored: func(_, stored string) bool { return strings.HasPrefix(stored, "r:") }},
+		}), stored: func(_, stored string) bool { return strings.HasPrefix(stored, "r:") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := start(t, func(c *config) { c.OpaqueTokens, c.Secrets = tc.opaque, tc.storage })
+			e := start(t, func(c *config) { c.OpaqueTokens, c.ClientSecretStorage = tc.opaque, tc.storage })
 			c := e.client(t)
 			row := only[oauthprovider.Client](t, e)
 			if !tc.stored(c.Secret, *row.Secret) {
@@ -445,7 +465,7 @@ func TestSecretStorage(t *testing.T) {
 		e := start(t, func(c *config) {
 			withScopes("read")(c)
 			c.OpaqueTokens = true
-			c.Secrets = oauthprovider.SecretStorage{Encrypt: reverse, Decrypt: func(context.Context, string) (string, error) { return "", errors.New("kms is down") }}
+			c.ClientSecretStorage = secret.EncryptedBy(reverse, func(context.Context, string) (string, error) { return "", errors.New("kms is down") })
 		}, options{server: log.use})
 		c := e.client(t, machine("read"))
 		r := e.token(t, c, form{"grant_type": "client_credentials"}).Want(t, http.StatusInternalServerError)

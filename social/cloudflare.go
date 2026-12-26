@@ -29,11 +29,11 @@ func Cloudflare(c CloudflareConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "cloudflare",
 		name: "Cloudflare",
-		endpoints: Endpoints{
-			Authorization: "https://dash.cloudflare.com/oauth2/auth",
-			Token:         "https://dash.cloudflare.com/oauth2/token",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://dash.cloudflare.com/oauth2/auth",
+			TokenURL:         "https://dash.cloudflare.com/oauth2/token",
 			// The OpenID Connect userinfo endpoint only returns the subject.
-			UserInfo: "https://api.cloudflare.com/client/v4/user",
+			UserInfoURL: "https://api.cloudflare.com/client/v4/user",
 		},
 		scopes:   []string{"user-details.read"},
 		features: pkce | noExtra,

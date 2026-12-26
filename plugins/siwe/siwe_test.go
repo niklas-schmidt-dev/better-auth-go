@@ -125,7 +125,7 @@ func TestNonce(t *testing.T) {
 
 	for _, bad := range []string{"your-secure-random-nonce", "abc1234", strings.Repeat("a", 251), ""} {
 		cfg := config()
-		cfg.Nonce = func(context.Context) (string, error) { return bad, nil }
+		cfg.GenerateNonce = func(context.Context) (string, error) { return bad, nil }
 		newServer(t, cfg).Client().Post(t, "/siwe/nonce", nil).WantError(t, 500, siwe.ErrInvalidNonce)
 	}
 }
@@ -382,9 +382,9 @@ func TestEmail(t *testing.T) {
 		t.Parallel()
 		cfg := required()
 		var srv *betterauthtest.Instance
-		cfg.ENSLookup = func(ctx context.Context, _ string) (*siwe.ENSProfile, error) {
+		cfg.LookupENS = func(ctx context.Context, _ string) (siwe.ENSProfile, error) {
 			now := time.Now()
-			return nil, srv.DB().Insert(ctx, &betterauth.User{Email: "ada@example.com", Name: "racer", CreatedAt: now, UpdatedAt: now})
+			return siwe.ENSProfile{}, srv.DB().Insert(ctx, &betterauth.User{Email: "ada@example.com", Name: "racer", CreatedAt: now, UpdatedAt: now})
 		}
 		srv = newServer(t, cfg)
 		c := srv.Client()
@@ -408,11 +408,11 @@ func (kv noReservations) Increment(ctx context.Context, key string, ttl time.Dur
 func TestENS(t *testing.T) {
 	t.Parallel()
 	cfg := config()
-	cfg.ENSLookup = func(_ context.Context, address string) (*siwe.ENSProfile, error) {
+	cfg.LookupENS = func(_ context.Context, address string) (siwe.ENSProfile, error) {
 		if address != wallet {
-			return nil, errors.New("resolver at 10.0.0.1 is down")
+			return siwe.ENSProfile{}, errors.New("resolver at 10.0.0.1 is down")
 		}
-		return &siwe.ENSProfile{Name: "dead.eth", Avatar: "https://images.test/dead.png"}, nil
+		return siwe.ENSProfile{Name: "dead.eth", Avatar: "https://images.test/dead.png"}, nil
 	}
 	c := newServer(t, cfg).Client()
 	signIn(t, c, nil)
@@ -426,6 +426,30 @@ func TestENS(t *testing.T) {
 }
 
 // A sign-up that fails leaves nothing behind, and says nothing about why.
+// Whoever registers a user with the address of somebody else must not keep a way
+// in when the owner takes over.
+func TestClaimedAddress(t *testing.T) {
+	t.Parallel()
+	cfg := config()
+	cfg.RequireEmail = true
+	srv := newServer(t, cfg)
+	c := srv.Client()
+	signIn(t, c, map[string]any{"email": "ada@example.com"})
+	user := current(t, c)
+	if user.Email != "ada@example.com" || user.EmailVerified {
+		t.Fatalf("user %+v", user)
+	}
+	if _, err := srv.Users.ClaimEmail(t.Context(), &user); err != nil {
+		t.Fatal(err)
+	}
+	if left := wallets(t, srv); len(left) != 0 {
+		t.Errorf("wallets %+v", left)
+	}
+	if res := signIn(t, srv.Client(), map[string]any{"email": "ada@example.com"}); res.User.ID == user.ID {
+		t.Error("the wallet still belongs to the user")
+	}
+}
+
 func TestFailures(t *testing.T) {
 	t.Parallel()
 	internal := errors.New(`relation "account" does not exist`)

@@ -84,7 +84,7 @@ func (p *Plugin) allows(userID string, roles []string, rule access.Rule) bool {
 	if userID != "" && slices.Contains(p.config.AdminUserIDs, userID) {
 		return true
 	}
-	return p.config.Roles.Allow(p.orDefault(roles), rule)
+	return p.config.Roles.Allows(p.orDefault(roles), rule)
 }
 
 func (p *Plugin) orDefault(roles []string) []string {
@@ -133,69 +133,47 @@ func (p *Plugin) parseRoles(v any) ([]string, error) {
 	return roles, nil
 }
 
-// SetRoleInput is the input of SetRole.
+// SetRoleInput is the input of [API.SetRole].
 type SetRoleInput struct {
 	UserID string   `json:"userId" check:"coerce" doc:"The user id"`
 	Role   []string "json:\"role\" check:\"single\" doc:\"The role to set, this can be a string or an array of strings. Eg: `admin` or `[admin, user]`\""
 }
 
-func (p *Plugin) setRole(ctx context.Context, r *betterauth.Request, in *SetRoleInput) (*UserResult, error) {
+func (p *Plugin) setRole(ctx context.Context, r *betterauth.Request, in *SetRoleInput) (UserResult, error) {
 	if err := p.require(r, UserSetRole, ErrNotAllowedToChangeRole); err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	if err := p.checkRoles(in.Role); err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	if _, err := p.user(ctx, in.UserID); err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	u, err := p.change(ctx, in.UserID, db.Patch{"role": strings.Join(in.Role, ",")})
 	if err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
-	return &UserResult{u}, nil
+	return UserResult{u}, nil
 }
 
-// HasPermissionInput is the input of HasPermission.
+// HasPermissionInput is the question of [API.HasPermission]:
+//
+//	admin.HasPermissionInput{UserID: id, Requested: access.Request(admin.UserList)}
 type HasPermissionInput struct {
 	// UserID and Role say whom to check if the call has no session. Role counts
 	// if both are set.
 	UserID string `json:"userId" check:"coerce,optional" doc:"The user id. Eg: \"user-id\""`
 	Role   string `json:"role" check:"optional" doc:"The role to check permission for. Eg: \"admin\""`
-	Requested
+	access.Requested
 }
 
-// Requested holds the permissions to check.
-type Requested struct {
-	_ struct{} `check:"xor"`
-	// Legacy is what old clients send. It is refused.
-	Legacy      *LegacyPermissions
-	Permissions *Permissions
-}
-
-// LegacyPermissions has the member that Permissions replaced.
-type LegacyPermissions struct {
-	Permission access.Statements `json:"permission"`
-}
-
-// Permissions are the permissions to check, all of which the user must have.
-type Permissions struct {
-	Permissions access.Statements `json:"permissions"`
-}
-
-// HasPermissionResult is the output of HasPermission.
-type HasPermissionResult struct {
-	Error   *string `json:"error"` // always null
-	Success bool    `json:"success"`
-}
-
-func (p *Plugin) hasPermission(ctx context.Context, r *betterauth.Request, in *HasPermissionInput) (*HasPermissionResult, error) {
+func (p *Plugin) hasPermission(ctx context.Context, r *betterauth.Request, in *HasPermissionInput) (access.Answer, error) {
 	if in.Permissions == nil {
-		return nil, betterauth.StatusError(http.StatusBadRequest, "invalid permission check. no permission(s) were passed.")
+		return access.Answer{}, betterauth.StatusError(http.StatusBadRequest, "invalid permission check. no permission(s) were passed.")
 	}
 	user, err := caller(ctx, r)
 	if err != nil {
-		return nil, err
+		return access.Answer{}, err
 	}
 	id, roles := in.UserID, []string(nil)
 	switch {
@@ -204,16 +182,16 @@ func (p *Plugin) hasPermission(ctx context.Context, r *betterauth.Request, in *H
 	case in.Role != "":
 		roles = strings.Split(in.Role, ",")
 	case id == "":
-		return nil, betterauth.StatusError(http.StatusBadRequest, "user id or role is required")
+		return access.Answer{}, betterauth.StatusError(http.StatusBadRequest, "user id or role is required")
 	default:
 		u, err := p.user(ctx, id)
 		if err != nil {
 			if errors.Is(err, betterauth.ErrUserNotFound) {
 				err = betterauth.StatusError(http.StatusBadRequest, "user not found")
 			}
-			return nil, err
+			return access.Answer{}, err
 		}
 		roles = Roles(u)
 	}
-	return &HasPermissionResult{Success: p.allows(id, roles, in.Permissions.Permissions)}, nil
+	return access.Answer{Success: p.allows(id, roles, in.Permissions.Permissions)}, nil
 }

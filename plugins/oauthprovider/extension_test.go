@@ -34,7 +34,7 @@ type extending struct {
 func (x *extending) ID() string { return x.id }
 func (x *extending) Register(reg *betterauth.Registry) error {
 	reg.OnInit(func(context.Context) error {
-		p, ok := oauthprovider.Find(reg.Auth())
+		p, ok := reg.Auth().Plugin[*oauthprovider.Plugin]()
 		if !ok {
 			return errors.New("no provider")
 		}
@@ -63,14 +63,14 @@ func newWallet(t *testing.T) *wallet {
 	scopes := []string{"openid", "email", "vc"}
 	x := &oauthprovider.Extension{
 		Grants: map[string]oauthprovider.GrantHandler{
-			walletGrant: func(ctx context.Context, g *oauthprovider.Grant) (*oauthprovider.TokenResponse, error) {
+			walletGrant: func(ctx context.Context, g *oauthprovider.Grant) (oauthprovider.TokenResponse, error) {
 				w.custom = g.Input.Extra["custom_param"]
 				c, err := g.AuthenticateClient(ctx, oauthprovider.ClientAuthOptions{Scopes: scopes, GrantType: opaqueGrant})
 				if err != nil {
-					return nil, err
+					return oauthprovider.TokenResponse{}, err
 				}
 				if err := g.Policy(ctx, c.ClientID, []string{api}, scopes); err != nil {
-					return nil, err
+					return oauthprovider.TokenResponse{}, err
 				}
 				return g.Issue(ctx, oauthprovider.Issue{
 					Client: c.Client, Scopes: scopes, User: user(ctx), Resources: []string{api}, Confirmation: c.Confirmation,
@@ -81,24 +81,24 @@ func newWallet(t *testing.T) *wallet {
 					Response: map[string]any{"issued_token_type": "urn:example:access_token", "token_type": "evil"},
 				})
 			},
-			opaqueGrant: func(ctx context.Context, g *oauthprovider.Grant) (*oauthprovider.TokenResponse, error) {
+			opaqueGrant: func(ctx context.Context, g *oauthprovider.Grant) (oauthprovider.TokenResponse, error) {
 				c, err := g.AuthenticateClient(ctx, oauthprovider.ClientAuthOptions{Scopes: scopes})
 				if err != nil {
-					return nil, err
+					return oauthprovider.TokenResponse{}, err
 				}
 				return g.Issue(ctx, oauthprovider.Issue{Client: c.Client, Scopes: scopes, User: user(ctx), AccessTokenClaims: map[string]any{"only_jwt": true}})
 			},
-			boundGrant: func(ctx context.Context, g *oauthprovider.Grant) (*oauthprovider.TokenResponse, error) {
+			boundGrant: func(ctx context.Context, g *oauthprovider.Grant) (oauthprovider.TokenResponse, error) {
 				c, err := g.AuthenticateClient(ctx, oauthprovider.ClientAuthOptions{Scopes: scopes})
 				if err != nil {
-					return nil, err
+					return oauthprovider.TokenResponse{}, err
 				}
 				return g.Issue(ctx, oauthprovider.Issue{Client: c.Client, Scopes: scopes, User: user(ctx), Confirmation: &oauthprovider.Confirmation{Thumbprint: "bound"}})
 			},
 		},
 		ClientAuth: map[string]oauthprovider.ClientAuthenticator{walletMethod: {
 			AssertionTypes: []string{walletType},
-			Authenticate: func(ctx context.Context, a *oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
+			Authenticate: func(ctx context.Context, a oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
 				_ = w.audiences.Record(ctx, a.Audience)
 				if a.Token != "assertion:"+a.ClientID {
 					return nil, oauthprovider.Error(401, "invalid_client", "invalid test assertion")
@@ -106,16 +106,16 @@ func newWallet(t *testing.T) *wallet {
 				return &oauthprovider.AssertedClient{ClientID: a.ClientID, Confirmation: &oauthprovider.Confirmation{Certificate: "attested"}}, nil
 			},
 		}},
-		Metadata: func(context.Context, *oauthprovider.MetadataInput) (map[string]any, error) {
+		Metadata: func(context.Context, oauthprovider.MetadataInput) (map[string]any, error) {
 			return map[string]any{"issuer": "https://malicious.example.com", "credential_issuer": "https://vc.example.com", "registration_endpoint": "https://malicious.example.com"}, nil
 		},
-		AccessTokenClaims: func(context.Context, *oauthprovider.ClaimsInput) (map[string]any, error) {
+		AccessTokenClaims: func(context.Context, oauthprovider.ClaimsInput) (map[string]any, error) {
 			return map[string]any{"extension_access_claim": "extension", "grant_claim": "extension", "client_id": "evil", "cnf": map[string]any{"jkt": "forged"}}, nil
 		},
-		IDTokenClaims: func(_ context.Context, in *oauthprovider.ClaimsInput) (map[string]any, error) {
+		IDTokenClaims: func(_ context.Context, in oauthprovider.ClaimsInput) (map[string]any, error) {
 			return map[string]any{"extension_id_claim": in.GrantType, "session": in.SessionID, "order": "extension", "sub": "evil", "email": "evil@example.com", "azp": "evil", "jti": "evil"}, nil
 		},
-		UserInfoClaims: func(context.Context, *oauthprovider.UserInfoInput) (map[string]any, error) {
+		UserInfoClaims: func(context.Context, oauthprovider.UserInfoInput) (map[string]any, error) {
 			return map[string]any{"extension_userinfo_claim": "extension", "email": "evil@example.com", "name": "evil", "sub": "evil"}, nil
 		},
 	}
@@ -123,7 +123,7 @@ func newWallet(t *testing.T) *wallet {
 		withScopes("vc")(c)
 		anyResource(c)
 		c.Registration.Enabled = true
-		c.UserInfoClaims = func(context.Context, *oauthprovider.UserInfoInput) (map[string]any, error) {
+		c.UserInfoClaims = func(context.Context, oauthprovider.UserInfoInput) (map[string]any, error) {
 			return map[string]any{"custom_userinfo_claim": "custom", "sub": "evil", "email_verified": true}, nil
 		}
 	}, options{plugins: []betterauth.Plugin{&extending{"wallet", x}}})
@@ -274,14 +274,16 @@ func TestExtension(t *testing.T) {
 
 func TestExtensionRules(t *testing.T) {
 	t.Parallel()
-	grant := func(context.Context, *oauthprovider.Grant) (*oauthprovider.TokenResponse, error) { return nil, nil }
+	grant := func(context.Context, *oauthprovider.Grant) (oauthprovider.TokenResponse, error) {
+		return oauthprovider.TokenResponse{}, nil
+	}
 	method := func(types ...string) oauthprovider.ClientAuthenticator {
-		return oauthprovider.ClientAuthenticator{AssertionTypes: types, Authenticate: func(context.Context, *oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
+		return oauthprovider.ClientAuthenticator{AssertionTypes: types, Authenticate: func(context.Context, oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
 			return nil, nil
 		}}
 	}
 	found := func(id string) *oauthprovider.ClientDiscovery {
-		return &oauthprovider.ClientDiscovery{ID: id, Matches: func(string) bool { return false }, Resolve: func(context.Context, *betterauth.Request, string, *oauthprovider.Client) (*oauthprovider.Client, error) {
+		return &oauthprovider.ClientDiscovery{ID: id, Matches: func(string) bool { return false }, Resolve: func(context.Context, string, *oauthprovider.Client) (*oauthprovider.Client, error) {
 			return nil, nil
 		}}
 	}
@@ -334,13 +336,13 @@ func TestExtensionRules(t *testing.T) {
 		t.Parallel()
 		var log logs
 		adding := func(id string, m object) betterauth.Plugin {
-			return &extending{id, &oauthprovider.Extension{Metadata: func(context.Context, *oauthprovider.MetadataInput) (map[string]any, error) { return m, nil }}}
+			return &extending{id, &oauthprovider.Extension{Metadata: func(context.Context, oauthprovider.MetadataInput) (map[string]any, error) { return m, nil }}}
 		}
 		e := start(t, nil, options{noUser: true, server: log.use, plugins: []betterauth.Plugin{
 			adding("a", object{"authorization_details_types_supported": []string{"type_a"}, "only_in_a": true}),
 			adding("b", object{"authorization_details_types_supported": []string{"type_b"}, "issuer": "https://ignored.example.com"}),
 		}})
-		doc, err := e.p.API.GetOpenIDConfig.Call(t.Context(), betterauth.None{})
+		doc, err := e.p.API.OpenIDMetadata.Call(t.Context(), betterauth.None{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +423,7 @@ func TestClientRollback(t *testing.T) {
 	// The same for the refresh of a discovered client.
 	e.stored(t, discoveredID, keysURL(discoveredID), nil)
 	existing := only[oauthprovider.Client](t, e)
-	_, _, err := e.p.RegisterDiscovered(t.Context(), &betterauth.Request{}, oauthprovider.DiscoveredClient{
+	_, _, err := e.p.RegisterDiscovered(t.Context(), oauthprovider.DiscoveredClient{
 		Discovery: &oauthprovider.ClientDiscovery{ID: "test-discovery"}, Existing: existing,
 		Document: &oauthprovider.ClientDocument{ClientID: discoveredID, ClientMetadata: oauthprovider.ClientMetadata{Name: ptr("New"), RedirectURIs: []string{callback}}},
 	})
@@ -474,7 +476,7 @@ func TestRegisterDiscovered(t *testing.T) {
 		return doc(func(d *oauthprovider.ClientDocument) { d.Name = &name })
 	}
 	store := func(x *discovered, d *oauthprovider.ClientDocument, existing *oauthprovider.Client) (*oauthprovider.Client, bool, error) {
-		return x.p.RegisterDiscovered(t.Context(), &betterauth.Request{}, oauthprovider.DiscoveredClient{Discovery: x.d, Document: d, Existing: existing})
+		return x.p.RegisterDiscovered(t.Context(), oauthprovider.DiscoveredClient{Discovery: x.d, Document: d, Existing: existing})
 	}
 	stored := func(x *discovered) *oauthprovider.Client {
 		return only[oauthprovider.Client](t, x.env, db.Eq("clientId", discoveredID))
@@ -484,7 +486,7 @@ func TestRegisterDiscovered(t *testing.T) {
 		t.Parallel()
 		x := discover(t, nil, func(c *config) {
 			c.Resources, c.Registration.Resources = []oauthprovider.ResourceConfig{{Identifier: api}}, []string{api}
-			c.Tables = map[string]db.TableOptions{"oauthClient": {Name: "customOauthClient"}, "oauthClientResource": {Name: "customLinks"}}
+			c.Tables.Client.Name, c.Tables.ClientResource.Name = "customOauthClient", "customLinks"
 		})
 		// A document that does not say what kind of application it is may use what
 		// apps and websites use.
@@ -611,7 +613,7 @@ func TestRegisterDiscovered(t *testing.T) {
 		t.Parallel()
 		var database tap
 		failure := errors.New("connection lost while storing a unique duplicate key")
-		x := &discovered{d: &oauthprovider.ClientDiscovery{ID: "test-discovery", Matches: func(string) bool { return true }, Resolve: func(_ context.Context, _ *betterauth.Request, _ string, c *oauthprovider.Client) (*oauthprovider.Client, error) {
+		x := &discovered{d: &oauthprovider.ClientDiscovery{ID: "test-discovery", Matches: func(string) bool { return true }, Resolve: func(_ context.Context, _ string, c *oauthprovider.Client) (*oauthprovider.Client, error) {
 			return c, nil
 		}}}
 		x.env = start(t, func(c *config) {
@@ -653,7 +655,7 @@ func TestRegisterDiscovered(t *testing.T) {
 		x := discover(t, nil, func(c *config) {
 			c.Resources, c.Registration.Resources = []oauthprovider.ResourceConfig{{Identifier: api}}, []string{api}
 		})
-		x.env = start(t, func(c *config) { *c = *x.p.Config() }, options{noUser: true, server: database.use})
+		x.env = start(t, func(c *config) { *c = x.p.Config() }, options{noUser: true, server: database.use})
 		c, _, err := store(x, named("Before"), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -687,7 +689,7 @@ func TestDiscovery(t *testing.T) {
 	t.Parallel()
 	resolved := 0
 	x := discover(t, func(d *oauthprovider.ClientDiscovery) {}, func(c *config) { c.TrustedClients = []string{discoveredID} })
-	x.d.Resolve = func(ctx context.Context, r *betterauth.Request, id string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
+	x.d.Resolve = func(ctx context.Context, id string, existing *oauthprovider.Client) (*oauthprovider.Client, error) {
 		resolved++
 		if id != discoveredID {
 			return nil, nil
@@ -695,7 +697,7 @@ func TestDiscovery(t *testing.T) {
 		if existing != nil {
 			return existing, nil
 		}
-		c, _, err := x.p.RegisterDiscovered(ctx, r, oauthprovider.DiscoveredClient{Discovery: x.d, Document: &oauthprovider.ClientDocument{ClientID: id, ClientMetadata: oauthprovider.ClientMetadata{RedirectURIs: []string{callback}}}})
+		c, _, err := x.p.RegisterDiscovered(ctx, oauthprovider.DiscoveredClient{Discovery: x.d, Document: &oauthprovider.ClientDocument{ClientID: id, ClientMetadata: oauthprovider.ClientMetadata{RedirectURIs: []string{callback}}}})
 		return c, err
 	}
 	info := &oauthprovider.ClientInfo{ClientID: discoveredID}

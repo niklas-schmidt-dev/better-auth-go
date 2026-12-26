@@ -15,7 +15,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// DomainToken is the output of API.RequestDomainVerification. It goes into a
+// DomainToken proves who controls a domain. It goes into a
 // TXT record for the name "_<prefix>-<provider id>" below every domain, alone or
 // as "<name>=<token>".
 type DomainToken struct {
@@ -46,28 +46,28 @@ func (p *Plugin) pendingVerification(ctx context.Context, name string) (string, 
 	return v.Value, nil
 }
 
-func (p *Plugin) requestDomainVerification(ctx context.Context, r *betterauth.Request, in *ProviderInput) (*DomainToken, error) {
+func (p *Plugin) requestDomainVerification(ctx context.Context, r *betterauth.Request, in *ProviderInput) (DomainToken, error) {
 	provider, err := p.managed(ctx, r, in.ProviderID)
 	if err != nil {
-		return nil, err
+		return DomainToken{}, err
 	}
 	if provider.DomainVerified() {
-		return nil, ErrDomainVerified
+		return DomainToken{}, ErrDomainVerified
 	}
 	name := p.verificationName(provider.ProviderID)
 	token, err := p.pendingVerification(ctx, name)
 	if err != nil {
-		return nil, err
+		return DomainToken{}, err
 	}
 	if token == "" {
 		token = secret.RandomString(24)
 		err := p.Auth().Verifications.Create(ctx, &betterauth.Verification{Identifier: name, Value: token, ExpiresAt: time.Now().Add(domainTokenTTL)})
 		if err != nil {
-			return nil, vetoed(err)
+			return DomainToken{}, vetoed(err)
 		}
 	}
 	r.SetStatus(http.StatusCreated)
-	return &DomainToken{token}, nil
+	return DomainToken{token}, nil
 }
 
 func (p *Plugin) verifyDomain(ctx context.Context, r *betterauth.Request, in *ProviderInput) (betterauth.None, error) {

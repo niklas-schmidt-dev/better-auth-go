@@ -99,7 +99,7 @@ func (p *Plugin) verifyAssertion(ctx context.Context, r *betterauth.Request, c a
 	}
 	want := jose.Expect{
 		Algorithms: assertionAlgorithms, Issuers: []string{clientID}, Subject: clientID, Audiences: audiences,
-		Leeway: p.config.Assertions.ClockTolerance,
+		Leeway: p.config.Assertions.Leeway,
 	}
 	verified, err := jose.Verify[map[string]any](ctx, c.token, keys, want)
 	if errors.Is(err, jose.ErrNoKey) && text(client.KeysURI) != "" {
@@ -149,7 +149,7 @@ func (p *Plugin) ConsumeAssertion(ctx context.Context, namespace string, claims 
 	if audience == "" || !slices.Contains(audienceOf(claims["aud"]), audience) {
 		return badRequest(codeInvalidClient, "client assertion aud does not match the endpoint")
 	}
-	lifetime, tolerance := p.config.Assertions.MaxLifetime.Seconds(), p.config.Assertions.ClockTolerance.Seconds()
+	lifetime, tolerance := p.config.Assertions.MaxLifetime.Seconds(), p.config.Assertions.Leeway.Seconds()
 	now := float64(time.Now().Unix())
 	exp, ok := claims["exp"].(float64)
 	switch {
@@ -284,7 +284,7 @@ func (p *Plugin) checkKeysURI(ctx context.Context, r *betterauth.Request, uri, c
 		return ""
 	}
 	if d.AllowKeysURI != nil {
-		ok, err := d.AllowKeysURI(ctx, clientID, uri)
+		ok, err := d.AllowKeysURI(ctx, ClientKeysURI{ClientID: clientID, URI: uri})
 		if err != nil {
 			p.Auth().Logger().ErrorContext(ctx, "an OAuth client discovery could not check a jwks_uri", "discovery", d.ID, "error", err)
 		} else if ok {

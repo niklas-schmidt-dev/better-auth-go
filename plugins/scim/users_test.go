@@ -270,6 +270,7 @@ func TestListUsers(t *testing.T) {
 		"?startIndex=1.5": "startIndex must be an integer",
 	} {
 		wantError(t, f.send(t, "GET", "/Users"+query, nil), 400, "invalidValue", want)
+		wantError(t, f.as("").send(t, "GET", "/Users"+query, nil), 401, "", "SCIM bearer token is required")
 	}
 	wantError(t, f.send(t, "GET", "/Users"+filter(`title eq "x"`), nil), 400, "invalidFilter", "filter attribute title is not supported for User")
 }
@@ -301,7 +302,7 @@ func TestFromGo(t *testing.T) {
 	if patched.Active || patched.Title != "" || len(patched.PhoneNumbers) != 1 || patched.PhoneNumbers[0].Value != "+44" || patched.Name.GivenName != "Augusta" {
 		t.Errorf("patched %+v", patched)
 	}
-	page, err := f.scim.API.ListUsers.Call(ctx, scim.ListInput{Filter: `userName eq "ada@example.com"`, StartIndex: 1, Count: 10, Selection: scim.Selection{Attributes: []string{"userName", "emails.value"}}}, as)
+	page, err := f.scim.API.ListUsers.Call(ctx, scim.ListInput{Filter: `userName eq "ada@example.com"`, StartIndex: 1, Count: new(scim.Integer(10)), Selection: scim.Selection{Attributes: []string{"userName", "emails.value"}}}, as)
 	if err != nil {
 		t.Fatal(err)
 	}

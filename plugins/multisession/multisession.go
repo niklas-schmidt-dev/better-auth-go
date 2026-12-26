@@ -11,6 +11,7 @@
 package multisession
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -27,7 +28,8 @@ import (
 // Config configures the plugin.
 type Config struct {
 	// MaxSessions is the number of sessions a browser can hold, 5 by default. A
-	// further one works, but cannot be switched to later.
+	// further one works, but cannot be switched to later. A negative number is no
+	// limit.
 	MaxSessions int
 }
 
@@ -39,7 +41,7 @@ type API struct {
 	// List returns the sessions of the browser, one per user.
 	List *betterauth.Endpoint[betterauth.None, []betterauth.GetSessionResult]
 	// SetActive switches to another session.
-	SetActive *betterauth.Endpoint[SessionInput, *betterauth.GetSessionResult]
+	SetActive *betterauth.Endpoint[SessionInput, betterauth.GetSessionResult]
 	// Revoke ends a session. If it was the active one another one takes its place.
 	Revoke *betterauth.Endpoint[SessionInput, betterauth.StatusResult]
 }
@@ -55,9 +57,7 @@ type Plugin struct {
 
 // New returns the plugin. A value belongs to one server.
 func New(c Config) *Plugin {
-	if c.MaxSessions == 0 {
-		c.MaxSessions = 5
-	}
+	c.MaxSessions = cmp.Or(c.MaxSessions, 5)
 	p := &Plugin{config: c}
 	p.API.List = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listDeviceSessions", Methods: []string{http.MethodGet}, Path: "/multi-session/list-device-sessions", NeedsHeader: true,
@@ -79,9 +79,6 @@ func (*Plugin) ID() string { return "multi-session" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if p.config.MaxSessions < 0 {
-		return errors.New("MaxSessions must be positive")
-	}
 	reg.Endpoints(&p.API)
 	reg.Errors(ErrInvalidSessionToken)
 	reg.After(betterauth.Always, p.remember)
@@ -130,10 +127,6 @@ func tokens(sessions []held) []string {
 	return out
 }
 
-func (p *Plugin) result(s *betterauth.SessionUser) betterauth.GetSessionResult {
-	return betterauth.GetSessionResult{Session: p.Auth().PublicSession(&s.Session), User: p.Auth().PublicUser(&s.User)}
-}
-
 func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]betterauth.GetSessionResult, error) {
 	mine, _ := cookies(r)
 	sessions, err := p.Auth().Sessions.GetMany(ctx, tokens(mine))
@@ -144,7 +137,7 @@ func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *betterauth.
 	for i := range sessions {
 		s := &sessions[i]
 		if !slices.ContainsFunc(out, func(o betterauth.GetSessionResult) bool { return o.User.ID == s.User.ID }) {
-			out = append(out, p.result(s))
+			out = append(out, p.Auth().PublicSessionUser(s))
 		}
 	}
 	return out, nil
@@ -157,28 +150,27 @@ func expire(r *betterauth.Request, name string) error {
 	return r.ExpireCookie(c)
 }
 
-func (p *Plugin) setActive(ctx context.Context, r *betterauth.Request, in *SessionInput) (*betterauth.GetSessionResult, error) {
+func (p *Plugin) setActive(ctx context.Context, r *betterauth.Request, in *SessionInput) (betterauth.GetSessionResult, error) {
 	invalid := ErrInvalidSessionToken.WithStatus(http.StatusUnauthorized)
 	name := newCookie(r, in.SessionToken).Name
 	token, ok := r.SignedCookie(name)
 	if !ok {
-		return nil, invalid
+		return betterauth.GetSessionResult{}, invalid
 	}
 	s, err := p.Auth().Sessions.Get(ctx, token)
 	if errors.Is(err, db.ErrNotFound) || err == nil && s.Session.ExpiresAt.Before(time.Now()) {
 		if err := expire(r, name); err != nil {
-			return nil, err
+			return betterauth.GetSessionResult{}, err
 		}
-		return nil, invalid
+		return betterauth.GetSessionResult{}, invalid
 	}
 	if err != nil {
-		return nil, err
+		return betterauth.GetSessionResult{}, err
 	}
 	if err := r.StartSession(ctx, s); err != nil {
-		return nil, err
+		return betterauth.GetSessionResult{}, err
 	}
-	res := p.result(s)
-	return &res, nil
+	return p.Auth().PublicSessionUser(s), nil
 }
 
 func (p *Plugin) revoke(ctx context.Context, r *betterauth.Request, in *SessionInput) (betterauth.StatusResult, error) {
@@ -246,7 +238,7 @@ func (p *Plugin) remember(ctx context.Context, r *betterauth.Request) error {
 	if slices.ContainsFunc(set, func(line string) bool { return strings.Contains(line, active) }) {
 		count++
 	}
-	if count > p.config.MaxSessions {
+	if p.config.MaxSessions > 0 && count > p.config.MaxSessions {
 		return nil
 	}
 	c.Value = s.Session.Token

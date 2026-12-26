@@ -8,6 +8,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 )
 
 // CreateUserInput describes a new User.
@@ -45,7 +46,7 @@ func (p *Plugin) userEndpoints() {
 	read, write := p.authenticate(UsersRead), p.authenticate(UsersWrite)
 	p.API.CreateUser = betterauth.NewEndpoint(spec("createSCIMUser", http.MethodPost, "/Users", "Create SCIM User", write), p.createUser)
 	p.API.GetUser = betterauth.NewEndpoint(spec("getSCIMUser", http.MethodGet, "/Users/{userId}", "Get SCIM User", read), p.getUser)
-	p.API.ListUsers = betterauth.NewEndpoint(spec("listSCIMUsers", http.MethodGet, "/Users", "List SCIM Users", read), p.listUsers)
+	p.API.ListUsers = betterauth.NewEndpoint(listSpec("listSCIMUsers", http.MethodGet, "/Users", "List SCIM Users", read), p.listUsers)
 	p.API.ReplaceUser = betterauth.NewEndpoint(spec("replaceSCIMUser", http.MethodPut, "/Users/{userId}", "Replace SCIM User", write), p.replaceUser)
 	p.API.PatchUser = betterauth.NewEndpoint(spec("patchSCIMUser", http.MethodPatch, "/Users/{userId}", "Patch SCIM User", write), p.patchUser)
 	p.API.DeleteUser = betterauth.NewEndpoint(spec("deleteSCIMUser", http.MethodDelete, "/Users/{userId}", "Delete SCIM User", write), p.deleteUser)
@@ -54,8 +55,8 @@ func (p *Plugin) userEndpoints() {
 // caller returns the directory that sent the request.
 func caller(r *betterauth.Request) *Principal { return r.Value(principalKey{}).(*Principal) }
 
-func (p *Plugin) userRow(ctx context.Context, c *Principal, id string) (*UserRow, error) {
-	u, err := p.db().First[UserRow](ctx, db.Eq("id", id), db.Eq("connectionId", c.ConnectionID))
+func (p *Plugin) userRow(ctx context.Context, c *Principal, id string) (*userRow, error) {
+	u, err := p.db().First[userRow](ctx, db.Eq("id", id), db.Eq("connectionId", c.ConnectionID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, notFound("SCIM User not found")
 	}
@@ -67,8 +68,8 @@ func (p *Plugin) userRow(ctx context.Context, c *Principal, id string) (*UserRow
 
 // checkUserKeys fails if another User of the connection has the user name or
 // external id of u.
-func (p *Plugin) checkUserKeys(ctx context.Context, u *UserRow) error {
-	other, err := p.db().First[UserRow](ctx, db.Eq("userNameKey", u.UserNameKey))
+func (p *Plugin) checkUserKeys(ctx context.Context, u *userRow) error {
+	other, err := p.db().First[userRow](ctx, db.Eq("userNameKey", u.UserNameKey))
 	if err == nil && other.ID != u.ID {
 		return taken("SCIM User userName already exists")
 	}
@@ -78,7 +79,7 @@ func (p *Plugin) checkUserKeys(ctx context.Context, u *UserRow) error {
 	if u.ExternalIDKey == nil {
 		return nil
 	}
-	other, err = p.db().First[UserRow](ctx, db.Eq("externalIdKey", *u.ExternalIDKey))
+	other, err = p.db().First[userRow](ctx, db.Eq("externalIdKey", *u.ExternalIDKey))
 	if err == nil && other.ID != u.ID {
 		return taken("SCIM User externalId already exists")
 	}
@@ -101,7 +102,7 @@ func (p *Plugin) checkEmail(ctx context.Context, address, userID string) error {
 
 // checkLinked fails if the connection already has a User for a user.
 func (p *Plugin) checkLinked(ctx context.Context, connection, userID string) error {
-	n, err := p.db().Count[UserRow](ctx, db.Eq("connectionUserKey", connectionUserKey(connection, userID)))
+	n, err := p.db().Count[userRow](ctx, db.Eq("connectionUserKey", connectionUserKey(connection, userID)))
 	if err == nil && n > 0 {
 		return taken("This connection already provisions the resolved Better Auth User")
 	}
@@ -128,7 +129,7 @@ func orTaken(ctx context.Context, err error, check func(ctx context.Context) err
 
 // updateProfile gives the user of the application the name and address of a User
 // that decides on them. Nobody has proved to own a new address.
-func (p *Plugin) updateProfile(ctx context.Context, u *UserRow, at time.Time) error {
+func (p *Plugin) updateProfile(ctx context.Context, u *userRow, at time.Time) error {
 	gone := conflict("The linked Better Auth User no longer exists")
 	user, err := p.Auth().Users.Get(ctx, u.UserID)
 	if errors.Is(err, db.ErrNotFound) {
@@ -153,7 +154,7 @@ func (p *Plugin) updateProfile(ctx context.Context, u *UserRow, at time.Time) er
 
 // settle runs at the end of a transaction that has changed a User: access and
 // lifecycle follow, and the connection must still be there.
-func (p *Plugin) settle(ctx context.Context, c *Principal, s *SubjectRow) error {
+func (p *Plugin) settle(ctx context.Context, c *Principal, s *subjectRow) error {
 	if err := p.reconcileAccess(ctx, c.ProvisioningDomainID, []string{s.UserID}); err != nil {
 		return err
 	}
@@ -163,11 +164,11 @@ func (p *Plugin) settle(ctx context.Context, c *Principal, s *SubjectRow) error 
 	return p.fence(ctx, c.ConnectionID)
 }
 
-func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *CreateUserInput) (*User, error) {
+func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *CreateUserInput) (User, error) {
 	c := caller(r)
 	s, err := users.parseSelection(&in.Selection)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	rec := newRecord(&in.UserBody)
 	u, err := p.reviveUser(ctx, c, rec)
@@ -175,14 +176,14 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 		u, err = p.insertUser(ctx, c, rec)
 	}
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	located(r, http.StatusCreated, location(r.BaseURL(), users, u.ID))
 	return u.resource(r.BaseURL(), s)
 }
 
-func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*UserRow, error) {
-	blank := UserRow{ConnectionID: c.ConnectionID, ProvisioningDomainID: c.ProvisioningDomainID}
+func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*userRow, error) {
+	blank := userRow{ConnectionID: c.ConnectionID, ProvisioningDomainID: c.ProvisioningDomainID}
 	if err := rec.write(&blank); err != nil {
 		return nil, err
 	}
@@ -194,7 +195,7 @@ func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*Us
 		return nil, err
 	}
 
-	var u *UserRow
+	var u *userRow
 	insert := func(ctx context.Context) error {
 		u = new(blank)
 		if err := p.checkUserKeys(ctx, u); err != nil {
@@ -203,7 +204,7 @@ func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*Us
 		if err := p.linkUser(ctx, u, link); err != nil {
 			return err
 		}
-		at := now()
+		at := js.Now()
 		subject, err := p.lockUser(ctx, u.UserID, at)
 		if err != nil {
 			return err
@@ -223,7 +224,7 @@ func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*Us
 			}
 		}
 		if tombstone != "" {
-			if _, err := p.db().Delete[TombstoneRow](ctx, db.Eq("id", tombstone)); err != nil {
+			if _, err := p.db().Delete[tombstoneRow](ctx, db.Eq("id", tombstone)); err != nil {
 				return err
 			}
 		}
@@ -233,7 +234,7 @@ func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*Us
 	if link != nil && errors.Is(err, db.ErrUnique) {
 		// Two connections may link a user for the first time at once. The one that
 		// was slower finds the subject of the other.
-		if n, countErr := p.db().Count[SubjectRow](ctx, db.Eq("userId", link.UserID)); countErr == nil && n > 0 {
+		if n, countErr := p.db().Count[subjectRow](ctx, db.Eq("userId", link.UserID)); countErr == nil && n > 0 {
 			err = p.retry(ctx, "identity", insert)
 		}
 	}
@@ -249,7 +250,7 @@ func (p *Plugin) insertUser(ctx context.Context, c *Principal, rec *record) (*Us
 }
 
 // linkUser sets the user of the application, whom it creates without a link.
-func (p *Plugin) linkUser(ctx context.Context, u *UserRow, link *Link) error {
+func (p *Plugin) linkUser(ctx context.Context, u *userRow, link *Link) error {
 	if link == nil {
 		if err := p.checkEmail(ctx, u.PrimaryEmail, ""); err != nil {
 			return err
@@ -273,13 +274,13 @@ func (p *Plugin) linkUser(ctx context.Context, u *UserRow, link *Link) error {
 // reviveUser replaces the inactive User with the external id of rec. Directories
 // create a User again after they have deactivated it. It returns nil if there is
 // none.
-func (p *Plugin) reviveUser(ctx context.Context, c *Principal, rec *record) (*UserRow, error) {
+func (p *Plugin) reviveUser(ctx context.Context, c *Principal, rec *record) (*userRow, error) {
 	key := userExternalKey(c.ConnectionID, rec.externalID)
 	if key == nil {
 		return nil, nil
 	}
-	find := func(ctx context.Context) (*UserRow, error) {
-		u, err := p.db().First[UserRow](ctx, db.Eq("externalIdKey", *key))
+	find := func(ctx context.Context) (*userRow, error) {
+		u, err := p.db().First[userRow](ctx, db.Eq("externalIdKey", *key))
 		if errors.Is(err, db.ErrNotFound) {
 			return nil, nil
 		}
@@ -292,7 +293,7 @@ func (p *Plugin) reviveUser(ctx context.Context, c *Principal, rec *record) (*Us
 	if err != nil || retained == nil || retained.Active {
 		return nil, err
 	}
-	var out *UserRow
+	var out *userRow
 	err = p.retry(ctx, "identity", func(ctx context.Context) error {
 		out = nil
 		u, err := find(ctx)
@@ -310,8 +311,8 @@ func (p *Plugin) reviveUser(ctx context.Context, c *Principal, rec *record) (*Us
 
 // overwrite replaces the User in a row. It fails with errIdentityChanged if the
 // row does not match guard any more.
-func (p *Plugin) overwrite(ctx context.Context, c *Principal, u *UserRow, rec *record, guard ...db.Query) (*UserRow, error) {
-	at := now()
+func (p *Plugin) overwrite(ctx context.Context, c *Principal, u *userRow, rec *record, guard ...db.Query) (*userRow, error) {
+	at := js.Now()
 	subject, err := p.lockUser(ctx, u.UserID, at)
 	if err != nil {
 		return nil, err
@@ -320,7 +321,7 @@ func (p *Plugin) overwrite(ctx context.Context, c *Principal, u *UserRow, rec *r
 }
 
 // store writes a changed User. The subject has to be locked.
-func (p *Plugin) store(ctx context.Context, c *Principal, u *UserRow, rec *record, subject *SubjectRow, at time.Time, guard ...db.Query) (*UserRow, error) {
+func (p *Plugin) store(ctx context.Context, c *Principal, u *userRow, rec *record, subject *subjectRow, at time.Time, guard ...db.Query) (*userRow, error) {
 	changed := new(*u)
 	if err := rec.write(changed); err != nil {
 		return nil, err
@@ -333,7 +334,7 @@ func (p *Plugin) store(ctx context.Context, c *Principal, u *UserRow, rec *recor
 			return nil, err
 		}
 	}
-	stored, err := p.db().Update[UserRow](ctx, db.Patch{
+	stored, err := p.db().Update[userRow](ctx, db.Patch{
 		"userName": changed.UserName, "userNameKey": changed.UserNameKey,
 		"primaryEmail": changed.PrimaryEmail, "workEmailValueIndex": changed.WorkEmailIndex, "emailValueIndex": changed.EmailIndex,
 		"displayName": changed.DisplayName, "formattedName": changed.FormattedName,
@@ -355,7 +356,7 @@ func (p *Plugin) store(ctx context.Context, c *Principal, u *UserRow, rec *recor
 }
 
 // orUserTaken is orTaken for a write that changes u to rec.
-func (p *Plugin) orUserTaken(ctx context.Context, err error, u *UserRow, rec *record) error {
+func (p *Plugin) orUserTaken(ctx context.Context, err error, u *userRow, rec *record) error {
 	return orTaken(ctx, err, func(ctx context.Context) error {
 		changed := new(*u)
 		if err := rec.write(changed); err != nil {
@@ -372,32 +373,32 @@ func (p *Plugin) orUserTaken(ctx context.Context, err error, u *UserRow, rec *re
 	})
 }
 
-func (p *Plugin) getUser(ctx context.Context, r *betterauth.Request, in *GetUserInput) (*User, error) {
+func (p *Plugin) getUser(ctx context.Context, r *betterauth.Request, in *GetUserInput) (User, error) {
 	u, err := p.userRow(ctx, caller(r), in.UserID)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	s, err := users.parseSelection(&in.Selection)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	return u.resource(r.BaseURL(), s)
 }
 
-func (p *Plugin) listUsers(ctx context.Context, r *betterauth.Request, in *ListInput) (*List[*User], error) {
+func (p *Plugin) listUsers(ctx context.Context, r *betterauth.Request, in *ListInput) (List[User], error) {
 	c := caller(r)
 	q, err := users.parseList(c.ConnectionID, in)
 	if err != nil {
-		return nil, err
+		return List[User]{}, err
 	}
-	rows, total, err := page[UserRow](ctx, p, q)
+	rows, total, err := page[userRow](ctx, p, q)
 	if err != nil {
-		return nil, err
+		return List[User]{}, err
 	}
-	list := make([]*User, len(rows))
+	list := make([]User, len(rows))
 	for i := range rows {
 		if list[i], err = rows[i].resource(r.BaseURL(), q.selection); err != nil {
-			return nil, err
+			return List[User]{}, err
 		}
 	}
 	return newList(list, total, q.start), nil
@@ -413,18 +414,18 @@ func page[T db.Model](ctx context.Context, p *Plugin, q *listQuery) ([]T, int, e
 	return rows, total, err
 }
 
-func (p *Plugin) replaceUser(ctx context.Context, r *betterauth.Request, in *ReplaceUserInput) (*User, error) {
+func (p *Plugin) replaceUser(ctx context.Context, r *betterauth.Request, in *ReplaceUserInput) (User, error) {
 	c := caller(r)
 	s, err := users.parseSelection(&in.Selection)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	u, err := p.userRow(ctx, c, in.UserID)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	rec := newRecord(&in.UserBody)
-	var out *UserRow
+	var out *userRow
 	err = p.retry(ctx, "identity", func(ctx context.Context) error {
 		current, err := p.userRow(ctx, c, u.ID)
 		if err != nil {
@@ -434,27 +435,27 @@ func (p *Plugin) replaceUser(ctx context.Context, r *betterauth.Request, in *Rep
 		return err
 	})
 	if err := p.orUserTaken(ctx, err, u, rec); err != nil {
-		return nil, err
+		return User{}, err
 	}
 	located(r, http.StatusOK, location(r.BaseURL(), users, out.ID))
 	return out.resource(r.BaseURL(), s)
 }
 
-func (p *Plugin) patchUser(ctx context.Context, r *betterauth.Request, in *PatchUserInput) (*User, error) {
+func (p *Plugin) patchUser(ctx context.Context, r *betterauth.Request, in *PatchUserInput) (User, error) {
 	c := caller(r)
 	s, err := users.parseSelection(&in.Selection)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	u, err := p.userRow(ctx, c, in.UserID)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	steps, err := operations(r, in.Operations)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
-	var out *UserRow
+	var out *userRow
 	var rec *record // what the last attempt was going to write
 	err = p.retry(ctx, "identity", func(ctx context.Context) error {
 		rec = nil
@@ -482,7 +483,7 @@ func (p *Plugin) patchUser(ctx context.Context, r *betterauth.Request, in *Patch
 		err = p.orUserTaken(ctx, err, u, rec)
 	}
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	located(r, http.StatusOK, location(r.BaseURL(), users, out.ID))
 	return out.resource(r.BaseURL(), s)
@@ -490,7 +491,7 @@ func (p *Plugin) patchUser(ctx context.Context, r *betterauth.Request, in *Patch
 
 // lockUserRow locks the subject of a User and returns the User as it is after
 // that.
-func (p *Plugin) lockUserRow(ctx context.Context, c *Principal, id string) (*UserRow, *SubjectRow, error) {
+func (p *Plugin) lockUserRow(ctx context.Context, c *Principal, id string) (*userRow, *subjectRow, error) {
 	before, err := p.userRow(ctx, c, id)
 	if err != nil {
 		return nil, nil, err
@@ -499,7 +500,7 @@ func (p *Plugin) lockUserRow(ctx context.Context, c *Principal, id string) (*Use
 	if err != nil {
 		return nil, nil, err
 	}
-	if subject, err = p.lockSubject(ctx, subject, now()); err != nil {
+	if subject, err = p.lockSubject(ctx, subject, js.Now()); err != nil {
 		return nil, nil, err
 	}
 	u, err := p.userRow(ctx, c, id)
@@ -523,7 +524,7 @@ func (p *Plugin) deleteUser(ctx context.Context, r *betterauth.Request, in *Dele
 
 func (p *Plugin) removeUser(ctx context.Context, c *Principal, id string) error {
 	memberships := func() ([]string, error) {
-		rows, err := p.db().Find[MemberRow](ctx, db.Eq("scimUserId", id), db.NoLimit())
+		rows, err := p.db().Find[memberRow](ctx, db.Eq("scimUserId", id), db.NoLimit())
 		ids := make([]string, len(rows))
 		for i := range rows {
 			ids[i] = rows[i].GroupID
@@ -554,16 +555,16 @@ func (p *Plugin) removeUser(ctx context.Context, c *Principal, id string) error 
 	if err := p.bury(ctx, u, subject, at); err != nil {
 		return err
 	}
-	if _, err := p.db().Delete[MemberRow](ctx, db.Eq("scimUserId", id)); err != nil {
+	if _, err := p.db().Delete[memberRow](ctx, db.Eq("scimUserId", id)); err != nil {
 		return err
 	}
 	if err := p.touchGroups(ctx, locked, at); err != nil {
 		return err
 	}
-	if _, err := p.db().Delete[GrantRow](ctx, db.Eq("scimUserId", id)); err != nil {
+	if _, err := p.db().Delete[grantRow](ctx, db.Eq("scimUserId", id)); err != nil {
 		return err
 	}
-	if _, err := p.db().Delete[UserRow](ctx, db.Eq("id", id)); err != nil {
+	if _, err := p.db().Delete[userRow](ctx, db.Eq("id", id)); err != nil {
 		return err
 	}
 	if subject, err = p.releaseProfile(ctx, subject, id, at); err != nil {

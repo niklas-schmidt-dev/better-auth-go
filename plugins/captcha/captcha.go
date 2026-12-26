@@ -30,8 +30,8 @@ import (
 type Config struct {
 	// Provider checks the tokens. It is required.
 	Provider Provider
-	// Paths are the endpoints to protect, with the wildcards of
-	// netx.Glob, as in "/sign-in/*". The default is sign-up and sign-in with
+	// Paths are the endpoints to protect, with the wildcards of [betterauth.Paths],
+	// as in "/sign-in/*". The default is sign-up and sign-in with
 	// email, and the request to reset a password.
 	Paths []string
 }
@@ -40,8 +40,6 @@ var defaultPaths = []string{"/sign-up/email", "/sign-in/email", "/request-passwo
 
 // Attempt is a request that has to pass the check.
 type Attempt struct {
-	// Request is the HTTP request. Its body must not be read.
-	Request *http.Request
 	// Token is the value of the header x-captcha-response. It may be empty.
 	Token string
 	// ClientIP is the address of the client, or "" if it is not known.
@@ -50,16 +48,15 @@ type Attempt struct {
 	Client *http.Client
 }
 
-// Provider decides whether a request may go on.
+// Provider decides whether a request may go on. If it has a method Validate() error,
+// betterauth.New asks that for mistakes in its settings.
 type Provider interface {
 	// Check returns nil to let the request through, and [ErrMissingResponse] or
 	// [Rejected] to refuse it. Any other error means that the check did not work
-	// and refuses the request as well. The context has a deadline of 10 seconds.
-	Check(ctx context.Context, a *Attempt) error
+	// and refuses the request as well. The context has a deadline of 10 seconds, and
+	// betterauth.RequestFrom finds the request, whose body must not be read.
+	Check(ctx context.Context, a Attempt) error
 }
-
-// Validator is implemented by providers that can check their settings.
-type Validator interface{ Validate() error }
 
 // The error codes of the plugin.
 var (
@@ -98,7 +95,7 @@ func New(c Config) *Plugin {
 	if len(c.Paths) == 0 {
 		c.Paths = defaultPaths
 	}
-	return &Plugin{config: c}
+	return &Plugin{config: c, protects: betterauth.Paths(c.Paths...)}
 }
 
 // ID implements betterauth.Plugin.
@@ -109,12 +106,11 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.Provider == nil {
 		return errors.New("Provider is required")
 	}
-	if v, ok := p.config.Provider.(Validator); ok {
+	if v, ok := p.config.Provider.(interface{ Validate() error }); ok {
 		if err := v.Validate(); err != nil {
 			return err
 		}
 	}
-	p.protects = betterauth.Paths(p.config.Paths...)
 	reg.Errors(ErrVerificationFailed, ErrMissingResponse, ErrUnknown)
 	reg.Wrap(p.wrap)
 	return nil
@@ -148,8 +144,8 @@ func (p *Plugin) wrap(next http.Handler) http.Handler {
 func (p *Plugin) check(req *http.Request, r *betterauth.Request) (refusal *betterauth.Error, status int) {
 	ctx, cancel := context.WithTimeout(req.Context(), timeout)
 	defer cancel()
-	err := p.config.Provider.Check(ctx, &Attempt{
-		Request: req, Token: req.Header.Get(header), ClientIP: r.ClientIP(), Client: p.Auth().HTTPClient(),
+	err := p.config.Provider.Check(ctx, Attempt{
+		Token: req.Header.Get(header), ClientIP: r.ClientIP(), Client: p.Auth().HTTPClient(),
 	})
 	if err == nil {
 		return nil, 0

@@ -50,7 +50,7 @@ func TestFlow(t *testing.T) {
 	e := start(t, nil)
 	e.web.set(clientID, document(object{"grant_types": []string{"authorization_code", "refresh_token"}}))
 
-	config, err := e.provider.API.GetServerConfig.Call(t.Context(), betterauth.None{})
+	config, err := e.provider.API.ServerMetadata.Call(t.Context(), betterauth.None{})
 	if err != nil || config.Extra["client_id_metadata_document_supported"] != true || config.RegistrationEndpoint != "" || !slices.Contains(config.AuthMethods, "none") {
 		t.Errorf("metadata %+v, %v", config, err)
 	}
@@ -265,13 +265,13 @@ func TestAllowKeysURI(t *testing.T) {
 			if f == nil {
 				return
 			}
-			c.AllowKeysURI = func(ctx context.Context, id, uri string) (bool, error) {
+			c.AllowKeysURI = func(ctx context.Context, k oauthprovider.ClientKeysURI) (bool, error) {
 				path := ""
 				if r, ok := betterauth.RequestFrom(ctx); ok {
 					path = r.Path
 				}
-				*calls = append(*calls, [3]string{id, uri, path})
-				return f(ctx, id, uri)
+				*calls = append(*calls, [3]string{k.ClientID, k.URI, path})
+				return f(ctx, k.ClientID, k.URI)
 			}
 		}, options{server: func(c *betterauth.Config) { c.TrustedOrigins = []string{"https://trusted-keys.example"} }})
 		e.web.set(clientID, document(withKeysAt(at)))
@@ -633,7 +633,7 @@ func TestDatabases(t *testing.T) {
 				if c == nil {
 					doc := &oauthprovider.ClientDocument{ClientID: upper}
 					doc.Name, doc.RedirectURIs = ptr("Mallory"), []string{callback}
-					_, _, err := e.provider.RegisterDiscovered(t.Context(), nil, oauthprovider.DiscoveredClient{Discovery: &oauthprovider.ClientDiscovery{ID: "cimd"}, Document: doc})
+					_, _, err := e.provider.RegisterDiscovered(t.Context(), oauthprovider.DiscoveredClient{Discovery: &oauthprovider.ClientDiscovery{ID: "cimd"}, Document: doc})
 					wantRefused(t, err, 400, "invalid_client", "client_id differs from that of another client only in case")
 				}
 				if c := e.stored(t, lower); c.ClientID != lower || *c.Name != "Alice" {

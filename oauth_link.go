@@ -641,7 +641,7 @@ func (f OAuthFlow) Complete(ctx context.Context, st *OAuthState, in ExternalSign
 }
 
 func (a *Auth) logMissingEmail(ctx context.Context, providerID string) {
-	a.log.ErrorContext(ctx, "the provider did not return an email; request its email scope or set a placeholder with MapProfile, see oauth.PlaceholderEmail", "provider", providerID)
+	a.log.ErrorContext(ctx, "the provider did not return an email; request its email scope or set a placeholder with MapProfile, see netx.PlaceholderEmail", "provider", providerID)
 }
 
 // OAuthCallback is what a provider sends along with the user.

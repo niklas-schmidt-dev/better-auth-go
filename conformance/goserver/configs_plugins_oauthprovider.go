@@ -18,17 +18,17 @@ func init() {
 			Scopes:       append(oauthprovider.DefaultScopes(), "items:read", "items:write"),
 			Registration: oauthprovider.Registration{Enabled: true, Anonymous: true, Resources: []string{api}},
 			Resources:    []oauthprovider.ResourceConfig{{Identifier: api, Name: "API", AllowedScopes: []string{"items:read", "items:write"}}},
-			AccessTokenClaims: func(_ context.Context, in *oauthprovider.ClaimsInput) (map[string]any, error) {
+			AccessTokenClaims: func(_ context.Context, in oauthprovider.ClaimsInput) (map[string]any, error) {
 				tier := "machine"
 				if in.User != nil {
 					tier = "user"
 				}
 				return map[string]any{"https://example.com/tier": tier}, nil
 			},
-			UserInfoClaims: func(_ context.Context, in *oauthprovider.UserInfoInput) (map[string]any, error) {
+			UserInfoClaims: func(_ context.Context, in oauthprovider.UserInfoInput) (map[string]any, error) {
 				return map[string]any{"nickname": in.User.Name}, nil
 			},
-			IDTokenClaims: func(context.Context, *oauthprovider.ClaimsInput) (map[string]any, error) {
+			IDTokenClaims: func(context.Context, oauthprovider.ClaimsInput) (map[string]any, error) {
 				return map[string]any{"locale": "en"}, nil
 			},
 			AllowPrelogin: true, AllowKeyRotation: true,

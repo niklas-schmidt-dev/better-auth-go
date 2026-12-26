@@ -190,3 +190,16 @@ func TestDeepList(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestTimes(t *testing.T) {
+	t.Parallel()
+	if got := Now(); got.Location() != time.UTC || got.Nanosecond()%int(time.Millisecond) != 0 || time.Since(got) > time.Minute {
+		t.Errorf("now is %v", got)
+	}
+	const century = 100 * 365 * 24 * time.Hour
+	for n, want := range map[float64]time.Duration{0: 0, 1.5: 1500 * time.Millisecond, -2: -2 * time.Second, 1e300: century, -1e300: -century} {
+		if got := Seconds(n); (got - want).Abs() > time.Microsecond {
+			t.Errorf("%g seconds are %v, want %v", n, got, want)
+		}
+	}
+}

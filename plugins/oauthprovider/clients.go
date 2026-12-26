@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
@@ -56,14 +55,13 @@ func (p *Plugin) Client(ctx context.Context, clientID string) (*Client, error) {
 	if c != nil && c.ClientID != clientID { // some databases ignore case
 		return nil, nil
 	}
-	r, _ := betterauth.RequestFrom(ctx)
 	if c != nil {
 		if text(c.DiscoveryID) != "" {
 			d := p.discovery(*c.DiscoveryID)
 			if d == nil || !d.Matches(clientID) {
 				return nil, nil
 			}
-			return d.Resolve(ctx, r, clientID, c)
+			return d.Resolve(ctx, clientID, c)
 		}
 		if trusted {
 			p.trusted.put(c)
@@ -74,7 +72,7 @@ func (p *Plugin) Client(ctx context.Context, clientID string) (*Client, error) {
 		if !d.Matches(clientID) {
 			continue
 		}
-		if c, err := d.Resolve(ctx, r, clientID, nil); c != nil || err != nil {
+		if c, err := d.Resolve(ctx, clientID, nil); c != nil || err != nil {
 			return c, err
 		}
 	}
@@ -92,57 +90,34 @@ func (p *Plugin) refuseTrusted(clientID string) error {
 
 // storeSecret returns the form in which a client secret is stored.
 func (p *Plugin) storeSecret(ctx context.Context, plain string) (string, error) {
-	s := &p.config.Secrets
-	switch {
-	case s.Hash != nil:
-		return s.Hash(ctx, plain)
-	case s.Encrypt != nil:
-		return s.Encrypt(ctx, plain)
-	case p.config.OpaqueTokens:
-		return p.Auth().Keys().Encrypt(plain), nil
-	}
-	return secret.HashBase64URL(plain), nil
+	return p.config.ClientSecretStorage.Seal(ctx, p.Auth().Keys(), plain)
 }
 
-// openSecret decrypts a secret, which works only with Config.OpaqueTokens.
+// openSecret returns a secret, which works only with Config.OpaqueTokens.
 func (p *Plugin) openSecret(ctx context.Context, stored string) (string, error) {
-	if s := &p.config.Secrets; s.Decrypt != nil {
-		return s.Decrypt(ctx, stored)
-	}
-	return p.Auth().Keys().Decrypt(stored)
+	return p.config.ClientSecretStorage.Open(ctx, p.Auth().Keys(), stored)
 }
 
 // checkSecret compares a presented secret with the stored one.
 func (p *Plugin) checkSecret(ctx context.Context, stored, presented string) (bool, error) {
 	presented, ok := strings.CutPrefix(presented, p.config.Prefix.ClientSecret)
-	if !ok || presented == "" {
+	if !ok || presented == "" || stored == "" {
 		return false, nil
 	}
-	s := &p.config.Secrets
-	if s.Verify != nil {
-		return s.Verify(ctx, presented, stored)
-	}
-	if !p.config.OpaqueTokens {
-		hash, err := p.storeSecret(ctx, presented)
-		return err == nil && hash != "" && secret.Equal(hash, stored), err
-	}
-	plain, err := p.openSecret(ctx, stored)
-	if err != nil {
-		if s.Decrypt != nil {
-			return false, err
-		}
+	ok, err := p.config.ClientSecretStorage.Matches(ctx, p.Auth().Keys(), stored, presented)
+	if err != nil && p.config.ClientSecretStorage == secret.Storage(secret.Encrypted) {
 		return false, nil // made with a secret the server no longer has
 	}
-	return secret.Equal(plain, presented), nil
+	return ok, err
 }
 
 // StoredToken returns the form in which a token or code is stored, to find or
 // delete one by its value.
-func (p *Plugin) StoredToken(ctx context.Context, token string, kind TokenKind) (string, error) {
+func (p *Plugin) StoredToken(ctx context.Context, t Token) (string, error) {
 	if p.config.HashToken != nil {
-		return p.config.HashToken(ctx, token, kind)
+		return p.config.HashToken(ctx, t)
 	}
-	return secret.HashBase64URL(token), nil
+	return secret.HashBase64URL(t.Value), nil
 }
 
 const letters = secret.Lower + secret.Upper

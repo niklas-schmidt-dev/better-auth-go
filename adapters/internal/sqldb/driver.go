@@ -174,6 +174,8 @@ func (r *runner) wrap(ctx context.Context, err error) error {
 	switch r.dialect.Classify(err) {
 	case Unique:
 		return &uniqueError{err}
+	case NoTable:
+		return fmt.Errorf("%w: %w", db.ErrNoTable, err)
 	case Conflict, Busy:
 		return fmt.Errorf("%w: %w", db.ErrTxConflict, err)
 	}

@@ -177,7 +177,7 @@ func (p *Plugin) principal(ctx context.Context, r *betterauth.Request) (*Princip
 		}
 	} else if verify := p.config.VerifyToken; verify != nil {
 		var v *Verification
-		if v, err = verify(ctx, r, token); v != nil && err == nil {
+		if v, err = verify(ctx, token); v != nil && err == nil {
 			principal = p.verified(v)
 		}
 	}
@@ -239,8 +239,8 @@ func errDomain(event string) error {
 }
 
 // bind returns the row of a connection and creates it for the first request.
-func (p *Plugin) bind(ctx context.Context, principal *Principal) (*ConnectionRow, error) {
-	row, err := p.connectionRow(ctx, &ConnectionRow{
+func (p *Plugin) bind(ctx context.Context, principal *Principal) (*connectionRow, error) {
+	row, err := p.connectionRow(ctx, &connectionRow{
 		ConnectionID: principal.ConnectionID, ProvisioningDomainID: principal.ProvisioningDomainID, Status: Active,
 	})
 	if err != nil {
@@ -254,7 +254,7 @@ func (p *Plugin) bind(ctx context.Context, principal *Principal) (*ConnectionRow
 
 // connectionRow returns the row of a connection. If there is none it stores
 // initial, of which one of several concurrent callers wins.
-func (p *Plugin) connectionRow(ctx context.Context, initial *ConnectionRow) (*ConnectionRow, error) {
+func (p *Plugin) connectionRow(ctx context.Context, initial *connectionRow) (*connectionRow, error) {
 	row, err := p.findConnection(ctx, initial.ConnectionID)
 	if !errors.Is(err, db.ErrNotFound) {
 		return row, err
@@ -262,7 +262,7 @@ func (p *Plugin) connectionRow(ctx context.Context, initial *ConnectionRow) (*Co
 	if initial.ProvisioningDomainID == "" {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownConnection, initial.ConnectionID)
 	}
-	initial.ConnectionKey, initial.CreatedAt = connectionKey(initial.ConnectionID), now()
+	initial.ConnectionKey, initial.CreatedAt = connectionKey(initial.ConnectionID), js.Now()
 	if err = p.db().Insert(ctx, initial); err == nil {
 		return initial, nil
 	}
@@ -272,8 +272,8 @@ func (p *Plugin) connectionRow(ctx context.Context, initial *ConnectionRow) (*Co
 	return p.findConnection(ctx, initial.ConnectionID)
 }
 
-func (p *Plugin) findConnection(ctx context.Context, id string) (*ConnectionRow, error) {
-	return p.db().First[ConnectionRow](ctx, db.Eq("connectionKey", connectionKey(id)))
+func (p *Plugin) findConnection(ctx context.Context, id string) (*connectionRow, error) {
+	return p.db().First[connectionRow](ctx, db.Eq("connectionKey", connectionKey(id)))
 }
 
 // fence fails if the connection has been retired in the meantime. It is the last
@@ -287,14 +287,14 @@ func (p *Plugin) fence(ctx context.Context, connection string) error {
 	return err
 }
 
-func (p *Plugin) tryFence(ctx context.Context, connection string) (*ConnectionRow, error) {
-	return p.db().Update[ConnectionRow](ctx, db.Patch{"decommissionRevision": db.Add(1)},
+func (p *Plugin) tryFence(ctx context.Context, connection string) (*connectionRow, error) {
+	return p.db().Update[connectionRow](ctx, db.Patch{"decommissionRevision": db.Add(1)},
 		db.Eq("connectionKey", connectionKey(connection)), db.Eq("connectionId", connection), db.Eq("decommissionStatus", Active))
 }
 
 // retired returns which of the connections no longer count.
 func (p *Plugin) retired(ctx context.Context, connections []string) (map[string]bool, error) {
-	rows, err := findIn[ConnectionRow](ctx, p.db(), "connectionId", unique(connections))
+	rows, err := findIn[connectionRow](ctx, p.db(), "connectionId", unique(connections))
 	if err != nil {
 		return nil, err
 	}

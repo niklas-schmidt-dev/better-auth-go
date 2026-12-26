@@ -92,8 +92,8 @@ func TestIPVectors(t *testing.T) {
 		}
 		want := texts(v[1])
 		for i, subnet := range []int{0, 128, 48, 57, -1} {
-			if got := NormalizeIP(addr, subnet); got != want[i] {
-				t.Errorf("NormalizeIP(%q, %d) = %s, want %s", text, subnet, got, want[i])
+			if got := normalizeIP(addr, subnet); got != want[i] {
+				t.Errorf("normalizeIP(%q, %d) = %s, want %s", text, subnet, got, want[i])
 			}
 		}
 	}
@@ -125,15 +125,15 @@ func TestHostVectors(t *testing.T) {
 	t.Parallel()
 	for _, v := range vector(t, "hosts") {
 		v := texts(v)
-		h := ParseHost(v[0])
+		h := classifyHost(v[0])
 		literal := "fqdn"
-		if h.Addr.Is4() {
+		if h.addr.Is4() {
 			literal = "ipv4"
-		} else if h.Addr.Is6() {
+		} else if h.addr.Is6() {
 			literal = "ipv6"
 		}
-		if got := []string{v[0], h.Kind.String(), literal, h.Canonical}; !slices.Equal(got, v) {
-			t.Errorf("ParseHost = %q, want %q", got, v)
+		if got := []string{v[0], h.kind.String(), literal, h.canonical}; !slices.Equal(got, v) {
+			t.Errorf("classifyHost = %q, want %q", got, v)
 		}
 	}
 }
@@ -155,8 +155,8 @@ func TestGlobVectors(t *testing.T) {
 		v := v.([]any)
 		want := texts(v[1])
 		for _, s := range samples {
-			if got := MatchHost(s, v[0].(string)); got != slices.Contains(want, s) {
-				t.Errorf("MatchHost(%q, %q) = %v", s, v[0], got)
+			if got := matchHost(s, v[0].(string)); got != slices.Contains(want, s) {
+				t.Errorf("matchHost(%q, %q) = %v", s, v[0], got)
 			}
 		}
 	}
@@ -212,32 +212,6 @@ func query(v any) Query {
 	return q
 }
 
-func TestPathVectors(t *testing.T) {
-	t.Parallel()
-	for _, v := range vector(t, "routes") {
-		v := texts(v)
-		if got := RoutePath(v[0], v[1]); got != v[2] {
-			t.Errorf("RoutePath(%q, %q) = %q, want %q", v[0], v[1], got, v[2])
-		}
-	}
-	for _, v := range vector(t, "withPath") {
-		v := v.([]any)
-		base := BaseURL{URL: v[0].(string), Path: v[1].(string)}
-		got, err := base.Static()
-		if want, ok := v[2].(string); got != want || (err == nil) != ok {
-			t.Errorf("%+v = %q, %v; want %v", base, got, err, v[2])
-		}
-	}
-	for _, v := range vector(t, "forwarded") {
-		v := texts(v)
-		r := &http.Request{Host: "localhost:3000", Header: http.Header{"X-Forwarded-Host": {v[0]}, "X-Forwarded-Proto": {v[1]}}}
-		base := BaseURL{Path: "/auth", TrustProxyHeaders: true}
-		if got, err := base.Resolve(r); err != nil || got != v[2] {
-			t.Errorf("forwarded %q %q = %q, %v; want %q", v[1], v[0], got, err, v[2])
-		}
-	}
-}
-
 func TestRedirectVectors(t *testing.T) {
 	t.Parallel()
 	lines := func(err error) []string {
@@ -257,10 +231,11 @@ func TestRedirectVectors(t *testing.T) {
 		if got := lines(CheckSafeURL(uri)); !slices.Equal(got, safe) {
 			t.Errorf("CheckSafeURL(%q) = %q, want %q", uri, got, safe)
 		}
-		if got := IsSafeScheme(uri); got != v[3] {
-			t.Errorf("IsSafeScheme(%q) = %v", uri, got)
+		u, err := ParseURL(uri)
+		if got := err != nil || !isDangerous(u.Scheme); got != v[3] {
+			t.Errorf("isDangerous(%q) = %v", uri, !got)
 		}
-		if u, err := ParseURL(uri); err == nil {
+		if err == nil {
 			if got := IsReverseDomainURI(u); got != v[4] {
 				t.Errorf("IsReverseDomainURI(%q) = %v", uri, got)
 			}

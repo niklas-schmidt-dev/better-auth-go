@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -150,7 +151,7 @@ func loadRecording(t *testing.T) *recording {
 var testCredentials = Config{ClientID: "client id/1", ClientSecret: "s3cret &+"}
 
 func testAssertion(_ context.Context, r oauth.AssertionRequest) (string, error) {
-	return r.ClientID + "|" + r.TokenEndpoint + "|" + r.GrantType, nil
+	return r.ClientID + "|" + r.TokenURL + "|" + r.GrantType, nil
 }
 
 // testProviders builds every provider from the shared settings alone. Variants
@@ -320,7 +321,7 @@ func buildVariant(t *testing.T, id, variant string, tr *transport) oauth.Provide
 	case "bare":
 		c.DisableDefaultScopes = true
 	case "endpoint":
-		c.Endpoints.Authorization = "https://Proxy.example:443/authorize?tenant=a%20b&&prompt=login&state=old"
+		c.AuthorizationURL = "https://Proxy.example:443/authorize?tenant=a%20b&&prompt=login&state=old"
 	default:
 		build := testVariants[id+"/"+variant]
 		if build == nil {
@@ -344,10 +345,8 @@ var testInputs = map[string]oauth.AuthorizationRequest{
 		Scopes:       []string{"extra.one", "https://scopes.example/two"},
 		LoginHint:    "user+tag@example.com",
 		Display:      "popup",
-		Extra: url.Values{
-			"access_type": {"caller"}, "appid": {"caller"}, "client_key": {"caller"}, "custom": {"a b~*'é"},
-			"identity_provider": {"caller"}, "state": {"attacker"},
-		},
+		Extra: netx.Params("access_type", "caller", "appid", "caller", "client_key", "caller", "custom", "a b~*'é",
+			"identity_provider", "caller", "state", "attacker"),
 	},
 	"noVerifier": {State: "state-3", RedirectURI: testCallback},
 }

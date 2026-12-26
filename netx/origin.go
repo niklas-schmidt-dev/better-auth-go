@@ -13,7 +13,8 @@ import (
 //
 //	https://app.example.com    exactly this origin
 //	https://*.example.com      a wildcard over the whole origin
-//	*.example.com              a wildcard over the host, for any scheme
+//	*.example.com              a wildcard over the host, for any scheme that has
+//	                           no URLs that run code
 //	myapp://                   every URL of a custom scheme
 //	myapp://callback/path      a custom scheme with this host, and this path or
 //	                           one below it
@@ -21,7 +22,7 @@ import (
 // Wildcards are those of [Glob]. A host pattern made only of digits, dots and
 // wildcards names an address range and admits nothing but IPv4 addresses, so
 // 192.168.* does not match 192.168.evil.com.
-type Origins []originPattern
+type Origins struct{ patterns []originPattern }
 
 type originPattern struct {
 	text     string
@@ -38,7 +39,7 @@ type originPattern struct {
 
 // ParseOrigins compiles patterns. Empty ones are skipped.
 func ParseOrigins(patterns ...string) Origins {
-	list := make(Origins, 0, len(patterns))
+	list := make([]originPattern, 0, len(patterns))
 	for _, text := range patterns {
 		if text == "" {
 			continue
@@ -62,15 +63,23 @@ func ParseOrigins(patterns ...string) Origins {
 		}
 		list = append(list, p)
 	}
-	return list
+	return Origins{list}
+}
+
+// With returns a list that has further patterns.
+func (o Origins) With(patterns ...string) Origins {
+	return Origins{append(slices.Clip(o.patterns), ParseOrigins(patterns...).patterns...)}
 }
 
 // Trusts reports whether an absolute URL has a trusted origin.
 func (o Origins) Trusts(url string) bool {
-	if strings.HasPrefix(url, "/") || len(o) == 0 {
+	if strings.HasPrefix(url, "/") || len(o.patterns) == 0 {
 		return false
 	}
 	parsed, err := ParseURL(url)
+	if err == nil && isDangerous(parsed.Scheme) {
+		return false
+	}
 	web := err != nil || parsed.Scheme == "http" || parsed.Scheme == "https"
 	host, origin := "", ""
 	if err == nil {
@@ -81,8 +90,8 @@ func (o Origins) Trusts(url string) bool {
 	if !web {
 		custom, customOK = parseCustomURL(url, false)
 	}
-	for i := range o {
-		p := &o[i]
+	for i := range o.patterns {
+		p := &o.patterns[i]
 		switch {
 		case p.hostOnly:
 			if host != "" && p.glob.Match(host) && admitsHost(p.hosts, host) {
@@ -109,7 +118,7 @@ func (o Origins) Trusts(url string) bool {
 // Lists reports whether origin is an entry of its own, not one that a wildcard
 // admits.
 func (o Origins) Lists(origin string) bool {
-	return slices.ContainsFunc(o, func(p originPattern) bool { return !p.wildcard && p.text == origin })
+	return slices.ContainsFunc(o.patterns, func(p originPattern) bool { return !p.wildcard && p.text == origin })
 }
 
 // TrustsRedirect is Trusts that also accepts a safe path on the own origin.
@@ -249,7 +258,8 @@ const ownOrigin = "https://better-auth.invalid"
 var ownURL, _ = ParseURL(ownOrigin)
 
 // IsSafePath reports whether s is a path, with optional query and fragment, that
-// browsers and routers agree stays on the own origin.
+// browsers and routers agree stays on the own origin, also after its dot segments
+// are resolved.
 func IsSafePath(s string) bool {
 	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.Contains(s, `\`) || hasControl(s) {
 		return false
@@ -264,5 +274,5 @@ func IsSafePath(s string) bool {
 		}
 	}
 	u, err := ownURL.Resolve(s)
-	return err == nil && u.Origin() == ownOrigin
+	return err == nil && u.Origin() == ownOrigin && !strings.HasPrefix(u.Path, "//")
 }

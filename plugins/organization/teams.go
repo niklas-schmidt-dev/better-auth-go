@@ -12,11 +12,12 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
 
-// CreateTeamInput is the input of CreateTeam.
+// CreateTeamInput is the input of [API.CreateTeam].
 type CreateTeamInput struct {
 	Name           string `json:"name" doc:"The name of the team. Eg: \"my-team\""`
 	OrganizationID string `json:"organizationId" check:"optional" doc:"The organization ID which the team will be created in. Defaults to the active organization. Eg: \"organization-id\""`
@@ -24,15 +25,15 @@ type CreateTeamInput struct {
 	Extra map[string]any `json:",embed"`
 }
 
-// UpdateTeamInput is the input of UpdateTeam.
+// UpdateTeamInput is the input of [API.UpdateTeam].
 type UpdateTeamInput struct {
-	TeamID string     `json:"teamId" doc:"The ID of the team to be updated. Eg: \"team-id\""`
-	Data   TeamUpdate `json:"data"`
+	TeamID string      `json:"teamId" doc:"The ID of the team to be updated. Eg: \"team-id\""`
+	Data   TeamChanges `json:"data"`
 }
 
-// TeamUpdate holds new values for a team. Fields that are not set stay as they
+// TeamChanges holds new values for a team. Fields that are not set stay as they
 // are.
-type TeamUpdate struct {
+type TeamChanges struct {
 	Name *string `json:"name" check:"nonempty"`
 	// OrganizationID says which organization the team belongs to, by default the
 	// active one. It does not move the team.
@@ -41,8 +42,8 @@ type TeamUpdate struct {
 	Extra map[string]any `json:",embed"`
 }
 
-// RemoveTeamInput is the input of RemoveTeam.
-type RemoveTeamInput struct {
+// DeleteTeamInput is the input of [API.DeleteTeam].
+type DeleteTeamInput struct {
 	TeamID         string `json:"teamId" doc:"The team ID of the team to remove. Eg: \"team-id\""`
 	OrganizationID string `json:"organizationId" check:"optional" doc:"The organization ID which the team falls under. If not provided, it will default to the user's active organization. Eg: \"organization-id\""`
 }
@@ -52,29 +53,29 @@ type MessageResult struct {
 	Message string `json:"message"`
 }
 
-// ListOrganizationTeamsInput is the input of ListOrganizationTeams.
-type ListOrganizationTeamsInput struct {
+// ListTeamsInput is the input of [API.ListTeams].
+type ListTeamsInput struct {
 	OrganizationID string `query:"organizationId" check:"optional" doc:"The organization ID which the teams are under to list. Defaults to the users active organization. Eg: \"organization-id\""`
 }
 
-// SetActiveTeamInput is the input of SetActiveTeam. A null TeamID leaves the
+// SetActiveTeamInput is the input of [API.SetActiveTeam]. A null TeamID leaves the
 // active team. Without a value the current one is confirmed.
 type SetActiveTeamInput struct {
 	TeamID opt.Value[string] `json:"teamId" doc:"The team id to set as active. It can be null to unset the active team"`
 }
 
-// ListUserTeamsInput is the input of ListUserTeams.
+// ListUserTeamsInput is the input of [API.ListUserTeams].
 type ListUserTeamsInput struct {
 	UserID         string `query:"userId" check:"optional" doc:"The user ID to list teams for. Defaults to the current session user."`
 	OrganizationID string `query:"organizationId" check:"optional" doc:"The organization ID to scope the team list to. When omitted on a self-query, teams are returned across every organization the user belongs to. When querying another user, falls back to the session's active organization and is required if there is no active organization."`
 }
 
-// ListTeamMembersInput is the input of ListTeamMembers.
+// ListTeamMembersInput is the input of [API.ListTeamMembers].
 type ListTeamMembersInput struct {
 	TeamID string `query:"teamId" check:"optional" doc:"The team whose members we should return. If this is not provided the members of the current active team get returned."`
 }
 
-// TeamMemberInput is the input of AddTeamMember and RemoveTeamMember.
+// TeamMemberInput is the input of [API.AddTeamMember] and [API.RemoveTeamMember].
 type TeamMemberInput struct {
 	TeamID         string `json:"teamId" doc:"The team of the member."`
 	UserID         string `json:"userId" check:"coerce" doc:"The user Id which represents the member."`
@@ -93,11 +94,11 @@ func (p *Plugin) teamEndpoints() {
 		Name: "updateTeam", Methods: post, Path: "/organization/update-team", NeedsHeader: true, Use: session, Columns: input("data", extra, true),
 		Doc: betterauth.Doc{Description: "Update an existing team in an organization"},
 	}, p.updateTeam)
-	p.API.RemoveTeam = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.DeleteTeam = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "removeTeam", Methods: post, Path: "/organization/remove-team",
 		Doc: betterauth.Doc{Description: "Remove a team from an organization"},
 	}, p.removeTeam)
-	p.API.ListOrganizationTeams = betterauth.NewEndpoint(betterauth.Spec{
+	p.API.ListTeams = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "listOrganizationTeams", Methods: get, Path: "/organization/list-teams", NeedsHeader: true, Use: session,
 		Doc: betterauth.Doc{Description: "List all teams in an organization"},
 	}, p.listOrganizationTeams)
@@ -132,13 +133,12 @@ func (p *Plugin) team(ctx context.Context, organizationID, id string) (*Team, er
 	return t, err
 }
 
-// teamLimit returns the number of members a team may have, if there is a limit.
-func (p *Plugin) teamLimit(ctx context.Context, organizationID, teamID string, s *betterauth.SessionUser) (limit int, limited bool, err error) {
-	if f := p.config.Teams.MemberLimit; f != nil {
-		limit, err = f(ctx, TeamLimitInput{TeamID: teamID, OrganizationID: organizationID, Session: s})
-		return limit, true, err
+// teamLimit returns the number of members a team may have, or a negative one.
+func (p *Plugin) teamLimit(ctx context.Context, organizationID, teamID string, s *betterauth.SessionUser) (int, error) {
+	if f := p.config.Teams.MaxMembersFunc; f != nil {
+		return f(ctx, MaxTeamMembersInput{TeamID: teamID, OrganizationID: organizationID, Session: s})
 	}
-	return p.config.Teams.MaxMembers, p.config.Teams.MaxMembers > 0, nil
+	return p.config.Teams.MaxMembers, nil
 }
 
 // membershipKey equals what the TypeScript server stores.
@@ -157,7 +157,7 @@ func (p *Plugin) teamMember(ctx context.Context, teamID, userID string) (*TeamMe
 // member count of the team is what enforces the limit: raising it locks the row,
 // so requests for the last seat wait for each other.
 func (p *Plugin) joinTeam(ctx context.Context, organizationID, teamID, userID string, s *betterauth.SessionUser) (*TeamMember, error) {
-	limit, limited, err := p.teamLimit(ctx, organizationID, teamID, s)
+	limit, err := p.teamLimit(ctx, organizationID, teamID, s)
 	if err != nil {
 		return nil, err
 	}
@@ -181,21 +181,21 @@ func (p *Plugin) joinTeam(ctx context.Context, organizationID, teamID, userID st
 			return err
 		}
 		seat := []db.Query{id}
-		if limited {
+		if limit >= 0 {
 			seat = append(seat, db.Lt("memberCount", limit))
 		}
 		taken, err := conn.UpdateAll[Team](ctx, db.Patch{"memberCount": db.Add(1)}, seat...)
 		if err != nil {
 			return err
 		}
-		if taken == 0 && limited {
+		if taken == 0 && limit >= 0 {
 			// The last seat may have gone to the same user a moment ago.
 			if joined, err = p.teamMember(ctx, teamID, userID); joined != nil || err != nil {
 				return err
 			}
 			return ErrTeamMemberLimitReached.WithStatus(http.StatusForbidden)
 		}
-		joined = &TeamMember{TeamID: teamID, UserID: userID, MembershipKey: &key, CreatedAt: new(now())}
+		joined = &TeamMember{TeamID: teamID, UserID: userID, MembershipKey: &key, CreatedAt: new(js.Now())}
 		err = conn.Insert(ctx, joined)
 		if !errors.Is(err, db.ErrUnique) {
 			return p.undoWithoutTx(ctx, err, func(ctx context.Context) error { return p.freeSeats(ctx, []string{teamID}) })
@@ -271,7 +271,7 @@ func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
 }
 
 func (p *Plugin) createDefaultTeam(ctx context.Context, o *Organization, u *betterauth.User) (*Team, error) {
-	t := &Team{OrganizationID: o.ID, Name: o.Name, CreatedAt: now()}
+	t := &Team{OrganizationID: o.ID, Name: o.Name, CreatedAt: js.Now()}
 	e := &TeamEvent{Team: t, Organization: o, User: u}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.BeforeCreateTeam }); err != nil {
 		return nil, err
@@ -304,7 +304,7 @@ func (p *Plugin) joinDefaultTeam(ctx context.Context, teamID, userID string) (*T
 	if err != nil {
 		return nil, err
 	}
-	m := &TeamMember{TeamID: teamID, UserID: userID, MembershipKey: &key, CreatedAt: new(now())}
+	m := &TeamMember{TeamID: teamID, UserID: userID, MembershipKey: &key, CreatedAt: new(js.Now())}
 	if err := p.Auth().DB().Insert(ctx, m); err != nil {
 		return nil, err
 	}
@@ -319,94 +319,94 @@ func sessionUser(s *betterauth.SessionUser) *betterauth.User {
 	return &s.User
 }
 
-func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *CreateTeamInput) (*Team, error) {
+func (p *Plugin) createTeam(ctx context.Context, r *betterauth.Request, in *CreateTeamInput) (Team, error) {
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	if session == nil && !trusted(r) {
-		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
+		return Team{}, betterauth.StatusError(http.StatusUnauthorized, "")
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
+		return Team{}, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if session != nil {
 		m, err := p.member(ctx, id, session.User.ID, ErrNotAllowedToInvite.WithStatus(http.StatusForbidden))
 		if err != nil {
-			return nil, err
+			return Team{}, err
 		}
-		if err := p.require(ctx, m, CanCreateTeams, ErrNotAllowedToCreateTeams.WithStatus(http.StatusForbidden)); err != nil {
-			return nil, err
+		if err := p.require(ctx, m, TeamCreate, ErrNotAllowedToCreateTeams.WithStatus(http.StatusForbidden)); err != nil {
+			return Team{}, err
 		}
 	}
 	limit := p.config.Teams.Max
-	if p.config.Teams.Limit != nil {
-		if limit, err = p.config.Teams.Limit(ctx, id, session); err != nil {
-			return nil, err
+	if p.config.Teams.MaxFunc != nil {
+		if limit, err = p.config.Teams.MaxFunc(ctx, MaxTeamsInput{OrganizationID: id, Session: session}); err != nil {
+			return Team{}, err
 		}
 	}
-	if limit > 0 {
+	if limit >= 0 {
 		n, err := p.Auth().DB().Count[Team](ctx, db.Eq("organizationId", id))
 		if err != nil {
-			return nil, err
+			return Team{}, err
 		}
-		if n >= limit {
-			return nil, ErrTooManyTeams.WithStatus(http.StatusBadRequest)
+		if reached(limit, n) {
+			return Team{}, ErrTooManyTeams.WithStatus(http.StatusBadRequest)
 		}
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	extra, err := parseExtra(p.config.Tables.Team.Extra, in.Extra, true)
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
-	created := now()
+	created := js.Now()
 	t := &Team{Name: in.Name, OrganizationID: id, CreatedAt: created, UpdatedAt: &created, Extra: extra}
 	e := &TeamEvent{Team: t, Organization: o, User: sessionUser(session)}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.BeforeCreateTeam }); err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	if err := p.Auth().DB().InsertWithID(ctx, t); err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.AfterCreateTeam }); err != nil {
-		return nil, err
+		return Team{}, err
 	}
-	return p.public(t, teamExtra), nil
+	return *p.public(t, teamExtra), nil
 }
 
-func (p *Plugin) updateTeam(ctx context.Context, r *betterauth.Request, in *UpdateTeamInput) (*Team, error) {
+func (p *Plugin) updateTeam(ctx context.Context, r *betterauth.Request, in *UpdateTeamInput) (Team, error) {
 	session := r.Session()
 	id := orActive(r, in.Data.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
+		return Team{}, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	refused := ErrNotAllowedToUpdateTeam.WithStatus(http.StatusForbidden)
 	m, err := p.member(ctx, id, session.User.ID, refused)
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
-	if err := p.require(ctx, m, CanUpdateTeams, refused); err != nil {
-		return nil, err
+	if err := p.require(ctx, m, TeamUpdate, refused); err != nil {
+		return Team{}, err
 	}
 	t, err := p.team(ctx, id, in.TeamID)
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	update := in.Data
 	if update.Extra, err = parseExtra(p.config.Tables.Team.Extra, update.Extra, false); err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	e := &TeamUpdateEvent{TeamEvent: TeamEvent{Team: t, Organization: o, User: &session.User}, Update: &update}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamUpdateEvent] { return h.BeforeUpdateTeam }); err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	set := patch(update.Extra, db.Patch{})
 	if update.Name != nil {
@@ -414,71 +414,71 @@ func (p *Plugin) updateTeam(ctx context.Context, r *betterauth.Request, in *Upda
 	}
 	updated, err := p.Auth().DB().Update[Team](ctx, set, db.Eq("id", t.ID))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, ErrTeamNotFound.WithStatus(http.StatusBadRequest)
+		return Team{}, ErrTeamNotFound.WithStatus(http.StatusBadRequest)
 	}
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
 	err = p.after(ctx, &TeamEvent{Team: updated, Organization: o, User: &session.User}, func(h *Hooks) Hook[TeamEvent] { return h.AfterUpdateTeam })
 	if err != nil {
-		return nil, err
+		return Team{}, err
 	}
-	return p.public(updated, teamExtra), nil
+	return *p.public(updated, teamExtra), nil
 }
 
-func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *RemoveTeamInput) (*MessageResult, error) {
+func (p *Plugin) removeTeam(ctx context.Context, r *betterauth.Request, in *DeleteTeamInput) (MessageResult, error) {
 	session, err := r.Authenticate(ctx, betterauth.AuthenticateOptions{})
 	if err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
-		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
+		return MessageResult{}, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
 	}
 	if session == nil && !trusted(r) {
-		return nil, betterauth.StatusError(http.StatusUnauthorized, "")
+		return MessageResult{}, betterauth.StatusError(http.StatusUnauthorized, "")
 	}
 	if session != nil {
 		refused := ErrNotAllowedToDeleteTeam.WithStatus(http.StatusForbidden)
 		m, err := p.member(ctx, id, session.User.ID, refused)
 		if err != nil {
-			return nil, err
+			return MessageResult{}, err
 		}
 		if ActiveTeamID(&session.Session) == in.TeamID {
-			return nil, refused
+			return MessageResult{}, refused
 		}
-		if err := p.require(ctx, m, CanDeleteTeams, ErrNotAllowedToDeleteTeams.WithStatus(http.StatusForbidden)); err != nil {
-			return nil, err
+		if err := p.require(ctx, m, TeamDelete, ErrNotAllowedToDeleteTeams.WithStatus(http.StatusForbidden)); err != nil {
+			return MessageResult{}, err
 		}
 	}
 	t, err := p.team(ctx, id, in.TeamID)
 	if err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	if !p.config.Teams.AllowRemovingAll {
 		n, err := p.Auth().DB().Count[Team](ctx, db.Eq("organizationId", id))
 		if err != nil {
-			return nil, err
+			return MessageResult{}, err
 		}
 		if n <= 1 {
-			return nil, ErrLastTeam.WithStatus(http.StatusBadRequest)
+			return MessageResult{}, ErrLastTeam.WithStatus(http.StatusBadRequest)
 		}
 	}
 	o, err := p.organization(ctx, db.Eq("id", id))
 	if err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	e := &TeamEvent{Team: t, Organization: o, User: sessionUser(session)}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.BeforeDeleteTeam }); err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	if err := p.Auth().DB().InTx(ctx, func(ctx context.Context) error { return p.deleteTeam(ctx, t) }); err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamEvent] { return h.AfterDeleteTeam }); err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
-	return &MessageResult{Message: "Team removed successfully."}, nil
+	return MessageResult{Message: "Team removed successfully."}, nil
 }
 
 // deleteTeam removes a team and takes it out of pending invitations, so that
@@ -512,7 +512,7 @@ func (p *Plugin) deleteTeam(ctx context.Context, t *Team) error {
 	return nil
 }
 
-func (p *Plugin) listOrganizationTeams(ctx context.Context, r *betterauth.Request, in *ListOrganizationTeamsInput) ([]Team, error) {
+func (p *Plugin) listOrganizationTeams(ctx context.Context, r *betterauth.Request, in *ListTeamsInput) ([]Team, error) {
 	id := orActive(r, in.OrganizationID)
 	if id == "" {
 		return nil, ErrNoActiveOrganization.WithStatus(http.StatusBadRequest)
@@ -571,7 +571,7 @@ func (p *Plugin) listUserTeams(ctx context.Context, r *betterauth.Request, in *L
 			return nil, err
 		}
 		// The teams of others are for those who manage members.
-		if err := p.require(ctx, m, CanUpdateMembers, ErrNotAllowedToUpdateMember.WithStatus(http.StatusForbidden)); err != nil {
+		if err := p.require(ctx, m, MemberUpdate, ErrNotAllowedToUpdateMember.WithStatus(http.StatusForbidden)); err != nil {
 			return nil, err
 		}
 		if _, err := p.member(ctx, id, in.UserID, ErrUserNotMember.WithStatus(http.StatusBadRequest)); err != nil {
@@ -684,37 +684,37 @@ func (p *Plugin) teamMemberEvent(ctx context.Context, r *betterauth.Request, in 
 	return &TeamMemberEvent{Team: t, User: u, Organization: o}, nil
 }
 
-func (p *Plugin) addTeamMember(ctx context.Context, r *betterauth.Request, in *TeamMemberInput) (*TeamMember, error) {
-	e, err := p.teamMemberEvent(ctx, r, in, permission{CanUpdateMembers, ErrNotAllowedToAddTeamMember})
+func (p *Plugin) addTeamMember(ctx context.Context, r *betterauth.Request, in *TeamMemberInput) (TeamMember, error) {
+	e, err := p.teamMemberEvent(ctx, r, in, permission{MemberUpdate, ErrNotAllowedToAddTeamMember})
 	if err != nil {
-		return nil, err
+		return TeamMember{}, err
 	}
 	e.TeamMember = &TeamMember{TeamID: in.TeamID, UserID: in.UserID}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.BeforeAddTeamMember }); err != nil {
-		return nil, err
+		return TeamMember{}, err
 	}
 	if e.TeamMember, err = p.joinTeam(ctx, e.Organization.ID, in.TeamID, in.UserID, r.Session()); err != nil {
-		return nil, err
+		return TeamMember{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.AfterAddTeamMember }); err != nil {
-		return nil, err
+		return TeamMember{}, err
 	}
-	return e.TeamMember, nil
+	return *e.TeamMember, nil
 }
 
-func (p *Plugin) removeTeamMember(ctx context.Context, r *betterauth.Request, in *TeamMemberInput) (*MessageResult, error) {
-	e, err := p.teamMemberEvent(ctx, r, in, permission{CanDeleteMembers, ErrNotAllowedToRemoveTeamMember})
+func (p *Plugin) removeTeamMember(ctx context.Context, r *betterauth.Request, in *TeamMemberInput) (MessageResult, error) {
+	e, err := p.teamMemberEvent(ctx, r, in, permission{MemberDelete, ErrNotAllowedToRemoveTeamMember})
 	if err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	if e.TeamMember, err = p.teamMember(ctx, in.TeamID, in.UserID); err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	if e.TeamMember == nil {
-		return nil, ErrUserNotTeamMember.WithStatus(http.StatusBadRequest)
+		return MessageResult{}, ErrUserNotTeamMember.WithStatus(http.StatusBadRequest)
 	}
 	if err := p.before(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.BeforeRemoveTeamMember }); err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
 		n, err := p.Auth().DB().Delete[TeamMember](ctx, db.Eq("teamId", in.TeamID), db.Eq("userId", in.UserID))
@@ -724,10 +724,10 @@ func (p *Plugin) removeTeamMember(ctx context.Context, r *betterauth.Request, in
 		return p.freeSeats(ctx, []string{in.TeamID})
 	})
 	if err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
 	if err := p.after(ctx, e, func(h *Hooks) Hook[TeamMemberEvent] { return h.AfterRemoveTeamMember }); err != nil {
-		return nil, err
+		return MessageResult{}, err
 	}
-	return &MessageResult{Message: "Team member removed successfully."}, nil
+	return MessageResult{Message: "Team member removed successfully."}, nil
 }

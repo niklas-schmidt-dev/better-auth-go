@@ -16,64 +16,64 @@ import (
 
 // refreshGrant exchanges a refresh token. Every use replaces the token; see
 // Config.ReuseInterval for what happens to the old one.
-func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *TokenInput) (*TokenResponse, error) {
+func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *TokenInput) (TokenResponse, error) {
 	c, err := p.credentials(ctx, r, in.ClientCredentials, endpointURL(r, pathToken))
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	switch {
 	case c.clientID == "":
-		return nil, badRequest(codeInvalidRequest, "Missing required client_id")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "Missing required client_id")
 	case text(in.RefreshToken) == "":
-		return nil, badRequest(codeInvalidRequest, "Missing a required refresh_token for refresh_token grant")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "Missing a required refresh_token for refresh_token grant")
 	}
 	client, err := p.authenticate(ctx, c, oauth.GrantRefreshToken)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	plain, err := p.decodeRefreshToken(ctx, *in.RefreshToken)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	token, err := p.findRefreshToken(ctx, plain)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	refused := badRequest(codeInvalidGrant, "invalid refresh token")
 	switch {
 	case token == nil:
-		return nil, badRequest(codeInvalidGrant, "session not found")
+		return TokenResponse{}, badRequest(codeInvalidGrant, "session not found")
 	case token.ClientID != client.ClientID || token.ExpiresAt.Before(time.Now()):
-		return nil, refused
+		return TokenResponse{}, refused
 	}
 
 	resources := in.Resource.list()
 	if resources == nil {
 		resources = token.Resources
 	} else if token.Resources != nil && !containsAll(token.Resources, resources) {
-		return nil, badRequest(codeInvalidTarget, "requested resource invalid")
+		return TokenResponse{}, badRequest(codeInvalidTarget, "requested resource invalid")
 	}
 	scopes := token.Scopes
 	if in.Scope != nil {
 		scopes = splitScopes(*in.Scope)
 		for _, s := range scopes {
 			if !slices.Contains(token.Scopes, s) {
-				return nil, badRequest(codeInvalidScope, "unable to issue scope "+s)
+				return TokenResponse{}, badRequest(codeInvalidScope, "unable to issue scope "+s)
 			}
 		}
 	}
 	if err := client.allowScopes(scopes); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 
 	// A token that ends with its session was never rotated. Presenting one after
 	// the user has signed out is no theft.
 	sessionID, ended, err := p.refreshSession(ctx, token)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if ended {
-		return nil, refused
+		return TokenResponse{}, refused
 	}
 	issue := &Issue{
 		Client: client, Scopes: scopes, Resources: resources, ReferenceID: text(token.ReferenceID), SessionID: sessionID,
@@ -86,9 +86,9 @@ func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *To
 		return p.reused(ctx, r, issue)
 	}
 	if issue.User, err = p.Auth().Users.Get(ctx, token.UserID); errors.Is(err, db.ErrNotFound) {
-		return nil, badRequest(codeInvalidRequest, "user not found")
+		return TokenResponse{}, badRequest(codeInvalidRequest, "user not found")
 	} else if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	return p.issue(ctx, r, issue)
 }
@@ -98,31 +98,40 @@ func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *To
 // has an old token, so all grants of the user to the client end (RFC 9700
 // §4.14.2). A bound token does that only together with its key: without it
 // anybody who sees the token could sign the user out.
-func (p *Plugin) reused(ctx context.Context, r *betterauth.Request, in *Issue) (*TokenResponse, error) {
+func (p *Plugin) reused(ctx context.Context, r *betterauth.Request, in *Issue) (TokenResponse, error) {
 	refused, token := badRequest(codeInvalidGrant, "invalid refresh token"), in.parent
 	b := bindingRequest{client: in.Client, refresh: token.Confirmation.thumbprint()}
 	if token.replayable() {
+		user, err := p.Auth().Users.Get(ctx, token.UserID)
+		if errors.Is(err, db.ErrNotFound) {
+			return TokenResponse{}, refused
+		} else if err != nil {
+			return TokenResponse{}, err
+		}
+		if err := p.checkUser(ctx, user); err != nil {
+			return TokenResponse{}, err
+		}
 		policy, err := p.policy(ctx, r, in.Client.ClientID, in.Resources, in.Scopes)
 		if err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 		b.required = policy.dpopRequired
 		proof, err := p.claimedBinding(ctx, r, b)
 		if err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 		if res := p.replay(ctx, token, newReplayRequest(policy.scopes, in.Resources, proof.confirmation)); res != nil {
-			return res, nil
+			return *res, nil
 		}
-		return nil, refused
+		return TokenResponse{}, refused
 	}
 	if _, err := p.claimedBinding(ctx, r, b); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if err := p.endGrants(ctx, in.Client.ClientID, token.UserID); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
-	return nil, refused
+	return TokenResponse{}, refused
 }
 
 func (p *Plugin) claimedBinding(ctx context.Context, r *betterauth.Request, req bindingRequest) (*binding, error) {
@@ -165,7 +174,7 @@ func isInvalidJWT(err error) bool {
 
 // findRefreshToken returns nil for an unknown token.
 func (p *Plugin) findRefreshToken(ctx context.Context, plain string) (*RefreshToken, error) {
-	stored, err := p.StoredToken(ctx, plain, KindRefreshToken)
+	stored, err := p.StoredToken(ctx, Token{KindRefreshToken, plain})
 	if err != nil {
 		return nil, err
 	}
@@ -202,8 +211,11 @@ func (p *Plugin) refreshSession(ctx context.Context, t *RefreshToken) (id string
 // tokens issued with them. It repeats until nothing is left, because a rotation
 // that is under way may add a token after the first round.
 func (p *Plugin) endGrants(ctx context.Context, clientID, userID string) error {
+	return p.deleteTokens(ctx, db.Eq("clientId", clientID), db.Eq("userId", userID))
+}
+
+func (p *Plugin) deleteTokens(ctx context.Context, of ...db.Query) error {
 	conn := p.Auth().DB()
-	of := []db.Query{db.Eq("clientId", clientID), db.Eq("userId", userID)}
 	issued := append(slices.Clone(of), db.Ne("refreshId", nil))
 	for range 5 {
 		if _, err := conn.Delete[AccessToken](ctx, issued...); err != nil {
@@ -221,6 +233,33 @@ func (p *Plugin) endGrants(ctx context.Context, clientID, userID string) error {
 		}
 	}
 	return nil
+}
+
+// forgetGrants ends everything that whoever has registered a user with the address
+// of somebody else has granted to clients.
+func (p *Plugin) forgetGrants(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+	user, err := u.Load(ctx)
+	if err != nil {
+		return err
+	}
+	of := db.Eq("userId", user.ID)
+	if err := p.deleteTokens(ctx, of); err != nil {
+		return err
+	}
+	if _, err := p.Auth().DB().Delete[AccessToken](ctx, of); err != nil {
+		return err
+	}
+	_, err = p.Auth().DB().Delete[Consent](ctx, of)
+	return err
+}
+
+// checkUser refuses tokens for a user who may not sign in, such as a banned one.
+func (p *Plugin) checkUser(ctx context.Context, u *betterauth.User) error {
+	err := p.Auth().Users.Check(ctx, u)
+	if err != nil && isAnswer(err) {
+		return badRequest(codeInvalidGrant, "the user is not allowed to sign in").Because(err)
+	}
+	return err
 }
 
 // replayRecord is the answer to a refresh with the request it was for, kept

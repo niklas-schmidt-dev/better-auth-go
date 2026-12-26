@@ -36,12 +36,12 @@ func Example() {
 				}
 				return err == nil && m.Member.HasRole("owner"), err
 			},
-			CheckoutParams: func(context.Context, stripe.Checkout) (*stripe.CheckoutParams, error) {
-				return &stripe.CheckoutParams{Params: stripeapi.Params{
+			CheckoutParams: func(context.Context, stripe.Checkout) (stripe.CheckoutParams, error) {
+				return stripe.CheckoutParams{Params: stripeapi.Params{
 					"allow_promotion_codes": true, "automatic_tax": stripeapi.Params{"enabled": true},
 				}}, nil
 			},
-			OnComplete: func(ctx context.Context, e *stripe.SubscriptionEvent) error {
+			OnComplete: func(ctx context.Context, e stripe.SubscriptionEvent) error {
 				slog.InfoContext(ctx, "somebody has subscribed", "reference", e.Subscription.ReferenceID, "plan", e.Plan.Name)
 				return nil
 			},

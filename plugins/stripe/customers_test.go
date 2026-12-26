@@ -27,7 +27,7 @@ func verified(c *betterauth.Config) {
 
 func TestSignUpCreatesCustomer(t *testing.T) {
 	t.Parallel()
-	var events betterauthtest.Recorder[*stripe.CustomerEvent]
+	var events betterauthtest.Recorder[stripe.CustomerEvent]
 	a := start(t, stripe.Config{CreateCustomerOnSignUp: true, OnCustomerCreate: events.Record, Subscriptions: subscriptions(starter)})
 	p := a.person(t, "ada@example.com")
 	wantForm(t, a.stripe.call(t, "GET", "customers/search"), map[string]string{
@@ -93,7 +93,7 @@ func TestSignUpSurvivesFailures(t *testing.T) {
 	for name, c := range map[string]stripe.Config{
 		"stripe":   {},
 		"params":   {CustomerParams: func(context.Context, *betterauth.User) (stripeapi.Params, error) { return nil, failure }},
-		"function": {OnCustomerCreate: func(context.Context, *stripe.CustomerEvent) error { return failure }},
+		"function": {OnCustomerCreate: func(context.Context, stripe.CustomerEvent) error { return failure }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -310,7 +310,7 @@ func TestOrganizationCustomer(t *testing.T) {
 
 	t.Run("new", func(t *testing.T) {
 		t.Parallel()
-		var events betterauthtest.Recorder[*stripe.OrganizationCustomerEvent]
+		var events betterauthtest.Recorder[stripe.OrganizationCustomerEvent]
 		var asked string
 		a := start(t, configure(stripe.Organizations{
 			OnCustomerCreate: events.Record,

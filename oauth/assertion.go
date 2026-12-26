@@ -31,7 +31,7 @@ func SignedAssertion(key *jose.Key, lifetime time.Duration) (PrivateKeyJWT, erro
 		return jose.Sign(key, jose.Header{Type: "JWT"}, jose.Claims{
 			Issuer:    r.ClientID,
 			Subject:   r.ClientID,
-			Audience:  jose.Audience{r.TokenEndpoint},
+			Audience:  jose.Audience{r.TokenURL},
 			IssuedAt:  jose.At(now),
 			ExpiresAt: jose.At(now.Add(lifetime)),
 			ID:        uuid.New().String(),

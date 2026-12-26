@@ -39,14 +39,13 @@ type Config struct {
 	DisableSignUp bool
 	// GenerateToken replaces the random token. Whoever guesses it is signed in.
 	GenerateToken func(ctx context.Context, email string) (string, error)
-	// TokenStorage is how tokens are stored: secret.Plain, which is the default,
+	// Storage is how tokens are stored: secret.Plain, which is the default,
 	// secret.Hashed or secret.HashedBy. It applies before
 	// VerificationConfig.Identifiers, for which the prefix is "magic-link:".
-	TokenStorage secret.Storage
-	// RateLimitMax requests per RateLimitWindow are allowed for each of the two
-	// endpoints, 5 per minute by default.
-	RateLimitMax    int
-	RateLimitWindow time.Duration
+	Storage secret.Storage
+	// RateLimit is the limit of each of the two endpoints, 5 requests per minute by
+	// default.
+	RateLimit betterauth.RateLimitRule
 }
 
 // Mail is a request to mail a link.
@@ -63,7 +62,7 @@ type API struct {
 	// SignIn is the operation signInMagicLink. It sends a link.
 	SignIn *betterauth.Endpoint[SignInInput, betterauth.StatusResult]
 	// Verify is the operation magicLinkVerify, the target of a link.
-	Verify *betterauth.Endpoint[VerifyInput, *VerifyResult]
+	Verify *betterauth.Endpoint[VerifyInput, VerifyResult]
 }
 
 // Plugin is the magic link plugin.
@@ -75,7 +74,7 @@ type Plugin struct {
 	config Config
 }
 
-// SignInInput is the input of API.SignIn.
+// SignInInput is the input of [API.SignIn].
 type SignInInput struct {
 	Email string `json:"email" check:"email" doc:"Email address to send the magic link"`
 	// Name is that of a new user.
@@ -89,7 +88,7 @@ type SignInInput struct {
 	Metadata map[string]any `json:"metadata" check:"optional" doc:"Additional metadata to pass to sendMagicLink."`
 }
 
-// VerifyInput is the input of API.Verify.
+// VerifyInput is the input of [API.Verify].
 type VerifyInput struct {
 	Token string `query:"token" doc:"Verification token"`
 	// CallbackURL makes the endpoint redirect after success instead of answering
@@ -99,7 +98,7 @@ type VerifyInput struct {
 	NewUserCallbackURL string `query:"newUserCallbackURL" check:"optional" doc:"URL to redirect after new user signup. Only used if the user is registering for the first time."`
 }
 
-// VerifyResult is the output of API.Verify.
+// VerifyResult is the output of [API.Verify].
 type VerifyResult struct {
 	Token   string                    `json:"token"`
 	User    *betterauth.PublicUser    `json:"user"`
@@ -109,10 +108,10 @@ type VerifyResult struct {
 // New creates the plugin.
 func New(c Config) *Plugin {
 	c.ExpiresIn = cmp.Or(c.ExpiresIn, 5*time.Minute)
-	c.RateLimitMax = cmp.Or(c.RateLimitMax, 5)
-	c.RateLimitWindow = cmp.Or(c.RateLimitWindow, time.Minute)
-	if c.TokenStorage == nil {
-		c.TokenStorage = secret.Plain
+	c.RateLimit.Max = cmp.Or(c.RateLimit.Max, 5)
+	c.RateLimit.Window = cmp.Or(c.RateLimit.Window, time.Minute)
+	if c.Storage == nil {
+		c.Storage = secret.Plain
 	}
 	p := &Plugin{config: c}
 	p.API.SignIn = betterauth.NewEndpoint(betterauth.Spec{
@@ -139,12 +138,11 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if p.config.Send == nil {
 		return errors.New("Config.Send is required")
 	}
-	if !secret.Searchable(p.config.TokenStorage) {
-		return errors.New("Config.TokenStorage must be secret.Plain, secret.Hashed or secret.HashedBy, since tokens are looked up")
+	if !secret.Searchable(p.config.Storage) {
+		return errors.New("Config.Storage must be secret.Plain, secret.Hashed or secret.HashedBy, since tokens are looked up")
 	}
 	reg.Endpoints(&p.API)
-	reg.RateLimit(betterauth.PathPrefix("/sign-in/magic-link", "/magic-link/verify"),
-		betterauth.RateLimitRule{Window: p.config.RateLimitWindow, Max: p.config.RateLimitMax})
+	reg.RateLimit(betterauth.PathPrefix("/sign-in/magic-link", "/magic-link/verify"), p.config.RateLimit)
 	return nil
 }
 
@@ -176,7 +174,7 @@ func parseRecord(v *betterauth.Verification) *record {
 }
 
 func (p *Plugin) identifier(ctx context.Context, token string) (string, error) {
-	stored, err := p.config.TokenStorage.Seal(ctx, p.Auth().Keys(), token)
+	stored, err := p.config.Storage.Seal(ctx, p.Auth().Keys(), token)
 	return "magic-link:" + stored, err
 }
 
@@ -229,10 +227,10 @@ type refused struct{ code, description string }
 
 func (e *refused) Error() string { return "magiclink: " + e.code }
 
-func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyInput) (*VerifyResult, error) {
+func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyInput) (VerifyResult, error) {
 	base, err := netx.ParseURL(r.BaseURL())
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	resolve := func(target string, fallback *netx.URL) *netx.URL {
 		if target == "" || err != nil {
@@ -245,7 +243,7 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 	done := resolve(cmp.Or(in.CallbackURL, "/"), nil)
 	failed, welcome := resolve(in.ErrorCallbackURL, done), resolve(in.NewUserCallbackURL, done)
 	if err != nil {
-		return nil, betterauth.ErrInvalidCallbackURL.WithStatus(http.StatusBadRequest).Because(err)
+		return VerifyResult{}, betterauth.ErrInvalidCallbackURL.WithStatus(http.StatusBadRequest).Because(err)
 	}
 
 	user, created, err := p.redeem(ctx, in.Token)
@@ -262,17 +260,17 @@ func (p *Plugin) verify(ctx context.Context, r *betterauth.Request, in *VerifyIn
 		if why.description != "" {
 			query.Set("error_description", why.description)
 		}
-		return nil, betterauth.Redirect(failed.WithQuery(query.String()).String())
+		return VerifyResult{}, betterauth.Redirect(failed.WithQuery(query.String()).String())
 	}
 	switch {
 	case err != nil:
-		return nil, err
+		return VerifyResult{}, err
 	case in.CallbackURL == "":
-		return &VerifyResult{Token: session.Token, User: p.Auth().PublicUser(user), Session: p.Auth().PublicSession(session)}, nil
+		return VerifyResult{Token: session.Token, User: p.Auth().PublicUser(user), Session: p.Auth().PublicSession(session)}, nil
 	case created:
-		return nil, betterauth.Redirect(welcome.String())
+		return VerifyResult{}, betterauth.Redirect(welcome.String())
 	}
-	return nil, betterauth.Redirect(done.String())
+	return VerifyResult{}, betterauth.Redirect(done.String())
 }
 
 // redeem uses a token up and returns its user, who may be new.

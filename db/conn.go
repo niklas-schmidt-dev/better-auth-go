@@ -734,6 +734,73 @@ func (m *mapping) assigns(set Patch) ([]Assign, error) {
 	return out, nil
 }
 
+// Apply changes v as [Conn.Update] changes a row, for a record that is kept outside
+// the database. [Add] counts from the value in v. On error v is unchanged.
+func (c *Conn) Apply[T Model](v *T, set Patch) error {
+	m, err := c.mapping[T]()
+	if err != nil {
+		return err
+	}
+	changes, err := m.assigns(set)
+	if err != nil {
+		return err
+	}
+	next := *v
+	row := reflect.ValueOf(&next).Elem()
+	var extra Values
+	if m.extraAt != nil {
+		if extra = maps.Clone(row.FieldByIndex(m.extraAt).Interface().(Values)); extra == nil {
+			extra = Values{}
+		}
+	}
+	for _, change := range changes {
+		i := slices.Index(m.columns, change.Column)
+		if i < 0 {
+			continue // a partial model leaves it out
+		}
+		f, x := m.at(i), change.Value
+		if change.Add {
+			current := extra[f.col.Name]
+			if i < len(m.fields) {
+				current = f.value(row)
+			}
+			if x, err = f.col.add(current, x); err != nil {
+				return &ColumnError{m.table.Key, f.col.Name, err}
+			}
+		}
+		if x, err = f.decoded(x); err == nil {
+			if i < len(m.fields) {
+				err = assign(row.FieldByIndex(f.index), x)
+			} else {
+				extra[f.col.Name] = x
+			}
+		}
+		if err != nil {
+			return &ColumnError{m.table.Key, f.col.Name, err}
+		}
+	}
+	if m.extraAt != nil && len(extra) > 0 {
+		row.FieldByIndex(m.extraAt).Set(reflect.ValueOf(extra))
+	}
+	*v = next
+	return nil
+}
+
+// add returns the sum of a value, of which nil counts as zero, and a stored one.
+func (c *Column) add(current, n any) (any, error) {
+	current, err := c.normalize(current)
+	if current == nil || err != nil {
+		return n, err
+	}
+	switch n := n.(type) {
+	case int64:
+		return current.(int64) + n, nil
+	case float64:
+		return current.(float64) + n, nil
+	}
+	return nil, invalid("cannot add to a %s column", c.Kind)
+}
+
 // condition compiles the conditions of a write, which must not be empty.
 func (m *mapping) condition(where []Query) ([]Cond, error) {
 	spec, err := compile(m.table, where, useEverything)

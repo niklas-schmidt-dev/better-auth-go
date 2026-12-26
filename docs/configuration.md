@@ -187,8 +187,8 @@ A server is stateless if neither `Database` nor `SecondaryStorage` is set.
 
 | TypeScript | Go | Default | Note |
 |---|---|---|---|
-| `advanced.ipAddress.ipAddressHeaders` | `Advanced.ClientIP.Headers` | `X-Forwarded-For` | |
-| `advanced.ipAddress.trustedProxies` | `Advanced.ClientIP.TrustedProxies` | none | `netx.ParseProxies` reads text. |
+| `advanced.ipAddress.ipAddressHeaders` | `Advanced.ClientIP.Headers` | `X-Forwarded-For` | By default the header only counts if the connection comes from a loopback, private, link-local or shared (`100.64.0.0/10`) address or a Unix socket, which is where a proxy is. Every other connection is the client itself. If the proxy reaches the server from a public address, set `Headers` to the header it overwrites or `TrustedProxies` to its addresses: a configured header counts whoever sends it. |
+| `advanced.ipAddress.trustedProxies` | `Advanced.ClientIP.TrustedProxies` | none | For a header with several addresses, which is ignored otherwise. `netx.ParseProxies` reads text. |
 | `advanced.ipAddress.ipv6Subnet` | `Advanced.ClientIP.IPv6Subnet` | 64 | |
 | `advanced.ipAddress.disableIpTracking` | `Advanced.ClientIP.Disabled` | off | |
 | `advanced.trustedProxyHeaders` | `Advanced.TrustProxyHeaders` | off | |

@@ -136,8 +136,8 @@ func (p *Plugin) assertedCredentials(ctx context.Context, r *betterauth.Request,
 		}
 		return &credentials{method: authPrivateKeyJWT, clientID: client.ClientID, proven: true}, nil
 	}
-	who, err := a.Authenticate(ctx, &Assertion{
-		Request: r, Token: *in.ClientAssertion, Type: *in.ClientAssertionType, ClientID: text(in.ClientID), Audience: audience,
+	who, err := a.Authenticate(ctx, Assertion{
+		Token: *in.ClientAssertion, Type: *in.ClientAssertionType, ClientID: text(in.ClientID), Audience: audience,
 	})
 	if err != nil {
 		return nil, err

@@ -139,3 +139,25 @@ func TestLongDomains(t *testing.T) {
 	// A name below the domain of a provider belongs to it, however long it is.
 	signIn(t, s.Client(), object{"domain": strings.Repeat("x.", 200) + "example.com"})
 }
+
+// TestOneCallbackPerFlow covers a provider with the id of a social one, which the
+// configuration can have. A flow ends only where it was meant to.
+func TestOneCallbackPerFlow(t *testing.T) {
+	t.Parallel()
+	for name, configure := range map[string]func(*betterauth.Config){"database": nil, "cookie": func(c *betterauth.Config) { c.Account.StoreStateInCookie = true }} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) { p.ID = "google" })}}, configure)
+			browser := s.Client()
+			state := query(t, signIn(t, browser, object{"providerId": "google"})).Get("state")
+			if got := browser.Get(t, "/callback/google?code=x&state="+state).Want(t, 302).Location(); !strings.Contains(got, "error=state_mismatch") {
+				t.Errorf("the social callback leads to %s", got)
+			}
+
+			social := browser.Post(t, "/sign-in/social", object{"provider": "google", "callbackURL": "/welcome", "errorCallbackURL": "/failed"}).Want(t, 200).Decode[betterauth.SignInSocialResult](t).URL
+			state = query(t, social).Get("state")
+			got := browser.Get(t, "/sso/callback/google?code=x&state="+state).Want(t, 302).Location()
+			wantFailure(t, got, "invalid_state", "missing_sso_provider_reference")
+		})
+	}
+}

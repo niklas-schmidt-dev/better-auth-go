@@ -20,7 +20,7 @@ const (
 	MethodOTP Method = "otp"
 )
 
-// EnableInput is the input of API.Enable.
+// EnableInput is the input of [API.Enable].
 type EnableInput struct {
 	PasswordInput
 	// Method is MethodTOTP by default.
@@ -29,7 +29,7 @@ type EnableInput struct {
 	Issuer string `json:"issuer" check:"optional" doc:"Custom issuer for the TOTP URI"`
 }
 
-// EnableResult is the output of API.Enable.
+// EnableResult is the output of [API.Enable].
 type EnableResult struct {
 	Method Method `json:"method" doc:"The 2FA method that was enabled."`
 	// TOTPURI and BackupCodes are only set for MethodTOTP.
@@ -37,40 +37,43 @@ type EnableResult struct {
 	BackupCodes []string `json:"backupCodes,omitzero" doc:"Recovery backup codes. Only present when method is 'totp'."`
 }
 
-func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableInput) (*EnableResult, error) {
+func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableInput) (EnableResult, error) {
 	s, err := requireStoredSession(ctx, r)
 	if err != nil {
-		return nil, err
+		return EnableResult{}, err
 	}
 	if err := p.checkPassword(ctx, s.User.ID, in.Password); err != nil {
-		return nil, err
+		return EnableResult{}, err
 	}
 	if in.Method == MethodOTP {
 		if p.config.OTP.Send == nil {
-			return nil, ErrOTPNotConfigured.WithStatus(http.StatusBadRequest)
+			return EnableResult{}, ErrOTPNotConfigured.WithStatus(http.StatusBadRequest)
 		}
 		if _, err := p.setEnabled(ctx, r, s, true, nil); err != nil {
-			return nil, err
+			return EnableResult{}, err
 		}
-		return &EnableResult{Method: MethodOTP}, nil
+		return EnableResult{Method: MethodOTP}, nil
 	}
 	if p.config.TOTP.Disabled {
-		return nil, ErrTOTPNotConfigured.WithStatus(http.StatusBadRequest)
+		return EnableResult{}, ErrTOTPNotConfigured.WithStatus(http.StatusBadRequest)
 	}
 
 	existing, err := p.factor(ctx, s.User.ID)
+	if existing == nil && err == nil {
+		existing, err = p.counter(ctx, s.User.ID) // becomes the row of the app
+	}
 	if err != nil {
-		return nil, err
+		return EnableResult{}, err
 	}
 	if existing != nil && !existing.pending() {
-		return nil, ErrTOTPAlreadyEnabled.WithStatus(http.StatusBadRequest)
+		return EnableResult{}, ErrTOTPAlreadyEnabled.WithStatus(http.StatusBadRequest)
 	}
 	codes, sealed, err := p.newBackupCodes(ctx)
 	if err != nil {
-		return nil, err
+		return EnableResult{}, err
 	}
 	key := secret.RandomString(32)
-	verified := p.config.SkipVerification
+	verified := p.config.DisableSetupVerification
 	f := &Factor{Secret: p.Auth().Keys().Encrypt(key), BackupCodes: sealed, UserID: s.User.ID, Verified: &verified}
 	store := func(ctx context.Context) error {
 		if existing == nil {
@@ -91,13 +94,13 @@ func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableIn
 		err = store(ctx)
 	}
 	if err != nil {
-		return nil, err
+		return EnableResult{}, err
 	}
 	issuer := in.Issuer
 	if issuer == "" {
 		issuer = p.config.Issuer
 	}
-	return &EnableResult{Method: MethodTOTP, TOTPURI: p.totp.uri([]byte(key), issuer, s.User.Email), BackupCodes: codes}, nil
+	return EnableResult{Method: MethodTOTP, TOTPURI: p.totp.uri([]byte(key), issuer, s.User.Email), BackupCodes: codes}, nil
 }
 
 func (p *Plugin) disable(ctx context.Context, r *betterauth.Request, in *PasswordInput) (betterauth.StatusResult, error) {

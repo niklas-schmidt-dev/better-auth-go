@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -19,7 +20,7 @@ import (
 // function fields are for those that leave the standard.
 type spec struct {
 	id, name  string
-	endpoints Endpoints
+	endpoints oauth.Endpoints
 	scopes    []string
 	features  feature
 
@@ -90,12 +91,7 @@ type provider struct {
 
 // build returns the provider for a spec and the user's configuration.
 func build(c Config, s spec) oauth.Provider {
-	s.endpoints = Endpoints{
-		Authorization: cmp.Or(c.Endpoints.Authorization, s.endpoints.Authorization),
-		Token:         cmp.Or(c.Endpoints.Token, s.endpoints.Token),
-		UserInfo:      cmp.Or(c.Endpoints.UserInfo, s.endpoints.UserInfo),
-		Keys:          cmp.Or(c.Endpoints.Keys, s.endpoints.Keys),
-	}
+	s.endpoints = c.Endpoints.Or(s.endpoints)
 	if s.features&prompt != 0 {
 		s.authorize.Prompt = cmp.Or(c.Prompt, s.authorize.Prompt)
 	}
@@ -103,12 +99,7 @@ func build(c Config, s spec) oauth.Provider {
 		s.idToken.Audiences = c.clientIDs()
 	}
 	p := &provider{spec: s, cfg: c, client: oauth.Client{
-		ID:                    c.ClientID,
-		Secret:                c.ClientSecret,
-		RedirectURI:           c.RedirectURI,
-		AuthorizationEndpoint: s.endpoints.Authorization,
-		TokenEndpoint:         s.endpoints.Token,
-		Auth:                  s.auth,
+		ID: c.ClientID, Secret: c.ClientSecret, RedirectURI: c.RedirectURI, Endpoints: s.endpoints, Auth: s.auth,
 	}}
 	p.setHTTPClient(c.HTTPClient)
 	return p
@@ -120,7 +111,7 @@ func (p *provider) Name() string { return p.name }
 func (p *provider) setHTTPClient(client *http.Client) {
 	p.cfg.HTTPClient, p.client.HTTPClient = client, client
 	if p.idToken != nil {
-		p.idToken.Keys = jose.NewRemoteKeySet(p.endpoints.Keys, jose.RemoteOptions{Client: client})
+		p.idToken.Keys = jose.NewRemoteKeySet(p.endpoints.KeysURL, jose.RemoteOptions{Client: client})
 	}
 }
 
@@ -179,19 +170,19 @@ func (p *provider) AuthorizationURL(_ context.Context, req oauth.AuthorizationRe
 	return p.client.AuthorizationURL(req, &opts)
 }
 
-// manualURL sets params and the caller's extra parameters on the authorization
+// manualURL sets params and the extra parameters of req on the authorization
 // endpoint, for providers whose parameter names are not standard. blocked is the
 // name they use for the client id.
-func (p *provider) manualURL(params oauth.Params, extra url.Values, blocked string) (*url.URL, error) {
+func (p *provider) manualURL(req oauth.AuthorizationRequest, params netx.Query, blocked string) (*url.URL, error) {
 	if p.cfg.ClientID == "" {
 		return nil, oauth.ErrMissingClientID
 	}
-	u, err := url.Parse(p.endpoints.Authorization)
+	u, err := url.Parse(p.endpoints.AuthorizationURL)
 	if err != nil {
 		return nil, err
 	}
-	params.SetExtra(extra, blocked)
-	u.RawQuery = params.Encode()
+	req.ApplyExtra(&params, blocked)
+	u.RawQuery = params.String()
 	return u, nil
 }
 
@@ -382,7 +373,7 @@ func bearer(ctx context.Context, endpoint string, t *oauth.Tokens) (*http.Reques
 // if the user is only a part of the response.
 func fromUserInfo(header http.Header, mapping func(claims) *oauth.Profile) loader {
 	return func(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
-		req, err := bearer(ctx, p.endpoints.UserInfo, t)
+		req, err := bearer(ctx, p.endpoints.UserInfoURL, t)
 		if err != nil {
 			return nil, err
 		}

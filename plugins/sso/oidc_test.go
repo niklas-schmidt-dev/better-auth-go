@@ -196,7 +196,7 @@ func TestOIDCSignIn(t *testing.T) {
 
 	t.Run("client_secret_post", func(t *testing.T) {
 		s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
-			p.OIDC.TokenEndpointAuth, p.OIDC.DisablePKCE = sso.AuthPost, true
+			p.OIDC.TokenEndpointAuth, p.OIDC.DisablePKCE = oauth.AuthPost, true
 		})}})
 		s.complete(t, object{"providerId": "corp"})
 		if r := s.exchange(t); r.Form().Get("client_secret") != "corp-secret" || r.Header.Get("Authorization") != "" || r.Form().Has("code_verifier") {
@@ -286,7 +286,7 @@ func TestIDToken(t *testing.T) {
 			}
 		}
 	}
-	noUserInfo := func(c *sso.OIDCConfig) { c.UserInfoEndpoint = "" }
+	noUserInfo := func(c *sso.OIDCConfig) { c.UserInfoURL = "" }
 	for name, c := range map[string]struct {
 		prepare func(*server)
 		change  func(*sso.OIDCConfig)
@@ -332,8 +332,8 @@ func TestIDToken(t *testing.T) {
 			t.Parallel()
 			s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
 				// With all endpoints set there is no discovery that adds userinfo.
-				p.OIDC.AuthorizationEndpoint, p.OIDC.TokenEndpoint = issuer+"/authorize", issuer+"/token"
-				p.OIDC.UserInfoEndpoint, p.OIDC.JWKSEndpoint = issuer+"/userinfo", issuer+"/jwks"
+				p.OIDC.AuthorizationURL, p.OIDC.TokenURL = issuer+"/authorize", issuer+"/token"
+				p.OIDC.UserInfoURL, p.OIDC.KeysURL = issuer+"/userinfo", issuer+"/jwks"
 				if c.change != nil {
 					c.change(p.OIDC)
 				}
@@ -400,13 +400,13 @@ func TestProviderFailures(t *testing.T) {
 		})
 	}
 	for name, change := range map[string]func(*sso.OIDCConfig){
-		"token endpoint is down":    func(c *sso.OIDCConfig) { c.TokenEndpoint = "https://down.example.com/token" },
-		"userinfo endpoint is down": func(c *sso.OIDCConfig) { c.UserInfoEndpoint = "https://down.example.com/userinfo" },
+		"token endpoint is down":    func(c *sso.OIDCConfig) { c.TokenURL = "https://down.example.com/token" },
+		"userinfo endpoint is down": func(c *sso.OIDCConfig) { c.UserInfoURL = "https://down.example.com/userinfo" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
-				p.OIDC.AuthorizationEndpoint, p.OIDC.TokenEndpoint, p.OIDC.JWKSEndpoint = issuer+"/authorize", issuer+"/token", issuer+"/jwks"
+				p.OIDC.AuthorizationURL, p.OIDC.TokenURL, p.OIDC.KeysURL = issuer+"/authorize", issuer+"/token", issuer+"/jwks"
 				change(p.OIDC)
 			})}})
 			_, target := s.complete(t, object{"providerId": "corp"})
@@ -531,8 +531,8 @@ func TestSharedRedirectURI(t *testing.T) {
 func TestConfiguredOIDC(t *testing.T) {
 	t.Parallel()
 	explicit := func(p *sso.ConfiguredProvider) {
-		p.OIDC.AuthorizationEndpoint, p.OIDC.TokenEndpoint = issuer+"/authorize", issuer+"/token"
-		p.OIDC.UserInfoEndpoint, p.OIDC.JWKSEndpoint = issuer+"/userinfo", issuer+"/jwks"
+		p.OIDC.AuthorizationURL, p.OIDC.TokenURL = issuer+"/authorize", issuer+"/token"
+		p.OIDC.UserInfoURL, p.OIDC.KeysURL = issuer+"/userinfo", issuer+"/jwks"
 	}
 	for name, c := range map[string]struct {
 		change    func(*sso.ConfiguredProvider)
@@ -544,7 +544,7 @@ func TestConfiguredOIDC(t *testing.T) {
 		"by one of the domains": {func(p *sso.ConfiguredProvider) { p.Domain = "https://a.com, Example.COM" }, object{"email": "ada@Sub.example.com"}, true},
 		"with all endpoints":    {explicit, object{"providerId": "corp"}, false},
 		"with another document": {func(p *sso.ConfiguredProvider) {
-			p.OIDC.DiscoveryEndpoint = issuer + "/.well-known/openid-configuration"
+			p.OIDC.DiscoveryURL = issuer + "/.well-known/openid-configuration"
 		}, object{"providerId": "corp"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -608,21 +608,15 @@ func TestPrivateKeyJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsaPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-	rsaKey, ecKey := newKey(jose.RS256, rsaPrivate), newKey(jose.ES256, ecPrivate)
-	private := func(k *jose.Key) map[string]any {
-		t.Helper()
-		jwk, err := k.PrivateJWK()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return decode[map[string]any](t, jwk)
+	fromPEM, err := jose.ParsePEM(jose.RS256, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	rsaJWK, ecJWK := private(rsaKey), private(ecKey)
+	rsaKey, ecKey := newKey(jose.RS256, rsaPrivate), newKey(jose.ES256, ecPrivate)
 	run := func(t *testing.T, configure func(*sso.Config, *sso.ConfiguredProvider)) (*server, string) {
 		t.Helper()
 		p := configured(func(p *sso.ConfiguredProvider) {
-			p.OIDC.TokenEndpointAuth, p.OIDC.ClientSecret = sso.AuthPrivateKeyJWT, ""
+			p.OIDC.TokenEndpointAuth, p.OIDC.ClientSecret = oauth.AuthPrivateKeyJWT, ""
 		})
 		c := sso.Config{}
 		configure(&c, &p)
@@ -637,18 +631,24 @@ func TestPrivateKeyJWT(t *testing.T) {
 		configure func(*sso.Config, *sso.ConfiguredProvider)
 	}{
 		"key in the configuration": {rsaKey, "kid-1", func(_ *sso.Config, p *sso.ConfiguredProvider) {
-			p.PrivateKey = &sso.PrivateKey{JWK: rsaJWK, KeyID: "kid-1"}
+			p.PrivateKey = rsaKey.WithID("kid-1")
 		}},
 		"key of the callback": {ecKey, "kid-2", func(c *sso.Config, p *sso.ConfiguredProvider) {
-			p.OIDC.PrivateKeyID, p.OIDC.PrivateKeyAlgorithm = "kid-2", "ES256"
-			c.ResolvePrivateKey = func(_ context.Context, r sso.PrivateKeyRequest) (*sso.PrivateKey, error) {
+			p.OIDC.PrivateKeyID, p.OIDC.PrivateKeyAlgorithm = "kid-2", jose.ES256
+			c.ResolvePrivateKey = func(_ context.Context, r sso.PrivateKeyRequest) (*jose.Key, error) {
 				if r != (sso.PrivateKeyRequest{ProviderID: "corp", KeyID: "kid-2", Issuer: issuer}) {
 					t.Errorf("request %+v", r)
 				}
-				return &sso.PrivateKey{JWK: ecJWK, KeyID: "overridden"}, nil
+				return ecKey.WithID("overridden"), nil
 			}
 		}},
-		"PEM": {rsaKey, "", func(_ *sso.Config, p *sso.ConfiguredProvider) { p.PrivateKey = &sso.PrivateKey{PEM: rsaPEM} }},
+		"PEM": {rsaKey, "", func(_ *sso.Config, p *sso.ConfiguredProvider) { p.PrivateKey = fromPEM }},
+		"algorithm of the provider": {newKey(jose.PS256, rsaPrivate), "kid-3", func(_ *sso.Config, p *sso.ConfiguredProvider) {
+			p.PrivateKey, p.OIDC.PrivateKeyAlgorithm = rsaKey.WithID("kid-3"), jose.PS256
+		}},
+		"unknown algorithm": {rsaKey, "", func(_ *sso.Config, p *sso.ConfiguredProvider) {
+			p.PrivateKey, p.OIDC.PrivateKeyAlgorithm = rsaKey.WithID(""), "RSA1"
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -675,15 +675,15 @@ func TestPrivateKeyJWT(t *testing.T) {
 	t.Run("no key", func(t *testing.T) {
 		t.Parallel()
 		_, target := run(t, func(c *sso.Config, _ *sso.ConfiguredProvider) {
-			c.ResolvePrivateKey = func(context.Context, sso.PrivateKeyRequest) (*sso.PrivateKey, error) {
-				return &sso.PrivateKey{KeyID: "x"}, nil
+			c.ResolvePrivateKey = func(context.Context, sso.PrivateKeyRequest) (*jose.Key, error) {
+				return nil, nil
 			}
 		})
 		wantFailure(t, target, "invalid_provider", "no_private_key_available")
 	})
-	t.Run("broken key", func(t *testing.T) {
+	t.Run("key without its private part", func(t *testing.T) {
 		t.Parallel()
-		_, target := run(t, func(_ *sso.Config, p *sso.ConfiguredProvider) { p.PrivateKey = &sso.PrivateKey{PEM: "the secret"} })
+		_, target := run(t, func(_ *sso.Config, p *sso.ConfiguredProvider) { p.PrivateKey = newKey(jose.RS256, rsaPrivate.Public()) })
 		wantFailure(t, target, "invalid_provider", "token_response_error")
 	})
 }
@@ -843,7 +843,7 @@ func TestProvisionUser(t *testing.T) {
 		var seen betterauthtest.Recorder[sso.Provisioning]
 		s := start(t, sso.Config{
 			ProvisionOnEverySignIn: always,
-			ProvisionUser:          func(ctx context.Context, p *sso.Provisioning) error { return seen.Record(ctx, *p) },
+			ProvisionUser:          func(ctx context.Context, p sso.Provisioning) error { return seen.Record(ctx, p) },
 			Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
 				p.OIDC.Mapping = &sso.OIDCMapping{ExtraFields: map[string]string{"department": "dept", "none": "none", "id": "dept"}}
 			})},
@@ -861,7 +861,7 @@ func TestProvisionUser(t *testing.T) {
 		}
 	}
 	s := start(t, sso.Config{
-		ProvisionUser: func(context.Context, *sso.Provisioning) error { return errors.New("directory is down") },
+		ProvisionUser: func(context.Context, sso.Provisioning) error { return errors.New("directory is down") },
 		Providers:     []sso.ConfiguredProvider{configured(nil)},
 	})
 	browser := s.Client()

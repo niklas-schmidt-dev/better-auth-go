@@ -30,11 +30,11 @@ var (
 	ErrSingleLogoutNotOffered = newError(http.StatusBadRequest, "IDP_SLO_NOT_SUPPORTED", "IdP does not support Single Logout Service")
 	ErrSAMLProviderNotFound   = newError(http.StatusNotFound, "SAML_PROVIDER_NOT_FOUND", "SAML provider not found")
 	ErrCertificateMissing     = newError(http.StatusBadRequest, "CERT_SOURCE_MISSING", "samlConfig requires either a signing certificate (cert or idpMetadata.cert) or an idpMetadata.metadata XML document.")
-
-	errInvalidSPMetadata    = newError(http.StatusBadRequest, "SAML_INVALID_SP_METADATA", "Invalid SAML service provider metadata")
-	errSPMetadataMismatch   = newError(http.StatusBadRequest, "SAML_SP_METADATA_ASSERTION_SIGNATURE_MISMATCH", "SAML service provider metadata must require signed assertions")
-	errVerificationCanceled = betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
+	ErrInvalidSPMetadata      = newError(http.StatusBadRequest, "SAML_INVALID_SP_METADATA", "Invalid SAML service provider metadata")
+	ErrSPMetadataMismatch     = newError(http.StatusBadRequest, "SAML_SP_METADATA_ASSERTION_SIGNATURE_MISMATCH", "SAML service provider metadata must require signed assertions")
 )
+
+var errVerificationCanceled = betterauth.ErrFailedToCreateVerification.WithStatus(http.StatusInternalServerError)
 
 func newError(status int, code, message string) *betterauth.Error {
 	return betterauth.NewError(code, message).WithStatus(status)

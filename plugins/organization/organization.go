@@ -8,24 +8,27 @@
 //	})
 //	auth, err := betterauth.New(ctx, betterauth.Config{Plugins: []betterauth.Plugin{org}, ...})
 //
-// The JavaScript client reaches the endpoints with authClient.organization. From
-// Go they are fields of the plugin:
+// The JavaScript client reaches the endpoints with authClient.organization. In Go
+// they are in the field API of the plugin:
 //
-//	created, err := org.CreateOrganization.Call(ctx, organization.CreateOrganizationInput{
-//		Name: "Acme", Slug: "acme", UserID: user.ID,
-//	})
+//	created, err := org.API.Create.Call(ctx, organization.CreateInput{Name: "Acme", Slug: "acme", UserID: user.ID})
 //
 // Handlers of the application get the organization the user works in, and
 // their permissions, from middleware:
 //
-//	mux.Handle("DELETE /projects/{id}", org.RequirePermission(DeleteProject)(http.HandlerFunc(
+//	mux.Handle("DELETE /projects/{id}", org.RequireMember(ProjectDelete)(http.HandlerFunc(
 //		func(w http.ResponseWriter, r *http.Request) {
 //			m, _ := organization.MembershipFrom(r.Context())
 //			deleteProject(r.Context(), m.Organization.ID, r.PathValue("id"))
 //		})))
+//
+// A user who is claimed by the owner of an address, see betterauth.Users.ClaimEmail,
+// stays a member. A membership lets nobody into the account, and without its last
+// owner an organization would be lost.
 package organization
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -46,8 +49,7 @@ type Config struct {
 	// default. An organization keeps at least one member with it, and only such
 	// members can give it to others.
 	CreatorRole string
-	// Roles replaces the default roles and their permissions. See
-	// DefaultControl for an example.
+	// Roles replaces the default roles [OwnerRole], [AdminRole] and [MemberRole].
 	Roles access.Roles
 	// Control knows all permissions of the application. Dynamic roles need it.
 	Control *access.Control
@@ -61,15 +63,16 @@ type Config struct {
 	DisableCreation bool
 	// AllowCreation decides per user, if DisableCreation is off.
 	AllowCreation func(ctx context.Context, u *betterauth.User) (bool, error)
-	// MaxOrganizations is the number of organizations a user may be a member of
-	// and still create another. 0 is no limit.
-	MaxOrganizations int
-	// OrganizationLimitReached replaces MaxOrganizations.
-	OrganizationLimitReached func(ctx context.Context, u *betterauth.User) (bool, error)
-	// MaxMembers limits the members of an organization, 100 by default.
-	MaxMembers int
-	// MemberLimit replaces MaxMembers. u is the user who wants to join.
-	MemberLimit func(ctx context.Context, u *betterauth.User, o *Organization) (int, error)
+	// MaxOrganizations is the number of organizations of which a user can be a
+	// member and still create another. By default there is no limit.
+	// MaxOrganizationsFunc computes it for a user. A negative result is no limit, as
+	// for all functions like this one.
+	MaxOrganizations     int
+	MaxOrganizationsFunc func(ctx context.Context, u *betterauth.User) (int, error)
+	// MaxMembers limits the members of an organization, 100 by default and negative
+	// for no limit. MaxMembersFunc computes it when somebody joins.
+	MaxMembers     int
+	MaxMembersFunc func(ctx context.Context, in MaxMembersInput) (int, error)
 	// DisableDeletion forbids to delete organizations.
 	DisableDeletion bool
 
@@ -79,16 +82,19 @@ type Config struct {
 	// InvitationExpiresIn is 48 hours by default.
 	InvitationExpiresIn time.Duration
 	// MaxInvitations limits the pending invitations of an organization, 100 by
-	// default.
-	MaxInvitations int
-	// InvitationLimit replaces MaxInvitations.
-	InvitationLimit func(ctx context.Context, e InvitationLimitInput) (int, error)
+	// default and negative for no limit. MaxInvitationsFunc computes it when somebody
+	// invites.
+	MaxInvitations     int
+	MaxInvitationsFunc func(ctx context.Context, in MaxInvitationsInput) (int, error)
 	// ReplaceInvitations cancels a pending invitation when the same address is
 	// invited again, instead of refusing that.
 	ReplaceInvitations bool
-	// EmailVerification says whether the recipient of an invitation must have a
-	// verified address to see and answer it.
-	EmailVerification EmailVerification
+	// RequireEmailVerification says whether the recipient of an invitation must have
+	// a verified address to see and answer it. By default that is so unless ids are
+	// random: an id that nobody can guess proves that the recipient has read the
+	// mail. Turn it on if ids are visible to others, for example in lists the
+	// application shows.
+	RequireEmailVerification betterauth.Switch
 
 	// Hooks run around all operations.
 	Hooks Hooks
@@ -99,59 +105,60 @@ type Config struct {
 // DynamicRoles configures roles that members create at run time.
 type DynamicRoles struct {
 	Enabled bool
-	// Max is the number of roles per organization. 0 is no limit.
-	Max int
-	// Limit replaces Max.
-	Limit func(ctx context.Context, organizationID string) (int, error)
+	// Max is the number of roles per organization. By default there is no limit.
+	// MaxFunc computes it for an organization.
+	Max     int
+	MaxFunc func(ctx context.Context, organizationID string) (int, error)
 }
 
 // Teams configures teams.
 type Teams struct {
 	Enabled bool
-	// NoDefaultTeam starts organizations without a team. Otherwise there is one
+	// DisableDefaultTeam starts organizations without a team. Otherwise there is one
 	// with the name of the organization, and the creator is a member.
-	NoDefaultTeam bool
+	DisableDefaultTeam bool
 	// CreateDefault creates the first team in place of the plugin.
 	CreateDefault func(ctx context.Context, o *Organization) (*Team, error)
-	// Max is the number of teams per organization. 0 is no limit.
-	Max int
-	// Limit replaces Max. s is nil if the application acts without a session.
-	Limit func(ctx context.Context, organizationID string, s *betterauth.SessionUser) (int, error)
-	// MaxMembers is the number of members per team. 0 is no limit.
-	MaxMembers int
-	// MemberLimit replaces MaxMembers.
-	MemberLimit func(ctx context.Context, e TeamLimitInput) (int, error)
+	// Max is the number of teams per organization. By default there is no limit.
+	// MaxFunc computes it when somebody creates one.
+	Max     int
+	MaxFunc func(ctx context.Context, in MaxTeamsInput) (int, error)
+	// MaxMembers is the number of members per team. By default there is no limit.
+	// MaxMembersFunc computes it when somebody joins.
+	MaxMembers     int
+	MaxMembersFunc func(ctx context.Context, in MaxTeamMembersInput) (int, error)
 	// AllowRemovingAll allows to remove the last team of an organization.
 	AllowRemovingAll bool
 }
 
-// TeamLimitInput is what Teams.MemberLimit decides on.
-type TeamLimitInput struct {
-	TeamID         string
-	OrganizationID string
-	Session        *betterauth.SessionUser
+// MaxMembersInput is what Config.MaxMembersFunc decides on.
+type MaxMembersInput struct {
+	// User is the one who wants to join.
+	User         *betterauth.User
+	Organization *Organization
 }
 
-// InvitationLimitInput is what Config.InvitationLimit decides on.
-type InvitationLimitInput struct {
+// MaxInvitationsInput is what Config.MaxInvitationsFunc decides on.
+type MaxInvitationsInput struct {
 	// User is the inviter and Member their membership.
 	User         *betterauth.User
 	Member       *Member
 	Organization *Organization
 }
 
-// EmailVerification is a policy for recipients of invitations.
-type EmailVerification uint8
+// MaxTeamsInput is what Teams.MaxFunc decides on.
+type MaxTeamsInput struct {
+	OrganizationID string
+	// Session is nil if the application acts without one.
+	Session *betterauth.SessionUser
+}
 
-const (
-	// VerifyPredictableIDs asks for a verified address unless ids are random. An
-	// id that nobody can guess proves that the recipient has read the mail.
-	VerifyPredictableIDs EmailVerification = iota
-	// VerifyAlways is right when ids are visible to others, for example in lists
-	// the application shows.
-	VerifyAlways
-	VerifyNever
-)
+// MaxTeamMembersInput is what Teams.MaxMembersFunc decides on.
+type MaxTeamMembersInput struct {
+	TeamID         string
+	OrganizationID string
+	Session        *betterauth.SessionUser
+}
 
 // InvitationMail is the content of an invitation.
 type InvitationMail struct {
@@ -184,11 +191,7 @@ type Tables struct {
 	ActiveTeamID         string
 }
 
-const (
-	defaultMembers     = 100
-	defaultInvitations = 100
-	defaultExpiry      = 48 * time.Hour
-)
+const defaultMembers = 100
 
 // Plugin implements betterauth.Plugin. Create it with [New].
 type Plugin struct {
@@ -205,18 +208,13 @@ type Plugin struct {
 
 // New returns the plugin. It belongs to one server.
 func New(c Config) *Plugin {
-	if c.CreatorRole == "" {
-		c.CreatorRole = "owner"
-	}
-	if c.MaxMembers <= 0 {
-		c.MaxMembers = defaultMembers
-	}
-	if c.MaxInvitations <= 0 {
-		c.MaxInvitations = defaultInvitations
-	}
-	if c.InvitationExpiresIn <= 0 {
-		c.InvitationExpiresIn = defaultExpiry
-	}
+	c.CreatorRole = cmp.Or(c.CreatorRole, "owner")
+	c.MaxOrganizations = cmp.Or(c.MaxOrganizations, -1)
+	c.MaxMembers = cmp.Or(c.MaxMembers, defaultMembers)
+	c.MaxInvitations = cmp.Or(c.MaxInvitations, 100)
+	c.InvitationExpiresIn = cmp.Or(c.InvitationExpiresIn, 48*time.Hour)
+	c.Teams.Max, c.Teams.MaxMembers = cmp.Or(c.Teams.Max, -1), cmp.Or(c.Teams.MaxMembers, -1)
+	c.DynamicRoles.Max = cmp.Or(c.DynamicRoles.Max, -1)
 	p := &Plugin{config: c, roles: c.Roles, hooks: []Hooks{c.Hooks}, hidden: map[string][]*db.Column{}}
 	if len(p.roles) == 0 {
 		p.roles = builtInRoles
@@ -236,13 +234,13 @@ func New(c Config) *Plugin {
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "organization" }
 
-// Config returns the configuration with its defaults.
-func (p *Plugin) Config() Config { return p.config }
-
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if len(p.config.Tables.TeamMember.Extra) > 0 {
 		return errors.New("Tables.TeamMember has no additional columns")
+	}
+	if p.config.InvitationExpiresIn < 0 {
+		return errors.New("InvitationExpiresIn must be positive")
 	}
 	reg.Endpoints(&p.API)
 	p.registerTables(reg)
@@ -399,5 +397,5 @@ func optional[T any](v *T, err error) (*T, error) {
 	return v, err
 }
 
-// now is the current time as it is stored.
-func now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+// reached reports whether n is as many as a limit allows. A negative one is none.
+func reached(limit, n int) bool { return limit >= 0 && n >= limit }

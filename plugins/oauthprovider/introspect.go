@@ -36,7 +36,7 @@ func (i Introspection) Scopes() []string {
 	return splitScopes(s)
 }
 
-// TokenActionInput is the input of API.Introspect and API.Revoke.
+// TokenActionInput names the token that a client asks about or revokes.
 type TokenActionInput struct {
 	ClientCredentials
 	Token string `json:"token" doc:"The token (access or refresh token)"`
@@ -267,7 +267,7 @@ func (p *Plugin) findOpaqueToken(ctx context.Context, token string) (*AccessToke
 	if !ok {
 		return nil, nil
 	}
-	stored, err := p.StoredToken(ctx, plain, KindAccessToken)
+	stored, err := p.StoredToken(ctx, Token{KindAccessToken, plain})
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +310,7 @@ func (p *Plugin) opaqueAccessToken(ctx context.Context, r *betterauth.Request, t
 	if err != nil {
 		return nil, err
 	}
-	in := &ClaimsInput{Client: client, Scopes: t.Scopes, Resources: t.Resources, ReferenceID: text(t.ReferenceID)}
+	in := ClaimsInput{Client: client, Scopes: t.Scopes, Resources: t.Resources, ReferenceID: text(t.ReferenceID)}
 	if t.UserID != nil {
 		if in.User, err = p.user(ctx, *t.UserID); err != nil {
 			return nil, err

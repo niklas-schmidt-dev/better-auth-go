@@ -13,8 +13,10 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
+	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 type sessionState struct {
@@ -34,7 +36,7 @@ type sessionState struct {
 func TestSession(t *testing.T) {
 	t.Parallel()
 	calls := 0
-	s := newSite(t, apikey.Config{EnableSessions: true, KeyLength: 32, RateLimit: apikey.RateLimit{Max: 100}, Validate: func(_ context.Context, key string) (bool, error) {
+	s := newSite(t, apikey.Config{EnableSessions: true, KeyLength: 32, RateLimit: betterauth.RateLimitRule{Max: 100}, Validate: func(_ context.Context, key string) (bool, error) {
 		calls++
 		return !strings.HasPrefix(key, "bad_"), nil
 	}}, func(c *betterauth.Config) { c.Session.ExpiresIn = time.Hour })
@@ -89,7 +91,8 @@ func TestSession(t *testing.T) {
 	} {
 		s.Client().Get(t, "/get-session", betterauthtest.WithHeader("X-API-Key", key)).WantError(t, want.status, want.err)
 	}
-	if err := s.Users.Delete(t.Context(), s.userID); err != nil {
+	// Another program has removed the user and left the key.
+	if _, err := s.DB().Delete[betterauth.User](t.Context(), db.Eq("id", s.userID)); err != nil {
 		t.Fatal(err)
 	}
 	program.Get(t, "/get-session").WantError(t, 401, apikey.ErrInvalidReference)
@@ -107,7 +110,7 @@ func TestSessionEndsWithKey(t *testing.T) {
 
 func TestSessionOff(t *testing.T) {
 	t.Parallel()
-	s := newSite(t, apikey.Config{Additional: []apikey.Config{{ID: "a", EnableSessions: true, Headers: []string{"X-A", "X-B"}}, {ID: "b", EnableSessions: true}}})
+	s := newSite(t, apikey.Config{Additional: []apikey.Kind{{ID: "a", EnableSessions: true, Headers: []string{"X-A", "X-B"}}, {ID: "b", EnableSessions: true}}})
 	get := func(header, key string) *betterauthtest.Reply {
 		return s.Client().Get(t, "/get-session", betterauthtest.WithHeader(header, key))
 	}
@@ -132,7 +135,7 @@ func TestSessionOff(t *testing.T) {
 
 func TestSessionRateLimit(t *testing.T) {
 	t.Parallel()
-	s := newSite(t, apikey.Config{EnableSessions: true, RateLimit: apikey.RateLimit{Max: 2, Window: time.Minute}})
+	s := newSite(t, apikey.Config{EnableSessions: true, RateLimit: betterauth.RateLimitRule{Max: 2, Window: time.Minute}})
 	program := s.Client()
 	program.SetHeader("X-API-Key", s.create(t, apikey.CreateInput{}).Secret)
 	for range 2 {
@@ -149,8 +152,8 @@ const (
 func TestRequire(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		s := newSite(t, apikey.Config{RateLimit: apikey.RateLimit{Max: 3, Window: time.Minute}, Additional: []apikey.Config{
-			{ID: "partner", FromRequest: apikey.BearerToken, DisableHashing: true, RateLimit: apikey.RateLimit{Disabled: true}},
+		s := newSite(t, apikey.Config{RateLimit: betterauth.RateLimitRule{Max: 3, Window: time.Minute}, Additional: []apikey.Kind{
+			{ID: "partner", FromRequest: apikey.BearerToken, Storage: secret.Plain, RateLimit: betterauth.RateLimitRule{Max: -1}},
 		}})
 		echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			k, ok := apikey.KeyFrom(r.Context())

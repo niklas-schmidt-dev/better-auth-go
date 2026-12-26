@@ -15,7 +15,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 )
 
-// CreateUserInput is the input of CreateUser.
+// CreateUserInput is the input of [API.CreateUser].
 type CreateUserInput struct {
 	Email string `json:"email" doc:"The email of the user"`
 	// Password may be empty for a user who signs in without one.
@@ -38,10 +38,10 @@ func hasAny(data map[string]any, names ...string) bool {
 	return false
 }
 
-func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *CreateUserInput) (*UserResult, error) {
+func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *CreateUserInput) (UserResult, error) {
 	current, err := caller(ctx, r)
 	if err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	need := func(permission access.Permission, refusal *betterauth.Error) error {
 		if current == nil {
@@ -50,7 +50,7 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 		return p.requireOf(current, permission, refusal)
 	}
 	if err := need(UserCreate, ErrNotAllowedToCreateUsers); err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	// The role in the data is held to the same rules as the one next to it.
 	data := map[string]any{}
@@ -67,34 +67,34 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 	roles := []string{p.config.DefaultRole}
 	if given {
 		if err := need(UserSetRole, ErrNotAllowedToChangeRole); err != nil {
-			return nil, err
+			return UserResult{}, err
 		}
 		if roles, err = p.parseRoles(role); err != nil {
-			return nil, err
+			return UserResult{}, err
 		}
 	}
 	if hasAny(data, banColumns...) {
 		if err := need(UserBan, ErrNotAllowedToBanUsers); err != nil {
-			return nil, err
+			return UserResult{}, err
 		}
 	}
 	email := js.ToLower(in.Email)
 	if !netx.IsEmail(email) {
-		return nil, betterauth.ErrInvalidEmail.WithStatus(http.StatusBadRequest)
+		return UserResult{}, betterauth.ErrInvalidEmail.WithStatus(http.StatusBadRequest)
 	}
 	if err := p.Auth().CheckPasswordLength(ctx, in.Password); err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	data["email"], data["name"], data["role"] = email, in.Name, strings.Join(roles, ",")
 	id, _ := data["id"].(string)
 	values, err := p.parse(data)
 	if err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
 	if _, err := p.Auth().Users.ByEmail(ctx, email); err == nil {
-		return nil, ErrUserAlreadyExistsUseOtherEmail.WithStatus(http.StatusBadRequest)
+		return UserResult{}, betterauth.ErrUserAlreadyExistsUseAnotherEmail.WithStatus(http.StatusBadRequest)
 	} else if !errors.Is(err, db.ErrNotFound) {
-		return nil, err
+		return UserResult{}, err
 	}
 
 	// Hashing may refuse the password, so it comes before the user. It is slow,
@@ -102,7 +102,7 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 	hash := ""
 	if in.Password != "" {
 		if hash, err = p.Auth().Hasher().Hash(ctx, in.Password); err != nil {
-			return nil, err
+			return UserResult{}, err
 		}
 	}
 	var u *betterauth.User
@@ -110,7 +110,7 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 		u = newUser(id, values)
 		err := p.Auth().Users.Create(ctx, u, betterauth.ProvisioningSource{Method: betterauth.MethodAdmin})
 		if errors.Is(err, betterauth.ErrCancelWrite) {
-			return ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
+			return betterauth.ErrFailedToCreateUser.WithStatus(http.StatusInternalServerError)
 		}
 		if err != nil || hash == "" {
 			return err
@@ -118,9 +118,9 @@ func (p *Plugin) createUser(ctx context.Context, r *betterauth.Request, in *Crea
 		return p.linkPassword(ctx, u.ID, hash)
 	})
 	if err != nil {
-		return nil, err
+		return UserResult{}, err
 	}
-	return &UserResult{p.Auth().PublicUser(u)}, nil
+	return UserResult{p.Auth().PublicUser(u)}, nil
 }
 
 // linkPassword adds a password account. A hook may skip that.
@@ -170,23 +170,23 @@ func newUser(id string, values db.Values) *betterauth.User {
 	return u
 }
 
-// GetUserInput is the input of GetUser.
+// GetUserInput is the input of [API.GetUser].
 type GetUserInput struct {
 	ID string `query:"id" doc:"The id of the User"`
 }
 
-func (p *Plugin) getUser(ctx context.Context, r *betterauth.Request, in *GetUserInput) (*betterauth.PublicUser, error) {
+func (p *Plugin) getUser(ctx context.Context, r *betterauth.Request, in *GetUserInput) (betterauth.PublicUser, error) {
 	if err := p.require(r, UserGet, ErrNotAllowedToGetUser); err != nil {
-		return nil, err
+		return betterauth.PublicUser{}, err
 	}
 	u, err := p.user(ctx, in.ID)
 	if err != nil {
-		return nil, err
+		return betterauth.PublicUser{}, err
 	}
-	return p.Auth().PublicUser(u), nil
+	return *p.Auth().PublicUser(u), nil
 }
 
-// UpdateUserInput is the input of UpdateUser.
+// UpdateUserInput is the input of [API.UpdateUser].
 type UpdateUserInput struct {
 	UserID string `json:"userId" check:"coerce" doc:"The user id"`
 	// Data holds the new values by column. A role, the columns of a ban, the
@@ -241,7 +241,7 @@ func (p *Plugin) updateUser(ctx context.Context, r *betterauth.Request, in *Upda
 			return nil, err
 		}
 		if other != nil && other.ID != in.UserID {
-			return nil, ErrUserAlreadyExistsUseOtherEmail.WithStatus(http.StatusBadRequest)
+			return nil, betterauth.ErrUserAlreadyExistsUseAnotherEmail.WithStatus(http.StatusBadRequest)
 		}
 		data["email"] = email
 	}
@@ -270,7 +270,7 @@ func (p *Plugin) updateUser(ctx context.Context, r *betterauth.Request, in *Upda
 	return u, nil
 }
 
-// SetUserPasswordInput is the input of SetUserPassword.
+// SetUserPasswordInput is the input of [API.SetUserPassword].
 type SetUserPasswordInput struct {
 	NewPassword string `json:"newPassword" check:"nonempty" msg.nonempty:"newPassword cannot be empty" doc:"The new password"`
 	UserID      string `json:"userId" check:"coerce,nonempty" msg.nonempty:"userId cannot be empty" doc:"The user id"`
@@ -306,7 +306,7 @@ func (p *Plugin) setUserPassword(ctx context.Context, r *betterauth.Request, in 
 	return betterauth.StatusResult{Status: true}, nil
 }
 
-func (p *Plugin) removeUser(ctx context.Context, r *betterauth.Request, in *UserInput) (res betterauth.SuccessResult, err error) {
+func (p *Plugin) deleteUser(ctx context.Context, r *betterauth.Request, in *UserInput) (res betterauth.SuccessResult, err error) {
 	if err := p.require(r, UserDelete, ErrNotAllowedToDeleteUsers); err != nil {
 		return res, err
 	}

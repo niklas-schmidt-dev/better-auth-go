@@ -47,8 +47,8 @@ type Config struct {
 	Connections []Connection
 	// VerifyToken authenticates tokens that belong to no static credential, such
 	// as OAuth access tokens. It returns nil for a token that is not valid, and an
-	// error only if it cannot tell. The request holds the headers and the method.
-	VerifyToken func(ctx context.Context, r *betterauth.Request, token string) (*Verification, error)
+	// error only if it cannot tell. betterauth.RequestFrom returns the request.
+	VerifyToken func(ctx context.Context, token string) (*Verification, error)
 	// Managed turns on the catalog of connections in the database.
 	Managed ManagedConfig
 
@@ -67,48 +67,48 @@ type API struct {
 	// CreateUser links the User to the user that Identity.Resolve names, or creates
 	// one. If the connection has an inactive User with the same external id, that
 	// one is replaced.
-	CreateUser *betterauth.Endpoint[CreateUserInput, *User]
-	GetUser    *betterauth.Endpoint[GetUserInput, *User]
-	ListUsers  *betterauth.Endpoint[ListInput, *List[*User]]
+	CreateUser *betterauth.Endpoint[CreateUserInput, User]
+	GetUser    *betterauth.Endpoint[GetUserInput, User]
+	ListUsers  *betterauth.Endpoint[ListInput, List[User]]
 	// ReplaceUser clears all attributes that the input does not have.
-	ReplaceUser *betterauth.Endpoint[ReplaceUserInput, *User]
-	PatchUser   *betterauth.Endpoint[PatchUserInput, *User]
+	ReplaceUser *betterauth.Endpoint[ReplaceUserInput, User]
+	PatchUser   *betterauth.Endpoint[PatchUserInput, User]
 	// DeleteUser removes the User and its access, not the user of the application.
 	DeleteUser *betterauth.Endpoint[DeleteUserInput, betterauth.None]
 
-	CreateGroup *betterauth.Endpoint[CreateGroupInput, *Group]
-	GetGroup    *betterauth.Endpoint[GetGroupInput, *Group]
-	ListGroups  *betterauth.Endpoint[ListInput, *List[*Group]]
+	CreateGroup *betterauth.Endpoint[CreateGroupInput, Group]
+	GetGroup    *betterauth.Endpoint[GetGroupInput, Group]
+	ListGroups  *betterauth.Endpoint[ListInput, List[Group]]
 	// ReplaceGroup removes all members that the input does not have.
-	ReplaceGroup *betterauth.Endpoint[ReplaceGroupInput, *Group]
-	PatchGroup   *betterauth.Endpoint[PatchGroupInput, *Group]
+	ReplaceGroup *betterauth.Endpoint[ReplaceGroupInput, Group]
+	PatchGroup   *betterauth.Endpoint[PatchGroupInput, Group]
 	DeleteGroup  *betterauth.Endpoint[DeleteGroupInput, betterauth.None]
 
 	// What describes the server is public.
 
-	ServiceProviderConfig *betterauth.Endpoint[betterauth.None, *ServiceProviderConfig]
-	ListSchemas           *betterauth.Endpoint[betterauth.None, *List[*Schema]]
-	GetSchema             *betterauth.Endpoint[SchemaInput, *Schema]
-	ListResourceTypes     *betterauth.Endpoint[betterauth.None, *List[*ResourceType]]
-	GetResourceType       *betterauth.Endpoint[ResourceTypeInput, *ResourceType]
+	ServiceProviderConfig *betterauth.Endpoint[betterauth.None, ServiceProviderConfig]
+	ListSchemas           *betterauth.Endpoint[betterauth.None, List[Schema]]
+	GetSchema             *betterauth.Endpoint[SchemaInput, Schema]
+	ListResourceTypes     *betterauth.Endpoint[betterauth.None, List[ResourceType]]
+	GetResourceType       *betterauth.Endpoint[ResourceTypeInput, ResourceType]
 
 	// The catalog can only be managed from Go. Its operations trust the caller:
 	// check first that the current user may manage the provisioning domain.
 
-	CreateConnection *betterauth.Endpoint[CreateConnectionInput, *IssuedCredential]
-	ListConnections  *betterauth.Endpoint[ListConnectionsInput, *ConnectionList]
-	GetConnection    *betterauth.Endpoint[ConnectionRef, *ConnectionState]
-	RotateCredential *betterauth.Endpoint[RotateCredentialInput, *IssuedCredential]
-	RevokeCredential *betterauth.Endpoint[RevokeCredentialInput, *ConnectionState]
-	ListEvents       *betterauth.Endpoint[ListEventsInput, *EventList]
+	CreateConnection *betterauth.Endpoint[CreateConnectionInput, IssuedCredential]
+	ListConnections  *betterauth.Endpoint[ListConnectionsInput, ConnectionList]
+	GetConnection    *betterauth.Endpoint[ConnectionRef, ConnectionState]
+	RotateCredential *betterauth.Endpoint[RotateCredentialInput, IssuedCredential]
+	RevokeCredential *betterauth.Endpoint[RevokeCredentialInput, ConnectionState]
+	ListEvents       *betterauth.Endpoint[ListEventsInput, EventList]
 	// RetireConnection ends a connection of the catalog for good. If another
 	// process is at work, or the call fails, call it again.
-	RetireConnection *betterauth.Endpoint[RetireConnectionInput, *RetiredConnection]
+	RetireConnection *betterauth.Endpoint[RetireConnectionInput, RetiredConnection]
 
 	// Reconcile computes the access of all users of a domain again.
-	Reconcile *betterauth.Endpoint[ReconcileInput, *ReconcileResult]
+	Reconcile *betterauth.Endpoint[ReconcileInput, ReconcileResult]
 	// Decommission ends a connection and what it has granted.
-	Decommission *betterauth.Endpoint[DecommissionInput, *DecommissionResult]
+	Decommission *betterauth.Endpoint[DecommissionInput, DecommissionResult]
 }
 
 // Plugin is the SCIM server. Create it with [New].
@@ -173,7 +173,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 // keys would do the same.
 func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
 	of := db.Eq("userId", u.ID)
-	rows, err := p.db().Find[UserRow](ctx, of, db.NoLimit())
+	rows, err := p.db().Find[userRow](ctx, of, db.NoLimit())
 	if err != nil {
 		return err
 	}
@@ -181,19 +181,19 @@ func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
 	for i := range rows {
 		ids[i] = rows[i].ID
 	}
-	if err := deleteIn[MemberRow](ctx, p.db(), "scimUserId", ids); err != nil {
+	if err := deleteIn[memberRow](ctx, p.db(), "scimUserId", ids); err != nil {
 		return err
 	}
-	if _, err := p.db().Delete[GrantRow](ctx, of); err != nil {
+	if _, err := p.db().Delete[grantRow](ctx, of); err != nil {
 		return err
 	}
-	if _, err := p.db().Delete[UserRow](ctx, of); err != nil {
+	if _, err := p.db().Delete[userRow](ctx, of); err != nil {
 		return err
 	}
-	if _, err := p.db().Delete[TombstoneRow](ctx, of); err != nil {
+	if _, err := p.db().Delete[tombstoneRow](ctx, of); err != nil {
 		return err
 	}
-	_, err = p.db().Delete[SubjectRow](ctx, of)
+	_, err = p.db().Delete[subjectRow](ctx, of)
 	return err
 }
 

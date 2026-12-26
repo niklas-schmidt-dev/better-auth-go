@@ -154,8 +154,8 @@ func TestSAMLResponses(t *testing.T) {
 		"expired":                 {change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = -10*time.Minute, -6*time.Minute }, code: "saml_error", description: invalid},
 		"early within the skew":   {change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = 2*time.Minute, 10*time.Minute }},
 		"too early":               {change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = 6*time.Minute, 10*time.Minute }, code: "saml_error", description: invalid},
-		"small skew":              {config: sso.SAMLOptions{ClockSkew: time.Minute}, change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = -10*time.Minute, -2*time.Minute }, code: "saml_error", description: invalid},
-		"no skew":                 {config: sso.SAMLOptions{NoClockSkew: true}, change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = -10*time.Minute, -time.Second }, code: "saml_error", description: invalid},
+		"small skew":              {config: sso.SAMLOptions{Leeway: time.Minute}, change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = -10*time.Minute, -2*time.Minute }, code: "saml_error", description: invalid},
+		"no skew":                 {config: sso.SAMLOptions{Leeway: -1}, change: func(a *samltest.Answer) { a.NotBefore, a.NotOnOrAfter = -10*time.Minute, -time.Second }, code: "saml_error", description: invalid},
 		"no times":                {change: func(a *samltest.Answer) { a.NoConditionTimes = true }},
 		"no times, but required":  {config: sso.SAMLOptions{RequireTimestamps: true}, change: func(a *samltest.Answer) { a.NoConditionTimes = true }, code: "saml_error", description: "SAML assertion missing required timestamp conditions"},
 		"required times":          {config: sso.SAMLOptions{RequireTimestamps: true}},
@@ -388,7 +388,7 @@ func TestSAMLRequestBinding(t *testing.T) {
 	}
 	t.Run("expired request", func(t *testing.T) {
 		t.Parallel()
-		s := withSAML(t, sso.Config{SAML: sso.SAMLOptions{RequestTTL: time.Nanosecond}}, nil)
+		s := withSAML(t, sso.Config{SAML: sso.SAMLOptions{RequestExpiresIn: time.Nanosecond}}, nil)
 		f := s.begin(t, nil)
 		_, r := f.post(t, f.answer())
 		wantFailure(t, r.Location(), invalid, "Unknown or expired request ID")
@@ -802,7 +802,7 @@ func TestSAMLProvisionUser(t *testing.T) {
 		var seen betterauthtest.Recorder[sso.Provisioning]
 		s := withSAML(t, sso.Config{
 			ProvisionOnEverySignIn: always,
-			ProvisionUser:          func(ctx context.Context, p *sso.Provisioning) error { return seen.Record(ctx, *p) },
+			ProvisionUser:          func(ctx context.Context, p sso.Provisioning) error { return seen.Record(ctx, p) },
 		}, object{"mapping": object{"email": "email", "extraFields": object{"team": "groups", "image": "photo"}}})
 		for range 2 {
 			f := s.begin(t, nil)
@@ -825,8 +825,8 @@ func TestSAMLResolveUser(t *testing.T) {
 	t.Parallel()
 	var selected string
 	var seen betterauthtest.Recorder[sso.Identity]
-	s := withSAML(t, sso.Config{DisableImplicitSignUp: true, ResolveUser: func(ctx context.Context, id *sso.Identity) (sso.Resolution, error) {
-		return sso.Resolution{UserID: selected}, seen.Record(ctx, *id)
+	s := withSAML(t, sso.Config{DisableImplicitSignUp: true, ResolveUser: func(ctx context.Context, id sso.Identity) (sso.Resolution, error) {
+		return sso.Resolution{UserID: selected}, seen.Record(ctx, id)
 	}}, nil)
 	u := s.employee(t, "directory@example.com")
 	selected = u.ID
@@ -858,7 +858,7 @@ func TestSAMLResolveUser(t *testing.T) {
 			t.Parallel()
 			var s *server
 			var marker string
-			s = withSAML(t, sso.Config{ResolveUser: func(ctx context.Context, _ *sso.Identity) (sso.Resolution, error) {
+			s = withSAML(t, sso.Config{ResolveUser: func(ctx context.Context, _ sso.Identity) (sso.Resolution, error) {
 				if _, err := s.Users.Update(ctx, marker, db.Patch{"name": "must roll back"}); err != nil {
 					t.Error(err)
 				}

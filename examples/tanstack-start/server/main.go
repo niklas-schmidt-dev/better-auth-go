@@ -56,7 +56,9 @@ func run(ctx context.Context) error {
 	if domain := os.Getenv("COOKIE_DOMAIN"); domain != "" {
 		cfg.Advanced.Cookies.CrossSubDomain, cfg.Advanced.Cookies.Domain = true, domain
 	}
-	// The proxies in front of the frontend, if any.
+	// X-Forwarded-For counts by default if the frontend connects from a loopback or
+	// private address. Name the frontend here if it comes from a public one, and the
+	// proxies in front of it, if any.
 	if list := os.Getenv("TRUSTED_PROXIES"); list != "" {
 		if cfg.Advanced.ClientIP.TrustedProxies, err = netx.ParseProxies(strings.Split(list, ",")...); err != nil {
 			return err

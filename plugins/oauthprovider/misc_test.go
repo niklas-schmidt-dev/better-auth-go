@@ -135,11 +135,11 @@ func TestTokenKinds(t *testing.T) {
 // TestSessionInClaims checks what extensions learn about an access token.
 func TestSessionInClaims(t *testing.T) {
 	t.Parallel()
-	var input betterauthtest.Recorder[*oauthprovider.ClaimsInput]
+	var input betterauthtest.Recorder[oauthprovider.ClaimsInput]
 	e := start(t, func(c *config) {
 		anyResource(c)
-		c.PostLogin.Reference = func(context.Context, *oauthprovider.Interaction) (string, error) { return "ref-1", nil }
-		c.Extensions = append(c.Extensions, &oauthprovider.Extension{AccessTokenClaims: func(ctx context.Context, in *oauthprovider.ClaimsInput) (map[string]any, error) {
+		c.PostLogin.Reference = func(context.Context, oauthprovider.Interaction) (string, error) { return "ref-1", nil }
+		c.Extensions = append(c.Extensions, &oauthprovider.Extension{AccessTokenClaims: func(ctx context.Context, in oauthprovider.ClaimsInput) (map[string]any, error) {
 			return nil, input.Record(ctx, in)
 		}})
 	})

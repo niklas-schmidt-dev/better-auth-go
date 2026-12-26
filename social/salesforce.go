@@ -26,10 +26,10 @@ func Salesforce(c SalesforceConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "salesforce",
 		name: "Salesforce",
-		endpoints: Endpoints{
-			Authorization: base + "authorize",
-			Token:         base + "token",
-			UserInfo:      base + "userinfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: base + "authorize",
+			TokenURL:         base + "token",
+			UserInfoURL:      base + "userinfo",
 		},
 		scopes:   []string{"openid", "email", "profile"},
 		features: pkce | needsSecret | needsVerifier,

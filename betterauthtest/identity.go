@@ -16,7 +16,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
-	"github.com/niklas-schmidt-dev/better-auth-go/social"
 )
 
 // IdentityProvider is a fake OAuth 2.0 and OpenID Connect server. Its user
@@ -29,7 +28,7 @@ import (
 type IdentityProvider struct {
 	// Issuer is the iss claim, and where discovery is served.
 	Issuer    string
-	Endpoints social.Endpoints
+	Endpoints oauth.Endpoints
 	// ClientID and ClientSecret are the accepted credentials. Empty ones accept
 	// any client, for tests with several.
 	ClientID     string
@@ -79,9 +78,9 @@ func NewIdentityProvider(issuer string) *IdentityProvider {
 	issuer = strings.TrimSuffix(issuer, "/")
 	return &IdentityProvider{
 		Issuer: issuer,
-		Endpoints: social.Endpoints{
-			Authorization: issuer + "/authorize", Token: issuer + "/token",
-			UserInfo: issuer + "/userinfo", Keys: issuer + "/jwks",
+		Endpoints: oauth.Endpoints{
+			AuthorizationURL: issuer + "/authorize", TokenURL: issuer + "/token",
+			UserInfoURL: issuer + "/userinfo", KeysURL: issuer + "/jwks",
 		},
 		user: map[string]any{
 			"sub": "idp-user-1", "name": TestUser().Name, "email": TestUser().Email, "email_verified": true,
@@ -95,11 +94,11 @@ func NewIdentityProvider(issuer string) *IdentityProvider {
 func NewGoogle() *IdentityProvider {
 	p := NewIdentityProvider("https://accounts.google.com")
 	p.ClientID, p.ClientSecret = "test", "test"
-	p.Endpoints = social.Endpoints{
-		Authorization: "https://accounts.google.com/o/oauth2/v2/auth",
-		Token:         "https://oauth2.googleapis.com/token",
-		UserInfo:      "https://openidconnect.googleapis.com/v1/userinfo",
-		Keys:          "https://www.googleapis.com/oauth2/v3/certs",
+	p.Endpoints = oauth.Endpoints{
+		AuthorizationURL: "https://accounts.google.com/o/oauth2/v2/auth",
+		TokenURL:         "https://oauth2.googleapis.com/token",
+		UserInfoURL:      "https://openidconnect.googleapis.com/v1/userinfo",
+		KeysURL:          "https://www.googleapis.com/oauth2/v3/certs",
 	}
 	p.SetUser(map[string]any{
 		"sub": "google-1234567890", "name": "Google User", "email": "google-user@example.com", "email_verified": true,
@@ -114,10 +113,10 @@ func NewGoogle() *IdentityProvider {
 func NewGitHub() *IdentityProvider {
 	p := NewIdentityProvider("https://github.com")
 	p.ClientID, p.ClientSecret = "test", "test"
-	p.Endpoints = social.Endpoints{
-		Authorization: "https://github.com/login/oauth/authorize",
-		Token:         "https://github.com/login/oauth/access_token",
-		UserInfo:      "https://api.github.com/user",
+	p.Endpoints = oauth.Endpoints{
+		AuthorizationURL: "https://github.com/login/oauth/authorize",
+		TokenURL:         "https://github.com/login/oauth/access_token",
+		UserInfoURL:      "https://api.github.com/user",
 	}
 	p.SetUser(map[string]any{
 		"id": 583231, "login": "octocat", "name": "GitHub User", "email": "github-user@example.com",
@@ -177,7 +176,7 @@ func (p *IdentityProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case pathOf(p.Issuer) + "/.well-known/openid-configuration":
 		writeJSON(w, http.StatusOK, p.discovery())
-	case pathOf(p.Endpoints.Authorization):
+	case pathOf(p.Endpoints.AuthorizationURL):
 		target, err := p.Authorize(r.URL.String())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -185,9 +184,9 @@ func (p *IdentityProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Location", target)
 		w.WriteHeader(http.StatusFound)
-	case pathOf(p.Endpoints.Token):
+	case pathOf(p.Endpoints.TokenURL):
 		p.serveToken(w, r)
-	case pathOf(p.Endpoints.UserInfo):
+	case pathOf(p.Endpoints.UserInfoURL):
 		g, ok := p.granted(r)
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
@@ -199,7 +198,7 @@ func (p *IdentityProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.EditUserInfo(claims)
 		}
 		writeJSON(w, http.StatusOK, claims)
-	case pathOf(p.Endpoints.Keys):
+	case pathOf(p.Endpoints.KeysURL):
 		jwk, err := p.key().PublicJWK()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -229,10 +228,10 @@ func (p *IdentityProvider) key() *jose.Key {
 func (p *IdentityProvider) discovery() map[string]any {
 	doc := map[string]any{
 		"issuer":                                p.Issuer,
-		"authorization_endpoint":                p.Endpoints.Authorization,
-		"token_endpoint":                        p.Endpoints.Token,
-		"userinfo_endpoint":                     p.Endpoints.UserInfo,
-		"jwks_uri":                              p.Endpoints.Keys,
+		"authorization_endpoint":                p.Endpoints.AuthorizationURL,
+		"token_endpoint":                        p.Endpoints.TokenURL,
+		"userinfo_endpoint":                     p.Endpoints.UserInfoURL,
+		"jwks_uri":                              p.Endpoints.KeysURL,
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []jose.Algorithm{p.key().Algorithm()},

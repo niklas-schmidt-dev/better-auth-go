@@ -34,13 +34,14 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
-// Error codes the client of the plugin knows.
-var (
-	ErrSignInFailed = betterauth.NewError("POPUP_SIGN_IN_FAILED", "Popup sign-in failed")
-	ErrBlocked      = betterauth.NewError("POPUP_BLOCKED", "Sign-in popup was blocked by the browser")
-	ErrClosed       = betterauth.NewError("POPUP_CLOSED", "Sign-in popup was closed before completing")
-	ErrTimeout      = betterauth.NewError("POPUP_TIMEOUT", "Sign-in popup timed out")
-)
+// clientErrors are the codes that the client of the plugin uses. The server never
+// returns them.
+var clientErrors = []*betterauth.Error{
+	betterauth.NewError("POPUP_SIGN_IN_FAILED", "Popup sign-in failed"),
+	betterauth.NewError("POPUP_BLOCKED", "Sign-in popup was blocked by the browser"),
+	betterauth.NewError("POPUP_CLOSED", "Sign-in popup was closed before completing"),
+	betterauth.NewError("POPUP_TIMEOUT", "Sign-in popup timed out"),
+}
 
 const (
 	markerCookie = "oauth_popup"
@@ -92,7 +93,7 @@ func New(Config) *Plugin {
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "oauth-popup" }
 
-// StartInput is the input of the start of a popup.
+// StartInput is the query of the URL that the popup opens.
 type StartInput struct {
 	Provider string `query:"provider"`
 	// Origin is that of the window that has opened the popup.
@@ -135,7 +136,7 @@ type marker struct {
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.Endpoints(&p.API)
-	reg.Errors(ErrSignInFailed, ErrBlocked, ErrClosed, ErrTimeout)
+	reg.Errors(clientErrors...)
 	reg.After(func(r *betterauth.Request) bool {
 		return strings.HasPrefix(r.Path, "/callback/") || strings.HasPrefix(r.Path, "/oauth2/callback/")
 	}, p.complete)

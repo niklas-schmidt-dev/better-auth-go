@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,18 +35,13 @@ func TestConfig(t *testing.T) {
 		alone    bool // without a provider
 		messages string
 	}{
-		"zero":                        {},
-		"no provider":                 {alone: true, messages: "the oauthprovider or the mcp plugin is required"},
-		"unknown profile":             {config: cimd.Config{Profile: "mcp"}, messages: "Profile mcp does not exist"},
-		"negative Concurrent":         {config: cimd.Config{Limits: cimd.Limits{Concurrent: -1}}, messages: "Limits.Concurrent must not be negative"},
-		"negative per origin":         {config: cimd.Config{Limits: cimd.Limits{ConcurrentPerOrigin: -1}}, messages: "Limits.ConcurrentPerOrigin must not be negative"},
-		"negative PerMinute":          {config: cimd.Config{Limits: cimd.Limits{PerMinute: -1}}, messages: "Limits.PerMinute must not be negative"},
-		"negative PerOriginPerMinute": {config: cimd.Config{Limits: cimd.Limits{PerOriginPerMinute: -1}}, messages: "Limits.PerOriginPerMinute must not be negative"},
-		"negative MaxEntries":         {config: cimd.Config{MaxEntries: -1}, messages: "MaxEntries must not be negative"},
-		"negative StaleIfError":       {config: cimd.Config{StaleIfError: -time.Second}, messages: "StaleIfError must be between 0 and 24 hours"},
-		"long StaleIfError":           {config: cimd.Config{StaleIfError: 24*time.Hour + time.Second}, messages: "StaleIfError must be between 0 and 24 hours"},
-		"longest StaleIfError":        {config: cimd.Config{StaleIfError: 24 * time.Hour}},
-		"short StaleIfError":          {config: cimd.Config{StaleIfError: 30 * time.Minute}},
+		"zero":                  {},
+		"no provider":           {alone: true, messages: "the oauthprovider or the mcp plugin is required"},
+		"unknown profile":       {config: cimd.Config{Profile: "mcp"}, messages: "Profile mcp does not exist"},
+		"negative StaleIfError": {config: cimd.Config{StaleIfError: -time.Second}, messages: "StaleIfError must be between 0 and 24 hours"},
+		"long StaleIfError":     {config: cimd.Config{StaleIfError: 24*time.Hour + time.Second}, messages: "StaleIfError must be between 0 and 24 hours"},
+		"longest StaleIfError":  {config: cimd.Config{StaleIfError: 24 * time.Hour}},
+		"short StaleIfError":    {config: cimd.Config{StaleIfError: 30 * time.Minute}},
 	} {
 		c := betterauth.Config{BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: memory.New(), Plugins: []betterauth.Plugin{cimd.New(tc.config)}}
 		if !tc.alone {
@@ -279,5 +275,20 @@ func TestAllowDocument(t *testing.T) {
 		}
 		e.authorize(t, "https://client.example.com/other.json", nil).Want(t, 500)
 		e.fetched(t, clientID, 0)
+	})
+}
+
+func TestLimitsTurnedOff(t *testing.T) {
+	t.Parallel()
+	inTime(t, "requests", func(t *testing.T) {
+		e := start(t, func(c *cimd.Config) {
+			c.Limits = cimd.Limits{RetryInterval: -1, Concurrent: -1, ConcurrentPerOrigin: -1, PerMinute: -1, PerOriginPerMinute: -1}
+			c.MaxEntries = -1
+		})
+		for i := range 150 { // more than any default
+			id := "https://unlimited.example/" + strconv.Itoa(i)
+			e.web.set(id, failing(errNetwork))
+			e.refused(t, id, noAnswer)
+		}
 	})
 }

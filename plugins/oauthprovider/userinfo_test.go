@@ -299,9 +299,9 @@ func TestExposedHeadersOfHooks(t *testing.T) {
 
 func TestUserInfoClaims(t *testing.T) {
 	t.Parallel()
-	var input betterauthtest.Recorder[*oauthprovider.UserInfoInput]
+	var input betterauthtest.Recorder[oauthprovider.UserInfoInput]
 	e := start(t, func(c *config) {
-		c.UserInfoClaims = func(ctx context.Context, in *oauthprovider.UserInfoInput) (map[string]any, error) {
+		c.UserInfoClaims = func(ctx context.Context, in oauthprovider.UserInfoInput) (map[string]any, error) {
 			_ = input.Record(ctx, in)
 			return map[string]any{"sub": "evil", "role": "admin", "name": "Other"}, nil
 		}
@@ -417,7 +417,9 @@ func TestPairwiseRegistration(t *testing.T) {
 	}
 	t.Run("update", func(t *testing.T) {
 		t.Parallel()
-		c := with.client(t, func(in *clientInput) { in.SubjectType, in.ApplicationType = ptr("pairwise"), ptr("native") })
+		c := with.client(t, func(in *clientInput) {
+			in.SubjectType, in.ApplicationType = ptr("pairwise"), ptr(oauthprovider.ApplicationNative)
+		})
 		_, err := with.p.API.AdminUpdateClient.Call(t.Context(), oauthprovider.AdminUpdateClientInput{
 			ClientID: c.ClientID, Update: oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{RedirectURIs: []string{custom}}},
 		}, as(with.user))
@@ -431,7 +433,7 @@ func TestReservedClaimsAreLogged(t *testing.T) {
 	e := start(t, func(c *config) {
 		anyResource(c)
 		c.Resources[0].Claims = map[string]any{"iss": "evil", "tier": "enterprise", "dept": "ops"}
-		c.AccessTokenClaims = func(context.Context, *oauthprovider.ClaimsInput) (map[string]any, error) {
+		c.AccessTokenClaims = func(context.Context, oauthprovider.ClaimsInput) (map[string]any, error) {
 			return map[string]any{"jti": "evil", "tier": "free", "region": "eu"}, nil
 		}
 	}, options{server: log.use})

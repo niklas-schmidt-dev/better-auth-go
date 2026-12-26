@@ -19,11 +19,11 @@ func init() {
 	})
 }
 
-func deviceRequest(env *Environment) func(ctx context.Context, clientID, scope string) error {
-	return func(_ context.Context, clientID, scope string) error {
-		m := Message{"clientId": clientID}
-		if scope != "" {
-			m["scope"] = scope
+func deviceRequest(env *Environment) func(ctx context.Context, req deviceauthorization.CodeRequest) error {
+	return func(_ context.Context, req deviceauthorization.CodeRequest) error {
+		m := Message{"clientId": req.ClientID}
+		if req.Scope != "" {
+			m["scope"] = req.Scope
 		}
 		env.Send("device-request", m)
 		return nil

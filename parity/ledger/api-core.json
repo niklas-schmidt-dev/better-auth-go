@@ -34,7 +34,7 @@
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "accepts a POST whose empty body arrives as a stream %s", "go": ".:TestBodies/no_type_and_empty"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "refuses a cross-site POST without content that carries cookies", "go": ".:TestOriginCheck"},
   {"file": "packages/better-auth/src/api/index.test.ts", "title": "rejects content without Content-Type", "go": ".:TestBodies/no_type"},
-  {"file": "packages/better-auth/src/api/middlewares/authorization.test.ts", "title": "allows members whose multi-role membership includes an allowed role", "go": "plugins/organization:TestRequireRole"},
+  {"file": "packages/better-auth/src/api/middlewares/authorization.test.ts", "title": "allows members whose multi-role membership includes an allowed role", "go": "plugins/organization:TestNeedRole"},
   {"file": "packages/better-auth/src/api/middlewares/origin-check.test.ts", "title": "should allow trusted origins", "go": [".:TestOriginCheck", ".:TestRedirectTargets"]},
   {"file": "packages/better-auth/src/api/middlewares/origin-check.test.ts", "title": "should not allow untrusted origins", "go": ".:TestRedirectTargets"},
   {"file": "packages/better-auth/src/api/middlewares/origin-check.test.ts", "title": "should reject untrusted origin headers", "go": ".:TestOriginCheck"},

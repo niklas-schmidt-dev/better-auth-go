@@ -6,6 +6,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/emailotp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func init() {
@@ -23,7 +24,7 @@ func init() {
 	})
 	register("email-otp-strict", func(env *Environment) betterauth.Config {
 		c := configure(env, emailotp.Config{
-			Digits: 8, ExpiresIn: time.Minute, MaxAttempts: 2, Storage: emailotp.Storage{Hashed: true},
+			Digits: 8, ExpiresIn: time.Minute, MaxAttempts: 2, Storage: secret.Hashed,
 			DisableSignUp: true, SendOnSignUp: true, OverrideEmailVerification: true,
 			AllowEmailChange: true, VerifyCurrentEmail: true,
 		})
@@ -32,6 +33,6 @@ func init() {
 		return c
 	})
 	register("email-otp-encrypted", func(env *Environment) betterauth.Config {
-		return configure(env, emailotp.Config{Storage: emailotp.Storage{Encrypted: true}, Reuse: true})
+		return configure(env, emailotp.Config{Storage: secret.Encrypted, Reuse: true})
 	})
 }

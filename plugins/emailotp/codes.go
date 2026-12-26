@@ -10,28 +10,29 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-// SendCodeInput is the input of API.SendCode and API.CreateCode.
+// SendCodeInput is the input of [API.SendCode] and [API.CreateCode].
 type SendCodeInput struct {
 	Email string `json:"email" doc:"Email address to send the OTP"`
-	// Purpose cannot be ChangeEmail in SendCode; see API.RequestEmailChange.
+	// Purpose cannot be ChangeEmail in SendCode; see [API.RequestEmailChange].
 	Purpose Purpose `json:"type" check:"oneof=email-verification sign-in forget-password change-email" doc:"Type of the OTP"`
 }
 
-// GetCodeInput is the input of API.GetCode.
+// GetCodeInput is the input of [API.GetCode].
 type GetCodeInput struct {
 	Email   string  `query:"email" doc:"Email address the OTP was sent to"`
 	Purpose Purpose `query:"type" check:"oneof=email-verification sign-in forget-password change-email" doc:"Type of the OTP"`
 }
 
-// GetCodeResult is the output of API.GetCode.
+// GetCodeResult is the output of [API.GetCode].
 type GetCodeResult struct {
 	// Code is nil if there is none that is still valid.
 	Code *string `json:"otp" doc:"The stored OTP, or null if not found or expired"`
 }
 
-// CheckCodeInput is the input of API.CheckCode.
+// CheckCodeInput is the input of [API.CheckCode].
 type CheckCodeInput struct {
 	Email   string  `json:"email" doc:"Email address the OTP was sent to"`
 	Purpose Purpose `json:"type" check:"oneof=email-verification sign-in forget-password change-email" doc:"Type of the OTP"`
@@ -53,8 +54,8 @@ func parseEmail(email string) (string, error) {
 
 // newCode generates a code for an address.
 func (p *Plugin) newCode(ctx context.Context, email string, purpose Purpose) (string, error) {
-	if p.config.Generate != nil {
-		if code, err := p.config.Generate(ctx, email, purpose); code != "" || err != nil {
+	if p.config.GenerateCode != nil {
+		if code, err := p.config.GenerateCode(ctx, CodeRequest{Email: email, Purpose: purpose}); code != "" || err != nil {
 			return code, err
 		}
 	}
@@ -103,11 +104,11 @@ func (p *Plugin) check(ctx context.Context, purpose Purpose, subject, code strin
 func refusal(err error) error {
 	switch {
 	case errors.Is(err, otp.ErrExpired):
-		return ErrExpired.WithStatus(http.StatusBadRequest)
+		return ErrCodeExpired.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrTooManyAttempts):
 		return ErrTooManyAttempts.WithStatus(http.StatusForbidden)
 	case errors.Is(err, otp.ErrNotFound), errors.Is(err, otp.ErrTaken), errors.Is(err, otp.ErrWrong):
-		return ErrInvalid.WithStatus(http.StatusBadRequest)
+		return ErrInvalidCode.WithStatus(http.StatusBadRequest)
 	}
 	return err
 }
@@ -214,14 +215,14 @@ func (p *Plugin) createCode(ctx context.Context, _ *betterauth.Request, in *Send
 }
 
 func (p *Plugin) getCode(ctx context.Context, _ *betterauth.Request, in *GetCodeInput) (GetCodeResult, error) {
-	code, readable, err := p.codes.Peek(ctx, identifier(in.Purpose, js.ToLower(in.Email)))
+	code, err := p.codes.Peek(ctx, identifier(in.Purpose, js.ToLower(in.Email)))
 	switch {
 	case errors.Is(err, otp.ErrNotFound):
 		return GetCodeResult{}, nil
+	case errors.Is(err, secret.ErrOneWay):
+		return GetCodeResult{}, betterauth.StatusError(http.StatusBadRequest, "OTP is hashed, cannot return the plain text OTP")
 	case err != nil:
 		return GetCodeResult{}, err
-	case !readable:
-		return GetCodeResult{}, betterauth.StatusError(http.StatusBadRequest, "OTP is hashed, cannot return the plain text OTP")
 	}
 	return GetCodeResult{Code: &code}, nil
 }

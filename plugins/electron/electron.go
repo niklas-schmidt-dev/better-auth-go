@@ -47,7 +47,6 @@ type Config struct {
 // Error codes of the plugin.
 var (
 	ErrInvalidClientID      = betterauth.NewError("INVALID_CLIENT_ID", "Invalid client ID")
-	ErrInvalidToken         = betterauth.NewError("INVALID_TOKEN", "Invalid or expired token.")
 	ErrStateMismatch        = betterauth.NewError("STATE_MISMATCH", "state mismatch")
 	ErrMissingCodeChallenge = betterauth.NewError("MISSING_CODE_CHALLENGE", "missing code challenge")
 	ErrInvalidCodeVerifier  = betterauth.NewError("INVALID_CODE_VERIFIER", "Invalid code verifier")
@@ -55,17 +54,20 @@ var (
 	ErrMissingPKCE          = betterauth.NewError("MISSING_PKCE", "pkce is required")
 )
 
+// errInvalidToken is betterauth.ErrInvalidToken with the text of this plugin.
+var errInvalidToken = betterauth.ErrInvalidToken.WithMessage("Invalid or expired token.")
+
 // API holds the endpoints of the plugin.
 type API struct {
 	// Token exchanges an authorization code for a session.
 	Token *betterauth.Endpoint[TokenInput, betterauth.SignInResult]
 	// InitOAuthProxy starts a social sign-in for the app in the browser.
-	InitOAuthProxy *betterauth.Endpoint[InitOAuthProxyInput, *InitOAuthProxyResult]
+	InitOAuthProxy *betterauth.Endpoint[InitOAuthProxyInput, betterauth.SignInSocialResult]
 	// TransferUser issues a code for the user who is signed in already.
-	TransferUser *betterauth.Endpoint[TransferUserInput, *TransferUserResult]
+	TransferUser *betterauth.Endpoint[TransferUserInput, TransferUserResult]
 }
 
-// Plugin is the Electron plugin.
+// Plugin is the Electron plugin. Create it with [New].
 type Plugin struct {
 	betterauth.Base
 	// API holds the endpoints, for calls from Go.
@@ -108,7 +110,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	}
 
 	reg.Endpoints(&p.API)
-	reg.Errors(ErrInvalidClientID, ErrInvalidToken, ErrStateMismatch, ErrMissingCodeChallenge, ErrInvalidCodeVerifier, ErrMissingState, ErrMissingPKCE)
+	reg.Errors(ErrInvalidClientID, errInvalidToken, ErrStateMismatch, ErrMissingCodeChallenge, ErrInvalidCodeVerifier, ErrMissingState, ErrMissingPKCE)
 	reg.After(betterauth.Always, p.answerRequest)
 	return nil
 }
@@ -265,7 +267,7 @@ func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, s *betterauth
 	return code, r.SetCookie(c)
 }
 
-// TokenInput is the input of Token.
+// TokenInput has the code from the link and proves that the app asked for it.
 type TokenInput struct {
 	Token        string `json:"token" check:"nonempty"`
 	State        string `json:"state" check:"nonempty"`
@@ -277,14 +279,14 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 	// exchanges one session.
 	v, err := p.Auth().Verifications.Take(ctx, identifier(in.Token))
 	if errors.Is(err, db.ErrNotFound) {
-		return betterauth.SignInResult{}, ErrInvalidToken.WithStatus(http.StatusNotFound)
+		return betterauth.SignInResult{}, errInvalidToken.WithStatus(http.StatusNotFound)
 	}
 	if err != nil {
 		return betterauth.SignInResult{}, err
 	}
 	var g grant
 	if err := jsonx.Unmarshal([]byte(v.Value), &g); err != nil {
-		return betterauth.SignInResult{}, ErrInvalidToken.WithStatus(http.StatusInternalServerError)
+		return betterauth.SignInResult{}, errInvalidToken.WithStatus(http.StatusInternalServerError)
 	}
 	switch {
 	case !secret.Equal(g.State, in.State):
@@ -301,7 +303,7 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 		return betterauth.SignInResult{}, err
 	}
 	if g.SourceSession == "" || !slices.ContainsFunc(sessions, func(s betterauth.Session) bool { return secret.Equal(hash(s.Token), g.SourceSession) }) {
-		return betterauth.SignInResult{}, ErrInvalidToken.WithStatus(http.StatusNotFound)
+		return betterauth.SignInResult{}, errInvalidToken.WithStatus(http.StatusNotFound)
 	}
 	user, err := p.Auth().Users.Get(ctx, g.UserID)
 	if errors.Is(err, db.ErrNotFound) {
@@ -323,7 +325,7 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 	return betterauth.SignInResult{Token: session.Token, User: p.Auth().PublicUser(user)}, nil
 }
 
-// TransferUserInput is the input of TransferUser.
+// TransferUserInput has the query with which the app opened the website.
 type TransferUserInput struct {
 	ClientID      string `query:"client_id"`
 	State         string `query:"state"`
@@ -339,15 +341,15 @@ type TransferUserResult struct {
 	Code     string  `json:"electron_authorization_code"`
 }
 
-func (p *Plugin) transferUser(ctx context.Context, r *betterauth.Request, in *TransferUserInput) (*TransferUserResult, error) {
+func (p *Plugin) transferUser(ctx context.Context, r *betterauth.Request, in *TransferUserInput) (TransferUserResult, error) {
 	if in.ClientID != p.config.ClientID {
-		return nil, ErrInvalidClientID.WithStatus(http.StatusBadRequest)
+		return TransferUserResult{}, ErrInvalidClientID.WithStatus(http.StatusBadRequest)
 	}
 	code, err := p.issue(ctx, r, r.Session(), request{in.ClientID, in.CodeChallenge, in.State})
 	if err != nil {
-		return nil, err
+		return TransferUserResult{}, err
 	}
-	res := &TransferUserResult{Code: code}
+	res := TransferUserResult{Code: code}
 	if in.CallbackURL != "" {
 		res.URL, res.Redirect = &in.CallbackURL, true
 	}

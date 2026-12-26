@@ -4,16 +4,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 // EncodeBasicCredentials returns the Authorization header value for a client
 // id and secret. Both are form-encoded first (RFC 6749 section 2.3.1).
 func EncodeBasicCredentials(clientID, clientSecret string) string {
-	var b strings.Builder
-	formEscape(&b, clientID)
-	b.WriteByte(':')
-	formEscape(&b, clientSecret)
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte(b.String()))
+	credentials := netx.EscapeForm(clientID) + ":" + netx.EscapeForm(clientSecret)
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(credentials))
 }
 
 // DecodeBasicCredentials is the inverse of [EncodeBasicCredentials]. The scheme
@@ -40,5 +39,5 @@ func DecodeBasicCredentials(authorization string) (clientID, clientSecret string
 	if id == "" || secret == "" {
 		return "", "", errors.New("oauth: Basic credential client id and secret must both be non-empty")
 	}
-	return formUnescape(id), formUnescape(secret), nil
+	return netx.UnescapeForm(id), netx.UnescapeForm(secret), nil
 }

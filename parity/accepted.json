@@ -18,12 +18,10 @@
 		"cookie oauth_state: missing": "Upstream reads the state of the flow back from the cookie of the core. Go gets it from Request.OAuthState."
 	},
 	"oauth-provider": {
-		"endpoint oauth2Authorize: body: not in the manifest": "Upstream takes the form without declaring it.",
 		"endpoint oauth2Token: body: accepts other members is false, want true": "Go documents the members it knows and still accepts all others.",
 		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth2Token."
 	},
 	"mcp": {
-		"endpoint oauth2Authorize: body: not in the manifest": "As for oauth-provider.",
 		"endpoint oauth2Token: body: accepts other members is false, want true": "As for oauth-provider.",
 		"endpoint oauth2UserInfo: body: accepts other members is false, want true": "As for oauth-provider."
 	},

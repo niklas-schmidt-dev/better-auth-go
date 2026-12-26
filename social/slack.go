@@ -7,10 +7,10 @@ func Slack(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "slack",
 		name: "Slack",
-		endpoints: Endpoints{
-			Authorization: "https://slack.com/openid/connect/authorize",
-			Token:         "https://slack.com/api/openid.connect.token",
-			UserInfo:      "https://slack.com/api/openid.connect.userInfo",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://slack.com/openid/connect/authorize",
+			TokenURL:         "https://slack.com/api/openid.connect.token",
+			UserInfoURL:      "https://slack.com/api/openid.connect.userInfo",
 		},
 		scopes:   []string{"openid", "profile", "email"},
 		features: requestScopesFirst,

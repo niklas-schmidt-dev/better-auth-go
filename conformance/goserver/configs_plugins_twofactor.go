@@ -7,6 +7,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/username"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 func init() {
@@ -19,15 +20,15 @@ func init() {
 	})
 	register("two-factor-variants", with(func(env *Environment, c *betterauth.Config) {
 		c.Plugins = []betterauth.Plugin{twofactor.New(twofactor.Config{
-			SkipVerification: true, AllowPasswordless: true,
+			DisableSetupVerification: true, AllowPasswordless: true,
 			TOTP: twofactor.TOTP{Digits: 8, Period: time.Minute},
 			OTP: twofactor.OTP{
 				Send: sendTwoFactorOTP(env), Digits: 8, ExpiresIn: time.Minute, MaxAttempts: 2,
-				Storage: twofactor.Storage{Hashed: true},
+				Storage: secret.Hashed,
 			},
-			BackupCodes:        twofactor.BackupCodes{Count: 3, Length: 12, Plaintext: true},
-			TrustDeviceFor:     time.Hour,
-			ChallengeExpiresIn: 2 * time.Minute,
+			BackupCodes:            twofactor.BackupCodes{Count: 3, Length: 12, Storage: secret.Plain},
+			TrustedDeviceExpiresIn: time.Hour,
+			ChallengeExpiresIn:     2 * time.Minute,
 		})}
 		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, ExpiresIn: time.Minute}
 	}))

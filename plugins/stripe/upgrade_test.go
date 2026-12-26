@@ -160,9 +160,9 @@ func TestDynamicPlans(t *testing.T) {
 func TestCheckoutParams(t *testing.T) {
 	t.Parallel()
 	var got stripe.Checkout
-	custom := &stripe.CheckoutParams{}
+	custom := stripe.CheckoutParams{}
 	subs := subscriptions(stripe.Plan{Name: "starter", PriceID: "price_starter", Trial: stripe.Trial{Days: 14}})
-	subs.CheckoutParams = func(_ context.Context, c stripe.Checkout) (*stripe.CheckoutParams, error) {
+	subs.CheckoutParams = func(_ context.Context, c stripe.Checkout) (stripe.CheckoutParams, error) {
 		got = c
 		return custom, nil
 	}
@@ -234,7 +234,7 @@ func TestCheckoutParams(t *testing.T) {
 	if key := a.stripe.calls("POST", "checkout/sessions")[0].Header.Get("Idempotency-Key"); key != "once" {
 		t.Errorf("the idempotency key is %q", key)
 	}
-	custom = nil
+	custom = stripe.CheckoutParams{}
 	p.upgrade(t, object{"plan": "starter"})
 }
 

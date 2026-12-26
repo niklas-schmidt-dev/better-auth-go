@@ -44,7 +44,8 @@ func contains(tb testing.TB, got, want object, except ...string) {
 
 func (e *env) update(tb testing.TB, b browser, id string, change oauthprovider.AdminClientUpdate) (*oauthprovider.ClientInfo, error) {
 	tb.Helper()
-	return e.p.API.AdminUpdateClient.Call(tb.Context(), oauthprovider.AdminUpdateClientInput{ClientID: id, Update: change}, as(b))
+	out, err := e.p.API.AdminUpdateClient.Call(tb.Context(), oauthprovider.AdminUpdateClientInput{ClientID: id, Update: change}, as(b))
+	return &out, err
 }
 
 func TestOwnClients(t *testing.T) {
@@ -203,11 +204,11 @@ func TestApplicationTypeUpdate(t *testing.T) {
 		t.Errorf("client is %v", got)
 	}
 	admin := e.client(t, func(in *clientInput) {
-		in.ApplicationType, in.RedirectURIs = ptr("native"), []string{"com.example.admin:/callback"}
+		in.ApplicationType, in.RedirectURIs = ptr(oauthprovider.ApplicationNative), []string{"com.example.admin:/callback"}
 	})
-	_, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{ApplicationType: ptr("web")}})
+	_, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{ApplicationType: ptr(oauthprovider.ApplicationWeb)}})
 	wantCallError(t, err, 400, "invalid_redirect_uri")
-	got, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{ApplicationType: ptr("web"), RedirectURIs: []string{"https://admin.example.com/callback"}}})
+	got, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{ApplicationType: ptr(oauthprovider.ApplicationWeb), RedirectURIs: []string{"https://admin.example.com/callback"}}})
 	if err != nil || *got.ApplicationType != "web" {
 		t.Errorf("client is %+v, %v", got, err)
 	}
@@ -270,7 +271,7 @@ func TestMachineScopes(t *testing.T) {
 			if a.ClientID != c.ClientID {
 				t.Errorf("asked about %q", a.ClientID)
 			}
-			out = append(out, a.Action)
+			out = append(out, string(a.Action))
 		}
 		return out
 	}
@@ -301,16 +302,16 @@ func TestAuthorizeClient(t *testing.T) {
 		withScopes("m2m:read")(c)
 		c.Registration.Enabled, c.Registration.Anonymous = true, true
 		c.ClientOwner = func(context.Context, *betterauth.SessionUser) (string, error) { return "acme", nil }
-		c.Generate.ClientID = func(context.Context) (string, error) { return id, nil }
+		c.GenerateClientID = func(context.Context) (string, error) { return id, nil }
 		c.AuthorizeClient = func(ctx context.Context, a oauthprovider.ClientAction) (bool, error) {
 			_ = actions.Record(ctx, a)
 			switch {
 			case a.User.Email == "forbidden@example.com":
 				return false, nil
 			case a.User.Email == "member@example.com" && a.ClientID == restricted:
-				return a.Action == "read", nil
+				return a.Action == oauthprovider.ActionRead, nil
 			}
-			return a.User != nil && a.Session != nil && a.Request != nil, nil
+			return a.User != nil && a.Session != nil, nil
 		}
 	})
 	create := func(clientID string) *oauthprovider.ClientInfo {
@@ -324,29 +325,29 @@ func TestAuthorizeClient(t *testing.T) {
 	create(restricted)
 	forbidden, member := e.signUpAnother(t, "forbidden@example.com"), e.signUpAnother(t, "member@example.com")
 	type operation struct {
-		action string
+		action oauthprovider.Action
 		do     func(b browser, id string) reply
 	}
 	operations := []operation{
-		{"create", func(b browser, _ string) reply {
+		{oauthprovider.ActionCreate, func(b browser, _ string) reply {
 			return b.Post(t, "/oauth2/create-client", object{"redirect_uris": []string{callback}})
 		}},
-		{"create", func(b browser, _ string) reply {
+		{oauthprovider.ActionCreate, func(b browser, _ string) reply {
 			return b.Post(t, "/oauth2/register", object{"redirect_uris": []string{callback}})
 		}},
-		{"read", func(b browser, id string) reply { return b.Get(t, "/oauth2/get-client?client_id="+id) }},
-		{"list", func(b browser, _ string) reply { return b.Get(t, "/oauth2/get-clients") }},
-		{"update", func(b browser, id string) reply {
+		{oauthprovider.ActionRead, func(b browser, id string) reply { return b.Get(t, "/oauth2/get-client?client_id="+id) }},
+		{oauthprovider.ActionList, func(b browser, _ string) reply { return b.Get(t, "/oauth2/get-clients") }},
+		{oauthprovider.ActionUpdate, func(b browser, id string) reply {
 			return b.Post(t, "/oauth2/update-client", object{"client_id": id, "update": object{"client_name": "renamed"}})
 		}},
-		{"rotate", func(b browser, id string) reply {
+		{oauthprovider.ActionRotate, func(b browser, id string) reply {
 			return b.Post(t, "/oauth2/client/rotate-secret", object{"client_id": id})
 		}},
-		{"delete", func(b browser, id string) reply { return b.Post(t, "/oauth2/delete-client", object{"client_id": id}) }},
+		{oauthprovider.ActionDelete, func(b browser, id string) reply { return b.Post(t, "/oauth2/delete-client", object{"client_id": id}) }},
 	}
 	for i, o := range operations {
 		want := ""
-		if slices.Contains([]string{"read", "update", "rotate", "delete"}, o.action) {
+		if slices.Contains([]oauthprovider.Action{oauthprovider.ActionRead, oauthprovider.ActionUpdate, oauthprovider.ActionRotate, oauthprovider.ActionDelete}, o.action) {
 			want = c.ClientID
 		}
 		id = "new-" + string(rune('a'+i))
@@ -360,7 +361,7 @@ func TestAuthorizeClient(t *testing.T) {
 				t.Errorf("%s: asked about %+v", o.action, all)
 			}
 		}
-		if i := slices.Index([]string{"read", "update", "rotate", "delete"}, o.action); i >= 0 {
+		if i := slices.Index([]oauthprovider.Action{oauthprovider.ActionRead, oauthprovider.ActionUpdate, oauthprovider.ActionRotate, oauthprovider.ActionDelete}, o.action); i >= 0 {
 			if r := o.do(member, restricted); (r.Status == 200) != (o.action == "read") {
 				t.Errorf("%s of the restricted client: %d", o.action, r.Status)
 			}
@@ -467,7 +468,7 @@ func TestTrustedClients(t *testing.T) {
 	t.Parallel()
 	var database tap
 	e := start(t, func(c *config) {
-		c.Generate.ClientID = func(context.Context) (string, error) { return "trusted-client", nil }
+		c.GenerateClientID = func(context.Context) (string, error) { return "trusted-client", nil }
 		c.TrustedClients = []string{"trusted-client"}
 	}, options{server: database.use})
 	c := e.client(t)
@@ -579,7 +580,7 @@ func TestRotateKeys(t *testing.T) {
 		t.Parallel()
 		e := start(t, func(c *config) {
 			allowed(c)
-			c.Generate.ClientID = func(context.Context) (string, error) { return "trusted", nil }
+			c.GenerateClientID = func(context.Context) (string, error) { return "trusted", nil }
 			c.TrustedClients = []string{"trusted"}
 		})
 		e.client(t, withKeys(t, old))
@@ -637,7 +638,7 @@ func TestDiscoveredClientUpdate(t *testing.T) {
 	t.Parallel()
 	asked, answer := 0, true
 	x := discover(t, func(d *oauthprovider.ClientDiscovery) {
-		d.AllowKeysURI = func(context.Context, string, string) (bool, error) { asked++; return answer, nil }
+		d.AllowKeysURI = func(context.Context, oauthprovider.ClientKeysURI) (bool, error) { asked++; return answer, nil }
 	}, func(c *config) {
 		c.ClientOwner = func(context.Context, *betterauth.SessionUser) (string, error) { return "acme", nil }
 	})

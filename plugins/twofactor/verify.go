@@ -2,6 +2,7 @@ package twofactor
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
@@ -14,7 +15,7 @@ import (
 // maxAttempts is the number of wrong TOTP and backup codes per sign-in.
 const maxAttempts = 5
 
-// VerifyInput is the input of API.VerifyTOTP and API.VerifyOTP.
+// VerifyInput is the input of [API.VerifyTOTP] and [API.VerifyOTP].
 type VerifyInput struct {
 	Code string `json:"code" doc:"The otp code to verify. Eg: \"012345\""`
 	TrustInput
@@ -90,43 +91,43 @@ func (v *verifier) expireChallengeCookie() error {
 
 // finish completes the sign-in. The challenge is taken before the session is
 // created, so that it starts only one.
-func (v *verifier) finish(ctx context.Context, trustDevice bool) (*VerifyResult, error) {
+func (v *verifier) finish(ctx context.Context, trustDevice bool) (VerifyResult, error) {
 	auth := v.p.Auth()
 	if !v.signingIn() {
-		return &VerifyResult{Token: v.session.Token, User: auth.PublicUser(v.user)}, nil
+		return VerifyResult{Token: v.session.Token, User: auth.PublicUser(v.user)}, nil
 	}
 	taken, err := auth.Verifications.Take(ctx, v.challenge.Identifier)
 	if errors.Is(err, db.ErrNotFound) || err == nil && taken.Value != v.user.ID {
 		if err := v.expireChallengeCookie(); err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
-		return nil, ErrInvalidCookie.WithStatus(http.StatusUnauthorized)
+		return VerifyResult{}, ErrInvalidCookie.WithStatus(http.StatusUnauthorized)
 	}
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	session, err := v.r.SignIn(ctx, v.user, betterauth.SignInOptions{Method: betterauth.MethodTwoFactor, Temporary: betterauth.SwitchOf(v.r.Temporary())})
 	if errors.Is(err, betterauth.ErrFailedToCreateSession) {
-		return nil, betterauth.ErrFailedToCreateSession.WithStatus(http.StatusInternalServerError).WithMessage("failed to create session")
+		return VerifyResult{}, betterauth.ErrFailedToCreateSession.WithStatus(http.StatusInternalServerError).WithMessage("failed to create session")
 	}
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if err := v.expireChallengeCookie(); err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if trustDevice {
 		trusted, err := v.p.trust(ctx, v.r, v.user.ID)
 		if err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
 		if trusted {
 			if err := v.r.ExpireCookie(v.r.NewCookie("dont_remember", 0)); err != nil {
-				return nil, err
+				return VerifyResult{}, err
 			}
 		}
 	}
-	return &VerifyResult{Token: session.Token, User: auth.PublicUser(v.user)}, nil
+	return VerifyResult{Token: session.Token, User: auth.PublicUser(v.user)}, nil
 }
 
 // guess compares a code with the factor of the user and returns wrong if it does
@@ -155,7 +156,7 @@ func (v *verifier) guess(ctx context.Context, f *Factor, matches func() (bool, e
 		return nil
 	}
 	v.putAttempts(ctx, used+1)
-	if err := v.p.countFailure(ctx, f); err != nil {
+	if err := v.p.countFailure(ctx, v.user.ID, f); err != nil {
 		return err
 	}
 	return wrong
@@ -205,10 +206,12 @@ func (v *verifier) putAttempts(ctx context.Context, used int) {
 	}
 }
 
+func (l *Lockout) on() bool { return l.MaxFailures > 0 }
+
 // checkLock refuses a guess while the account is locked and removes a lock that
 // has ended.
 func (p *Plugin) checkLock(ctx context.Context, f *Factor) error {
-	if p.config.Lockout.Disabled || f.LockedUntil == nil {
+	if !p.config.Lockout.on() || f.LockedUntil == nil {
 		return nil
 	}
 	t := time.Now()
@@ -219,13 +222,21 @@ func (p *Plugin) checkLock(ctx context.Context, f *Factor) error {
 	return p.changeLock(ctx, db.Patch{"failedVerificationCount": 0, "lockedUntil": nil}, db.Eq("id", f.ID), db.Lte("lockedUntil", t))
 }
 
-// countFailure counts a wrong guess and locks the account if it was one too many.
-func (p *Plugin) countFailure(ctx context.Context, f *Factor) error {
+// countFailure counts a wrong guess of a user and locks the account if it was one
+// too many. f is what counts them, or nil if this is the first one of a user without
+// an authenticator app.
+func (p *Plugin) countFailure(ctx context.Context, userID string, f *Factor) error {
 	c := &p.config.Lockout
-	if c.Disabled {
+	if !c.on() {
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx) // hanging up does not make it uncounted
+	if f == nil {
+		var err error
+		if f, err = p.startCounter(ctx, userID); f == nil || err != nil {
+			return err // or a right guess has removed it already
+		}
+	}
 	updated, err := p.Auth().DB().Update[Factor](ctx, db.Patch{"failedVerificationCount": db.Add(1)}, db.Eq("id", f.ID))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
@@ -237,14 +248,40 @@ func (p *Plugin) countFailure(ctx context.Context, f *Factor) error {
 		return nil
 	}
 	// The condition gives way to a success in the meantime.
-	return p.changeLock(ctx, db.Patch{"lockedUntil": time.Now().Add(c.Duration)}, db.Eq("id", f.ID), db.Gte("failedVerificationCount", c.MaxFailures))
+	return p.changeLock(ctx, db.Patch{"lockedUntil": time.Now().Add(c.ExpiresIn)}, db.Eq("id", f.ID), db.Gte("failedVerificationCount", c.MaxFailures))
+}
+
+// startCounter stores a row that counts the wrong guesses of a user without an
+// authenticator app.
+func (p *Plugin) startCounter(ctx context.Context, userID string) (*Factor, error) {
+	conn := p.Auth().DB()
+	f := &Factor{UserID: userID, Verified: new(false)}
+	if p.Auth().Config().Advanced.IDs.Serial() {
+		return f, conn.Insert(ctx, f)
+	}
+	// An id that follows from the user keeps guesses at the same time from getting
+	// a counter each.
+	sum := sha256.Sum256([]byte("two-factor counter:" + userID))
+	id, err := conn.DeterministicID[Factor](sum[:24])
+	if err != nil {
+		return nil, err
+	}
+	f.ID = id
+	if err = conn.InsertWithID(ctx, f); errors.Is(err, db.ErrUnique) {
+		return p.first(ctx, db.Eq("id", id))
+	}
+	return f, err
 }
 
 // unlock forgets the wrong guesses after a right one. It always writes, since f
 // may be older than a wrong guess at the same time.
 func (p *Plugin) unlock(ctx context.Context, f *Factor) error {
-	if p.config.Lockout.Disabled {
+	if !p.config.Lockout.on() {
 		return nil
+	}
+	if f.Secret == "" {
+		_, err := p.Auth().DB().Delete[Factor](ctx, db.Eq("id", f.ID), db.Eq("secret", ""))
+		return err
 	}
 	return p.changeLock(ctx, db.Patch{"failedVerificationCount": 0, "lockedUntil": nil}, db.Eq("id", f.ID))
 }

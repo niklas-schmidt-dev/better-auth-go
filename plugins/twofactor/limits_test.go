@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // stores are the places that hold challenges, codes and counters.
@@ -143,7 +145,7 @@ func TestConcurrentGuesses(t *testing.T) {
 	const burst = 20
 	t.Run("totp", func(t *testing.T) {
 		t.Parallel()
-		eachStore(t, twofactor.Config{Lockout: twofactor.Lockout{Disabled: true}}, func(t *testing.T, srv *server) {
+		eachStore(t, twofactor.Config{Lockout: twofactor.Lockout{MaxFailures: -1}}, func(t *testing.T, srv *server) {
 			_, setup := srv.enrolled(t)
 			c := srv.challenged(t)
 			before := srv.sessions(t)
@@ -204,6 +206,28 @@ func TestConcurrentGuesses(t *testing.T) {
 			}
 			verifyBackup(t, srv.challenged(t), setup.BackupCodes[0]).WantError(t, 429, twofactor.ErrLocked)
 		})
+	})
+}
+
+// Without an authenticator app the first wrong guess creates what counts them, and
+// several first ones at the same time share it.
+func TestConcurrentGuessesWithoutApp(t *testing.T) {
+	t.Parallel()
+	eachStore(t, twofactor.Config{Lockout: twofactor.Lockout{MaxFailures: 6}}, func(t *testing.T, srv *server) {
+		enableOTP(t, srv.SignIn(t))
+		pending := make([]*betterauthtest.Client, 6)
+		for i := range pending {
+			pending[i] = srv.challenged(t)
+			srv.sendCode(t, pending[i])
+		}
+		codes := together(t, srv.Client(), len(pending), func(_ *betterauthtest.Client, i int) *betterauthtest.Reply {
+			return verifyOTP(t, pending[i], "wrong")
+		})
+		if codes["INVALID_CODE"] != len(pending) {
+			t.Errorf("replies %v", codes)
+		}
+		c := srv.challenged(t)
+		verifyOTP(t, c, srv.sendCode(t, c)).WantError(t, 429, twofactor.ErrLocked)
 	})
 }
 
@@ -324,12 +348,71 @@ func TestLockout(t *testing.T) {
 	})
 	t.Run("disabled", func(t *testing.T) {
 		t.Parallel()
-		srv := newServer(t, twofactor.Config{Lockout: twofactor.Lockout{Disabled: true, MaxFailures: 3}})
+		srv := newServer(t, twofactor.Config{Lockout: twofactor.Lockout{MaxFailures: -1}})
 		_, setup := srv.enrolled(t)
 		for range 5 {
 			verifyTOTP(t, srv.challenged(t), "wrong").Want(t, 401)
 		}
 		verifyTOTP(t, srv.challenged(t), srv.code(t, setup.TOTPURI)).Want(t, 200)
+	})
+	t.Run("without an app", func(t *testing.T) {
+		t.Parallel()
+		eachStore(t, limit, func(t *testing.T, srv *server) {
+			enableOTP(t, srv.SignIn(t))
+			guess := func(want int) {
+				t.Helper()
+				c := srv.challenged(t)
+				verifyOTP(t, c, wrong(srv.sendCode(t, c))).Want(t, want)
+			}
+			// A right code starts the count over and leaves nothing behind.
+			for range 2 {
+				guess(401)
+				guess(401)
+				c := srv.challenged(t)
+				verifyOTP(t, c, srv.sendCode(t, c)).Want(t, 200)
+				if f := srv.factor(t); f != nil {
+					t.Errorf("the row %+v is left", f)
+				}
+			}
+			for range 3 {
+				guess(401)
+			}
+			c := srv.challenged(t)
+			verifyOTP(t, c, srv.sendCode(t, c)).WantError(t, 429, twofactor.ErrLocked)
+
+			// What counts is no authenticator app.
+			if r := srv.challenge(t, srv.Client()).Decode[twofactor.Required](t); !slices.Equal(r.Methods, []twofactor.Method{twofactor.MethodOTP}) {
+				t.Errorf("methods %v", r.Methods)
+			}
+			verifyTOTP(t, c, "000000").WantError(t, 400, twofactor.ErrTOTPNotEnabled)
+			verifyBackup(t, c, "wrong").WantError(t, 400, twofactor.ErrBackupCodesNotEnabled)
+			srv.updateFactor(t, db.Patch{"lockedUntil": time.Now().Add(-time.Second)})
+			c = srv.challenged(t)
+			verifyOTP(t, c, srv.sendCode(t, c)).Want(t, 200)
+		})
+	})
+	t.Run("without an app, serial ids", func(t *testing.T) {
+		t.Parallel()
+		srv := newServer(t, limit, func(c *betterauth.Config) { c.Advanced.IDs = db.SerialIDs })
+		enableOTP(t, srv.SignIn(t))
+		for _, want := range []int{401, 401, 401, 429} {
+			c := srv.challenged(t)
+			verifyOTP(t, c, wrong(srv.sendCode(t, c))).Want(t, want)
+		}
+	})
+	t.Run("an app after wrong messages", func(t *testing.T) {
+		t.Parallel()
+		srv := newServer(t, limit)
+		c := srv.SignIn(t)
+		enableOTP(t, c)
+		other := srv.challenged(t)
+		verifyOTP(t, other, wrong(srv.sendCode(t, other))).Want(t, 401)
+		res := enableTOTP(t, c)
+		verifyTOTP(t, c, srv.code(t, res.TOTPURI)).Want(t, 200)
+		if n, err := srv.DB().Count[twofactor.Factor](t.Context()); n != 1 || err != nil {
+			t.Errorf("%d rows, %v", n, err)
+		}
+		verifyTOTP(t, srv.challenged(t), srv.code(t, res.TOTPURI)).Want(t, 200)
 	})
 	t.Run("row without a count", func(t *testing.T) {
 		t.Parallel()
@@ -399,13 +482,13 @@ func TestDamagedChallenge(t *testing.T) {
 
 func TestMessageCodes(t *testing.T) {
 	t.Parallel()
-	for name, storage := range map[string]twofactor.Storage{
-		"plain": {}, "hashed": {Hashed: true}, "encrypted": {Encrypted: true},
-		"custom hash": {Hash: func(_ context.Context, code string) (string, error) { return "custom_" + code, nil }},
-		"custom cipher": {
-			Encrypt: func(_ context.Context, code string) (string, error) { return "sealed:" + code, nil },
-			Decrypt: func(_ context.Context, s string) (string, error) { return strings.TrimPrefix(s, "sealed:"), nil },
-		},
+	for name, storage := range map[string]secret.Storage{
+		"plain": secret.Plain, "hashed": secret.Hashed, "encrypted": secret.Encrypted,
+		"custom hash": secret.HashedBy(func(_ context.Context, code string) (string, error) { return "custom_" + code, nil }),
+		"custom cipher": secret.EncryptedBy(
+			func(_ context.Context, code string) (string, error) { return "sealed:" + code, nil },
+			func(_ context.Context, s string) (string, error) { return strings.TrimPrefix(s, "sealed:"), nil },
+		),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -413,7 +496,7 @@ func TestMessageCodes(t *testing.T) {
 				srv := newServer(t, twofactor.Config{OTP: twofactor.OTP{Storage: storage, Digits: 7, MaxAttempts: 4}})
 				enableOTP(t, srv.SignIn(t))
 				c := srv.challenged(t)
-				verifyOTP(t, c, "0000000").WantError(t, 400, twofactor.ErrOTPExpired) // none was sent
+				verifyOTP(t, c, "0000000").WantError(t, 400, twofactor.ErrCodeExpired) // none was sent
 				code := srv.sendCode(t, c)
 				if len(code) != 7 {
 					t.Errorf("code %q", code)
@@ -434,13 +517,13 @@ func TestMessageCodes(t *testing.T) {
 					verifyOTP(t, c, wrong(code)).WantError(t, 401, twofactor.ErrInvalidCode)
 				}
 				verifyOTP(t, c, code).WantError(t, 400, twofactor.ErrTooManyAttempts)
-				verifyOTP(t, c, code).WantError(t, 400, twofactor.ErrOTPExpired)
+				verifyOTP(t, c, code).WantError(t, 400, twofactor.ErrCodeExpired)
 				verifyOTP(t, c, srv.sendCode(t, c)).Want(t, 200)
 
 				c = srv.challenged(t)
 				code = srv.sendCode(t, c)
 				time.Sleep(3*time.Minute + time.Second)
-				verifyOTP(t, c, code).WantError(t, 400, twofactor.ErrOTPExpired)
+				verifyOTP(t, c, code).WantError(t, 400, twofactor.ErrCodeExpired)
 			})
 		})
 	}
@@ -474,15 +557,13 @@ func TestResendDuringGuess(t *testing.T) {
 			t.Parallel()
 			const guess = "wrong"
 			comparing, resent := make(chan struct{}), make(chan struct{})
-			srv := newServerOn(t, s.database, twofactor.Config{OTP: twofactor.OTP{Storage: twofactor.Storage{
-				Hash: func(_ context.Context, code string) (string, error) {
-					if code == guess {
-						close(comparing)
-						<-resent
-					}
-					return "custom_" + code, nil
-				},
-			}}}, s.configure)
+			srv := newServerOn(t, s.database, twofactor.Config{OTP: twofactor.OTP{Storage: secret.HashedBy(func(_ context.Context, code string) (string, error) {
+				if code == guess {
+					close(comparing)
+					<-resent
+				}
+				return "custom_" + code, nil
+			})}}, s.configure)
 			enableOTP(t, srv.SignIn(t))
 			c := srv.challenged(t)
 			first := srv.sendCode(t, c)

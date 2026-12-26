@@ -14,13 +14,12 @@
 //	})
 //
 // A user turns it on with POST /two-factor/enable. From then on a sign-in with
-// a password does not start a session. It
-// answers with [Required] and a cookie, and one of the verify endpoints completes
-// it. In Go, [*Required] is the error of the call.
+// a password does not start a session. It answers with [Required] and a cookie, and
+// one of the verify endpoints completes it. In Go, [*Required] is the error of the
+// call.
 //
-// Guesses are limited three times: per message, per sign-in and per account, see
-// [Lockout]. Each guess first takes its counter out of the store, so that
-// guesses at the same time cannot share one attempt.
+// Guesses are limited per message, per sign-in and per account, see [Lockout].
+// Guesses at the same time cannot share one attempt.
 //
 // Other ways to sign in, such as magic links, are not challenged. Add
 // [Plugin.RequireSecondFactor] as an after hook where they should be:
@@ -44,6 +43,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/otp"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // Config configures the plugin. The zero value supports authenticator apps and
@@ -52,9 +52,9 @@ type Config struct {
 	// Issuer names the application in authenticator apps. The default is
 	// betterauth.Config.AppName.
 	Issuer string
-	// SkipVerification turns TOTP on without asking for a first code, which
+	// DisableSetupVerification turns TOTP on without asking for a first code, which
 	// would show that the user's app has the secret.
-	SkipVerification bool
+	DisableSetupVerification bool
 	// AllowPasswordless lets users without a password manage their second factor
 	// without one. Users with a password always have to confirm with it.
 	AllowPasswordless bool
@@ -67,30 +67,16 @@ type Config struct {
 	// ChallengeExpiresIn is the time a user has for the second step of a
 	// sign-in, 10 minutes by default.
 	ChallengeExpiresIn time.Duration
-	// TrustDeviceFor is how long a trusted device is not asked again, 30 days by
-	// default. Every sign-in extends it.
-	TrustDeviceFor time.Duration
+	// TrustedDeviceExpiresIn is how long a trusted device is not asked again, 30
+	// days by default. Every sign-in extends it.
+	TrustedDeviceExpiresIn time.Duration
+	// RateLimit is the limit of each endpoint of the plugin, 3 requests in 10
+	// seconds by default.
+	RateLimit betterauth.RateLimitRule
 
 	// Table renames the table twoFactor and its columns or adds some. The column
 	// of the user is renamed with betterauth.Config.User.Table.
 	Table db.TableOptions
-}
-
-// Override replaces a setting of [Config] for a part of the plugin.
-type Override uint8
-
-const (
-	// Inherit keeps the setting.
-	Inherit Override = iota
-	Allow
-	Deny
-)
-
-func (o Override) or(inherited bool) bool {
-	if o == Inherit {
-		return inherited
-	}
-	return o == Allow
 }
 
 // TOTP configures codes of authenticator apps.
@@ -98,8 +84,8 @@ type TOTP struct {
 	Disabled bool
 	Digits   int           // 6 (the default) or 8
 	Period   time.Duration // default 30 seconds
-	// Passwordless replaces Config.AllowPasswordless for reading the URI.
-	Passwordless Override
+	// AllowPasswordless is that of Config for reading the URI, by default the same.
+	AllowPasswordless betterauth.Switch
 }
 
 // OTP configures codes that are sent as messages.
@@ -109,7 +95,8 @@ type OTP struct {
 	Digits      int           // default 6
 	ExpiresIn   time.Duration // default 3 minutes
 	MaxAttempts int           // wrong guesses per code, default 5
-	Storage     Storage
+	// Storage is how codes are stored, by default secret.Plain.
+	Storage secret.Storage
 }
 
 // Message is a request to send a code.
@@ -118,49 +105,32 @@ type Message struct {
 	Code string
 }
 
-// Storage is the form in which sent codes are stored. The zero value stores them
-// as they are.
-type Storage struct {
-	// Hashed stores the SHA-256 hash.
-	Hashed bool
-	// Encrypted encrypts with the server secret.
-	Encrypted bool
-	// Hash is a custom one-way function.
-	Hash func(ctx context.Context, code string) (string, error)
-	// Encrypt and Decrypt are a custom cipher.
-	Encrypt, Decrypt func(ctx context.Context, value string) (string, error)
-}
-
 // BackupCodes configures the codes for users who lost their second factor.
 type BackupCodes struct {
 	Count  int // default 10
 	Length int // default 10
 	// Generate replaces the random codes.
-	Generate func() ([]string, error)
-
-	// Plaintext does not encrypt the codes in the database.
-	Plaintext bool
-	// Encrypt and Decrypt replace the encryption with the server secret.
-	Encrypt, Decrypt func(ctx context.Context, value string) (string, error)
-
-	// Passwordless replaces Config.AllowPasswordless for new backup codes.
-	Passwordless Override
+	Generate func(ctx context.Context) ([]string, error)
+	// Storage is how the list of codes is stored: secret.Encrypted, which is the
+	// default, secret.Plain or secret.EncryptedBy. The rest of the list is needed
+	// when one is used, so a hash is not possible.
+	Storage secret.Storage
+	// AllowPasswordless is that of Config for new backup codes, by default the
+	// same.
+	AllowPasswordless betterauth.Switch
 }
 
 // Lockout refuses the second step of sign-ins for a while after too many wrong
-// guesses in a row, whichever factor and sign-in they belong to. It covers users
-// who have set up an authenticator app.
+// guesses in a row, whichever factor and sign-in they belong to.
 type Lockout struct {
-	Disabled    bool
-	MaxFailures int           // default 10
-	Duration    time.Duration // default 15 minutes
+	MaxFailures int           // default 10, negative for no lockout
+	ExpiresIn   time.Duration // default 15 minutes
 }
 
 // The error codes of the plugin.
 var (
-	ErrOTPNotEnabled         = betterauth.NewError("OTP_NOT_ENABLED", "OTP not enabled")
 	ErrOTPNotConfigured      = betterauth.NewError("OTP_NOT_CONFIGURED", "OTP is not available")
-	ErrOTPExpired            = betterauth.NewError("OTP_HAS_EXPIRED", "OTP has expired")
+	ErrCodeExpired           = betterauth.NewError("OTP_HAS_EXPIRED", "OTP has expired")
 	ErrTOTPNotEnabled        = betterauth.NewError("TOTP_NOT_ENABLED", "TOTP not enabled")
 	ErrTOTPAlreadyEnabled    = betterauth.NewError("TOTP_ALREADY_ENABLED", "TOTP is already enabled")
 	ErrTOTPNotConfigured     = betterauth.NewError("TOTP_NOT_CONFIGURED", "TOTP is not available")
@@ -174,7 +144,8 @@ var (
 )
 
 // Factor is the authenticator app of a user and the backup codes. A user has at
-// most one.
+// most one. For a user without an app a row with an empty Secret counts the wrong
+// guesses until the next right one.
 type Factor struct {
 	ID string `db:"id" json:"id"`
 	// Secret is encrypted with the server secret. The plain value is the key
@@ -210,20 +181,20 @@ func Enabled(u *betterauth.User) bool {
 type API struct {
 	// Enable starts the setup of an authenticator app or turns on codes by
 	// message, and Disable turns the second factor off.
-	Enable  *betterauth.Endpoint[EnableInput, *EnableResult]
+	Enable  *betterauth.Endpoint[EnableInput, EnableResult]
 	Disable *betterauth.Endpoint[PasswordInput, betterauth.StatusResult]
 
-	// GetTOTPURI returns the URI for authenticator apps again.
-	GetTOTPURI *betterauth.Endpoint[PasswordInput, TOTPURIResult]
-	VerifyTOTP *betterauth.Endpoint[VerifyInput, *VerifyResult]
+	// TOTPURI returns the URI for authenticator apps again.
+	TOTPURI    *betterauth.Endpoint[PasswordInput, TOTPURIResult]
+	VerifyTOTP *betterauth.Endpoint[VerifyInput, VerifyResult]
 	// GenerateTOTP returns the current code for a secret. It is not reachable
 	// over HTTP.
 	GenerateTOTP *betterauth.Endpoint[GenerateTOTPInput, GenerateTOTPResult]
 
 	SendOTP   *betterauth.Endpoint[SendOTPInput, betterauth.StatusResult]
-	VerifyOTP *betterauth.Endpoint[VerifyInput, *VerifyResult]
+	VerifyOTP *betterauth.Endpoint[VerifyInput, VerifyResult]
 
-	VerifyBackupCode *betterauth.Endpoint[VerifyBackupCodeInput, *VerifyResult]
+	VerifyBackupCode *betterauth.Endpoint[VerifyBackupCodeInput, VerifyResult]
 	// GenerateBackupCodes replaces all backup codes.
 	GenerateBackupCodes *betterauth.Endpoint[PasswordInput, BackupCodesResult]
 	// ViewBackupCodes returns the unused backup codes of a user. It is not
@@ -263,19 +234,21 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	if c.Issuer == "" {
 		c.Issuer = p.Auth().Config().AppName
 	}
-	p.codes = otp.Codes{Auth: p.Auth(), Storage: otp.Storage(c.OTP.Storage), ExpiresIn: c.OTP.ExpiresIn, MaxAttempts: c.OTP.MaxAttempts}
+	p.codes = otp.Codes{Auth: p.Auth(), Storage: c.OTP.Storage, ExpiresIn: c.OTP.ExpiresIn, MaxAttempts: c.OTP.MaxAttempts}
 
 	reg.Tables(db.TableOf[Factor](), &db.Table{Key: "user", Columns: []*db.Column{{
 		Name: enabledColumn, Kind: db.KindBool, Nullable: true, ReadOnly: true,
 		Default: func() any { return false }, DefaultConst: true,
 	}}})
 	reg.TableOptions(Factor{}.TableKey(), c.Table)
-	reg.Errors(ErrOTPNotEnabled, ErrOTPNotConfigured, ErrOTPExpired, ErrTOTPNotEnabled, ErrTOTPAlreadyEnabled,
+	reg.Errors(ErrOTPNotConfigured, ErrCodeExpired, ErrTOTPNotEnabled, ErrTOTPAlreadyEnabled,
 		ErrTOTPNotConfigured, ErrNotEnabled, ErrBackupCodesNotEnabled, ErrInvalidBackupCode, ErrInvalidCode,
-		ErrTooManyAttempts, ErrLocked, ErrInvalidCookie)
-	reg.RateLimit(betterauth.PathPrefix("/two-factor/"), betterauth.RateLimitRule{Window: 10 * time.Second, Max: 3})
+		ErrTooManyAttempts, ErrLocked, ErrInvalidCookie,
+		betterauth.NewError("OTP_NOT_ENABLED", "OTP not enabled")) // no operation returns it
+	reg.RateLimit(betterauth.PathPrefix("/two-factor/"), c.RateLimit)
 	reg.After(withPassword, p.RequireSecondFactor)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: p.forgetUser}})
+	reg.OnClaim(p.forgetFactor)
 	reg.Endpoints(&p.API)
 	return nil
 }
@@ -289,9 +262,17 @@ func (c *Config) applyDefaults() {
 	c.BackupCodes.Count = cmp.Or(c.BackupCodes.Count, 10)
 	c.BackupCodes.Length = cmp.Or(c.BackupCodes.Length, 10)
 	c.Lockout.MaxFailures = cmp.Or(c.Lockout.MaxFailures, 10)
-	c.Lockout.Duration = cmp.Or(c.Lockout.Duration, 15*time.Minute)
+	c.Lockout.ExpiresIn = cmp.Or(c.Lockout.ExpiresIn, 15*time.Minute)
 	c.ChallengeExpiresIn = cmp.Or(c.ChallengeExpiresIn, 10*time.Minute)
-	c.TrustDeviceFor = cmp.Or(c.TrustDeviceFor, 30*24*time.Hour)
+	c.TrustedDeviceExpiresIn = cmp.Or(c.TrustedDeviceExpiresIn, 30*24*time.Hour)
+	c.RateLimit.Max = cmp.Or(c.RateLimit.Max, 3)
+	c.RateLimit.Window = cmp.Or(c.RateLimit.Window, 10*time.Second)
+	if c.OTP.Storage == nil {
+		c.OTP.Storage = secret.Plain
+	}
+	if c.BackupCodes.Storage == nil {
+		c.BackupCodes.Storage = secret.Encrypted
+	}
 }
 
 func (c *Config) check() error {
@@ -302,20 +283,14 @@ func (c *Config) check() error {
 	if c.TOTP.Period < time.Second || c.TOTP.Period%time.Second != 0 {
 		errs = append(errs, fmt.Errorf("TOTP.Period must be whole seconds, not %v", c.TOTP.Period))
 	}
-	if err := otp.Storage(c.OTP.Storage).Validate(); err != nil {
-		errs = append(errs, fmt.Errorf("OTP: %w", err))
-	}
-	b := &c.BackupCodes
-	if (b.Encrypt == nil) != (b.Decrypt == nil) {
-		errs = append(errs, errors.New("BackupCodes: Encrypt and Decrypt belong together"))
-	} else if b.Plaintext && b.Encrypt != nil {
-		errs = append(errs, errors.New("BackupCodes: Plaintext and Encrypt exclude each other"))
+	if stored := c.BackupCodes.Storage; secret.Searchable(stored) && stored != secret.Storage(secret.Plain) {
+		errs = append(errs, errors.New("BackupCodes.Storage must be secret.Encrypted, secret.Plain or secret.EncryptedBy, since the codes are read again"))
 	}
 	for name, positive := range map[string]bool{
 		"OTP.Digits": c.OTP.Digits > 0, "OTP.ExpiresIn": c.OTP.ExpiresIn > 0, "OTP.MaxAttempts": c.OTP.MaxAttempts > 0,
-		"BackupCodes.Count": b.Count > 0, "BackupCodes.Length": b.Length > 0,
-		"Lockout.MaxFailures": c.Lockout.MaxFailures > 0, "Lockout.Duration": c.Lockout.Duration > 0,
-		"ChallengeExpiresIn": c.ChallengeExpiresIn > 0, "TrustDeviceFor": c.TrustDeviceFor > 0,
+		"BackupCodes.Count": c.BackupCodes.Count > 0, "BackupCodes.Length": c.BackupCodes.Length > 0,
+		"Lockout.ExpiresIn":  c.Lockout.ExpiresIn > 0,
+		"ChallengeExpiresIn": c.ChallengeExpiresIn > 0, "TrustedDeviceExpiresIn": c.TrustedDeviceExpiresIn > 0,
 	} {
 		if !positive {
 			errs = append(errs, fmt.Errorf("%s must be positive", name))
@@ -334,26 +309,26 @@ type PasswordInput struct {
 func (p *Plugin) addEndpoints() {
 	post := []string{http.MethodPost}
 	signedIn := []betterauth.Middleware{betterauth.NeedSession}
-	passwordless := func(o Override) []string {
-		if o.or(p.config.AllowPasswordless) {
+	passwordless := func(allowed betterauth.Switch) []string {
+		if allowed.Or(p.config.AllowPasswordless) {
 			return []string{"password"}
 		}
 		return nil
 	}
 	p.API.Enable = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "enableTwoFactor", Methods: post, Path: "/two-factor/enable", Use: signedIn, Optional: passwordless(Inherit),
+		Name: "enableTwoFactor", Methods: post, Path: "/two-factor/enable", Use: signedIn, Optional: passwordless(betterauth.Auto),
 		Doc: betterauth.Doc{Description: "Enable two factor authentication. Pass method 'totp' (default) to set up an authenticator app (returns TOTP URI and backup codes), or 'otp' to enable email/SMS-based codes immediately."},
 	}, p.enable)
 	p.API.Disable = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "disableTwoFactor", Methods: post, Path: "/two-factor/disable", Optional: passwordless(Inherit),
+		Name: "disableTwoFactor", Methods: post, Path: "/two-factor/disable", Optional: passwordless(betterauth.Auto),
 		// Without the cookie cache, so that a stolen copy of it is not enough.
 		Use: []betterauth.Middleware{betterauth.NeedStoredSession},
 		Doc: betterauth.Doc{Description: "Use this endpoint to disable two factor authentication."},
 	}, p.disable)
-	p.API.GetTOTPURI = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "getTOTPURI", Methods: post, Path: "/two-factor/get-totp-uri", Use: signedIn, Optional: passwordless(p.config.TOTP.Passwordless),
+	p.API.TOTPURI = betterauth.NewEndpoint(betterauth.Spec{
+		Name: "getTOTPURI", Methods: post, Path: "/two-factor/get-totp-uri", Use: signedIn, Optional: passwordless(p.config.TOTP.AllowPasswordless),
 		Doc: betterauth.Doc{Description: "Use this endpoint to get the TOTP URI"},
-	}, p.getTOTPURI)
+	}, p.totpURI)
 	p.API.VerifyTOTP = betterauth.NewEndpoint(betterauth.Spec{
 		Name: "verifyTOTP", Methods: post, Path: "/two-factor/verify-totp",
 		Doc: betterauth.Doc{Description: "Verify two factor TOTP"},
@@ -375,7 +350,7 @@ func (p *Plugin) addEndpoints() {
 		Doc: betterauth.Doc{Description: "Verify a backup code for two-factor authentication"},
 	}, p.verifyBackupCode)
 	p.API.GenerateBackupCodes = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "generateBackupCodes", Methods: post, Path: "/two-factor/generate-backup-codes", Use: signedIn, Optional: passwordless(p.config.BackupCodes.Passwordless),
+		Name: "generateBackupCodes", Methods: post, Path: "/two-factor/generate-backup-codes", Use: signedIn, Optional: passwordless(p.config.BackupCodes.AllowPasswordless),
 		Doc: betterauth.Doc{Description: "Generate new backup codes for two-factor authentication"},
 	}, p.generateBackupCodes)
 	p.API.ViewBackupCodes = betterauth.NewEndpoint(betterauth.Spec{Name: "viewBackupCodes", Methods: post}, p.viewBackupCodes)
@@ -383,7 +358,17 @@ func (p *Plugin) addEndpoints() {
 
 // factor returns the authenticator app of a user, or nil.
 func (p *Plugin) factor(ctx context.Context, userID string) (*Factor, error) {
-	f, err := p.Auth().DB().First[Factor](ctx, db.Eq("userId", userID))
+	return p.first(ctx, db.Eq("userId", userID), db.Ne("secret", ""))
+}
+
+// counter returns the row that counts wrong guesses of a user without an
+// authenticator app, or nil if there were none.
+func (p *Plugin) counter(ctx context.Context, userID string) (*Factor, error) {
+	return p.first(ctx, db.Eq("userId", userID), db.Eq("secret", ""))
+}
+
+func (p *Plugin) first(ctx context.Context, where ...db.Query) (*Factor, error) {
+	f, err := p.Auth().DB().First[Factor](ctx, where...)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
@@ -394,6 +379,22 @@ func (p *Plugin) factor(ctx context.Context, userID string) (*Factor, error) {
 func (p *Plugin) forgetUser(ctx context.Context, u *betterauth.User) error {
 	_, err := p.Auth().DB().Delete[Factor](ctx, db.Eq("userId", u.ID))
 	return err
+}
+
+// forgetFactor removes the second factor from a user who was claimed. Only the
+// earlier holder of the account can have it.
+func (p *Plugin) forgetFactor(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+	user, err := u.Load(ctx)
+	if err != nil {
+		return err
+	}
+	if Enabled(user) {
+		u.Set[enabledColumn] = false
+	}
+	if err := p.distrust(ctx, user.ID); err != nil {
+		return err
+	}
+	return p.forgetUser(ctx, user)
 }
 
 // storedSession returns the current session as it is in the store, since a copy

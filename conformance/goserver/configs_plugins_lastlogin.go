@@ -25,7 +25,7 @@ func init() {
 	register("last-login-method-stored", with(func(env *Environment, c *betterauth.Config) {
 		c.Social = []oauth.Provider{provider("google", credentials(env, "google"))}
 		c.Plugins = []betterauth.Plugin{
-			lastloginmethod.New(lastloginmethod.Config{StoreInDatabase: true, CookieName: "app.last_method", MaxAge: time.Minute}),
+			lastloginmethod.New(lastloginmethod.Config{StoreInDatabase: true, CookieName: "app.last_method", ExpiresIn: time.Minute}),
 			username.New(username.Config{}),
 		}
 	}))

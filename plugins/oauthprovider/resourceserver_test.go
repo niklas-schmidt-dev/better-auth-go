@@ -132,7 +132,7 @@ func TestAccessTokenVerifier(t *testing.T) {
 			r.Header.Set(name, value)
 		}
 		w := httptest.NewRecorder()
-		v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token, _ := oauth.AccessTokenFrom(r.Context())
 			_, _ = io.WriteString(w, token.ClientID)
 		})).ServeHTTP(w, r)

@@ -52,34 +52,45 @@ type Config struct {
 
 // Detector returns the locales a request asks for, the preferred one first. Write
 // one to take the locale from elsewhere, such as a header of the application.
-type Detector func(ctx context.Context, r *betterauth.Request) ([]string, error)
+// betterauth.RequestFrom returns the request.
+type Detector func(ctx context.Context) ([]string, error)
 
 // FromHeader uses the languages of the Accept-Language header, without their
 // regions: "fr-CA" is "fr".
-func FromHeader(_ context.Context, r *betterauth.Request) ([]string, error) {
+func FromHeader(ctx context.Context) ([]string, error) {
+	r, ok := betterauth.RequestFrom(ctx)
+	if !ok {
+		return nil, nil
+	}
 	return parseAcceptLanguage(r.Header.Get("Accept-Language")), nil
 }
 
 // FromCookie uses the value of a cookie.
 func FromCookie(name string) Detector {
-	return func(_ context.Context, r *betterauth.Request) ([]string, error) { return []string{r.Cookie(name)}, nil }
+	return func(ctx context.Context) ([]string, error) {
+		r, ok := betterauth.RequestFrom(ctx)
+		if !ok {
+			return nil, nil
+		}
+		return []string{r.Cookie(name)}, nil
+	}
 }
 
 // FromUser uses a column of the signed-in user, which the configuration has to
 // add, see betterauth.UserConfig. It only works for endpoints that need a
 // session.
 func FromUser(column string) Detector {
-	return func(_ context.Context, r *betterauth.Request) ([]string, error) {
-		s := r.Session()
-		if s == nil {
+	return func(ctx context.Context) ([]string, error) {
+		r, ok := betterauth.RequestFrom(ctx)
+		if !ok || r.Session() == nil {
 			return nil, nil
 		}
-		locale, _ := s.User.Extra[column].(string)
+		locale, _ := r.Session().User.Extra[column].(string)
 		return []string{locale}, nil
 	}
 }
 
-// Plugin is the i18n plugin.
+// Plugin is the i18n plugin, which has no endpoints. Create it with [New].
 type Plugin struct {
 	betterauth.Base
 
@@ -88,7 +99,13 @@ type Plugin struct {
 }
 
 // New returns the plugin.
-func New(c Config) *Plugin { return &Plugin{config: c} }
+func New(c Config) *Plugin {
+	c.DefaultLocale = cmp.Or(c.DefaultLocale, "en")
+	if len(c.Detect) == 0 {
+		c.Detect = []Detector{FromHeader}
+	}
+	return &Plugin{config: c}
+}
 
 // ID implements betterauth.Plugin.
 func (*Plugin) ID() string { return "i18n" }
@@ -98,10 +115,6 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	c := &p.config
 	if len(c.Locales) == 0 && len(c.Translations) == 0 {
 		return errors.New("set Locales or Translations")
-	}
-	c.DefaultLocale = cmp.Or(c.DefaultLocale, "en")
-	if len(c.Detect) == 0 {
-		c.Detect = []Detector{FromHeader}
 	}
 	p.messages = map[string]Messages{}
 	if len(c.Locales) > 0 {
@@ -138,7 +151,7 @@ func (p *Plugin) translate(ctx context.Context, r *betterauth.Request) error {
 	if !ok || e.Code == "" {
 		return nil
 	}
-	locale, err := p.Locale(ctx, r)
+	locale, err := p.Locale(ctx)
 	if err != nil {
 		return err
 	}
@@ -151,10 +164,10 @@ func (p *Plugin) translate(ctx context.Context, r *betterauth.Request) error {
 	}
 }
 
-// Locale returns the locale for a request.
-func (p *Plugin) Locale(ctx context.Context, r *betterauth.Request) (string, error) {
+// Locale returns the locale for the request in ctx.
+func (p *Plugin) Locale(ctx context.Context) (string, error) {
 	for _, detect := range p.config.Detect {
-		locales, err := detect(ctx, r)
+		locales, err := detect(ctx)
 		if err != nil {
 			return "", err
 		}

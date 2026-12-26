@@ -27,7 +27,7 @@ func init() {
 	register("magic-link-strict", func(env *Environment) betterauth.Config {
 		return withPlugins(env, magiclink.New(magiclink.Config{
 			Send: sendMagicLink(env), DisableSignUp: true, ExpiresIn: time.Minute,
-			TokenStorage: secret.Hashed,
+			Storage: secret.Hashed,
 		}))
 	})
 }

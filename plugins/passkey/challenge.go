@@ -83,7 +83,7 @@ func (p *Plugin) store(ctx context.Context, r *betterauth.Request, c *challenge)
 	if err != nil {
 		return err
 	}
-	k := r.NewCookie(p.config.ChallengeCookie, challengeLifetime)
+	k := r.NewCookie(p.config.CookieName, challengeLifetime)
 	k.Value = id
 	return r.SetSignedCookie(k)
 }
@@ -92,7 +92,7 @@ func (p *Plugin) store(ctx context.Context, r *betterauth.Request, c *challenge)
 // only one gets it.
 func (p *Plugin) take(ctx context.Context, r *betterauth.Request, want ceremony) (*challenge, error) {
 	missing := ErrChallengeNotFound.WithStatus(http.StatusBadRequest)
-	id, ok := r.SignedCookie(r.NewCookie(p.config.ChallengeCookie, 0).Name)
+	id, ok := r.SignedCookie(r.NewCookie(p.config.CookieName, 0).Name)
 	if !ok {
 		return nil, missing
 	}

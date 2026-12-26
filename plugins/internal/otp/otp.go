@@ -1,5 +1,5 @@
 // Package otp keeps one-time codes as verification values. The stored value is
-// the code, in the form [Storage] chooses, and the number of wrong guesses:
+// the code, in the form that Codes.Storage chooses, and the number of wrong guesses:
 // "123456:0".
 //
 // A guess first takes the value out of the store, and of concurrent callers only
@@ -40,8 +40,9 @@ func Digits(n int) string { return secret.RandomStringFrom(n, secret.Digits) }
 // wrong guess does not count if that is rolled back, so check a code outside of
 // one first and only spend it inside.
 type Codes struct {
-	Auth    *betterauth.Auth
-	Storage Storage
+	Auth *betterauth.Auth
+	// Storage is how codes are stored. It must not be nil.
+	Storage secret.Storage
 	// ExpiresIn is how long a code is valid.
 	ExpiresIn time.Duration
 	// MaxAttempts is the number of wrong guesses after which a code is void.
@@ -114,8 +115,11 @@ func (c *Codes) Reuse(ctx context.Context, identifier string) (string, error) {
 	if v.ExpiresAt.Before(time.Now()) || attempts >= c.MaxAttempts {
 		return "", nil
 	}
-	code, ok, err := c.Storage.Open(ctx, c.Auth.Keys(), sealed)
-	if !ok || err != nil {
+	code, err := c.Storage.Open(ctx, c.Auth.Keys(), sealed)
+	if errors.Is(err, secret.ErrOneWay) {
+		return "", nil
+	}
+	if err != nil {
 		return "", err
 	}
 	_, err = store.Update(ctx, identifier, db.Patch{"expiresAt": time.Now().Add(c.ExpiresIn)})
@@ -128,15 +132,15 @@ func (c *Codes) Reuse(ctx context.Context, identifier string) (string, error) {
 	return code, nil
 }
 
-// Peek returns the current code without using it, or [ErrNotFound]. ok is false
-// if it is hashed.
-func (c *Codes) Peek(ctx context.Context, identifier string) (code string, ok bool, err error) {
+// Peek returns the current code without using it. The error is [ErrNotFound], or
+// [secret.ErrOneWay] if it is hashed.
+func (c *Codes) Peek(ctx context.Context, identifier string) (string, error) {
 	v, err := c.Auth.Verifications.Get(ctx, identifier)
 	if errors.Is(err, db.ErrNotFound) || err == nil && v.ExpiresAt.Before(time.Now()) {
-		return "", false, ErrNotFound
+		return "", ErrNotFound
 	}
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	sealed, _ := parse(v.Value)
 	return c.Storage.Open(ctx, c.Auth.Keys(), sealed)
@@ -191,7 +195,7 @@ func (c *Codes) take(ctx context.Context, identifier, code string) (*betterauth.
 	if attempts >= c.MaxAttempts {
 		return nil, ErrTooManyAttempts
 	}
-	ok, err := c.Storage.matches(ctx, c.Auth.Keys(), sealed, code)
+	ok, err := c.Storage.Matches(ctx, c.Auth.Keys(), sealed, code)
 	if err != nil {
 		return nil, err
 	}

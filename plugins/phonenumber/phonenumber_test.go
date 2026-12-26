@@ -60,7 +60,9 @@ func newServerOn(t *testing.T, database string, c phonenumber.Config, configure 
 }
 
 // signUp lets strangers sign up with their number.
-var signUp = &phonenumber.SignUp{Email: func(number string) string { return "temp-" + number + "@example.com" }}
+var signUp = &phonenumber.SignUp{GenerateEmail: func(_ context.Context, number string) (string, error) {
+	return "temp-" + number + "@example.com", nil
+}}
 
 func (s *server) send(t *testing.T, number string) string {
 	t.Helper()
@@ -160,8 +162,8 @@ func current(t *testing.T, browser *betterauthtest.Client) *session {
 
 func wantNumber(t *testing.T, u *betterauth.User, number string, verified bool) {
 	t.Helper()
-	if phonenumber.Of(u) != number || phonenumber.Verified(u) != verified {
-		t.Errorf("number %q, verified %v, want %q, %v", phonenumber.Of(u), phonenumber.Verified(u), number, verified)
+	if phonenumber.PhoneNumber(u) != number || phonenumber.Verified(u) != verified {
+		t.Errorf("number %q, verified %v, want %q, %v", phonenumber.PhoneNumber(u), phonenumber.Verified(u), number, verified)
 	}
 }
 
@@ -199,7 +201,7 @@ func TestVerify(t *testing.T) {
 		}
 	})
 	t.Run("name", func(t *testing.T) {
-		s := newServer(t, phonenumber.Config{SignUp: &phonenumber.SignUp{Email: signUp.Email, Name: func(n string) string { return "User " + n }}})
+		s := newServer(t, phonenumber.Config{SignUp: &phonenumber.SignUp{GenerateEmail: signUp.GenerateEmail, GenerateName: func(_ context.Context, n string) (string, error) { return "User " + n, nil }}})
 		if u := current(t, s.register(t, number)).User; u.Name != "User "+number {
 			t.Errorf("name %q", u.Name)
 		}
@@ -394,7 +396,7 @@ func TestSendCode(t *testing.T) {
 	})
 	t.Run("number", func(t *testing.T) {
 		t.Parallel()
-		s := newServer(t, phonenumber.Config{Valid: func(_ context.Context, n string) (bool, error) {
+		s := newServer(t, phonenumber.Config{Validate: func(_ context.Context, n string) (bool, error) {
 			if n == "fail" {
 				return false, down
 			}
@@ -803,7 +805,7 @@ func TestCustomVerify(t *testing.T) {
 	t.Parallel()
 	valid := false
 	var asked betterauthtest.Recorder[phonenumber.Message]
-	s := newServer(t, phonenumber.Config{SignUp: signUp, Verify: func(ctx context.Context, m phonenumber.Message) (bool, error) {
+	s := newServer(t, phonenumber.Config{SignUp: signUp, VerifyCode: func(ctx context.Context, m phonenumber.Message) (bool, error) {
 		if m.Code == "fail" {
 			return false, errors.New("provider down")
 		}

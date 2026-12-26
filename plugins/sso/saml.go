@@ -34,7 +34,7 @@ func (c *SAMLConfig) checkSPMetadata() error {
 		return err
 	}
 	if c.WantAssertionsSigned && !required {
-		return errSPMetadataMismatch
+		return ErrSPMetadataMismatch
 	}
 	return nil
 }
@@ -51,7 +51,7 @@ func (p *Plugin) serviceProvider(r *betterauth.Request, providerID string, c *SA
 		Metadata:   c.SP.Metadata,
 		SigningKey: cmp.Or(c.SP.PrivateKey, c.PrivateKey), SigningPassphrase: c.SP.PrivateKeyPassphrase,
 		DecryptionKey: c.SP.DecryptionKey, DecryptionPassphrase: c.SP.DecryptionPassphrase,
-		ClockSkew: p.config.SAML.ClockSkew, Policy: p.config.policy(), Log: p.Auth().Logger(),
+		ClockSkew: p.config.SAML.Leeway, Policy: p.config.policy(), Log: p.Auth().Logger(),
 	}
 	if logout {
 		config.LogoutURL = r.BaseURL() + "/sso/saml2/sp/slo/" + providerID
@@ -75,7 +75,7 @@ func (p *Plugin) entities(r *betterauth.Request, providerID string, c *SAMLConfi
 // findSAML returns a provider with its SAML configuration. Both are nil if there
 // is none.
 func (p *Plugin) findSAML(ctx context.Context, id string) (*Provider, *SAMLConfig, error) {
-	provider, err := p.find(ctx, id, protocolSAML)
+	provider, err := p.find(ctx, id, ProtocolSAML)
 	if provider == nil || err != nil {
 		return nil, nil, err
 	}
@@ -100,20 +100,6 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, in *Provid
 	return &betterauth.Response{Body: []byte(sp.Metadata()), Header: http.Header{"Content-Type": {"application/xml"}}}, nil
 }
 
-// safePath reports whether s is a path that no browser takes for another host.
-func safePath(s string) bool {
-	if !strings.HasPrefix(s, "/") {
-		return false
-	}
-	rest := strings.ToLower(s[1:])
-	for _, second := range []string{"/", `\`, "%2f", "%5c"} {
-		if strings.HasPrefix(rest, second) {
-			return false
-		}
-	}
-	return true
-}
-
 // safeRedirect returns the first of the targets the user may be sent to: a
 // trusted origin or a path here, but not the endpoint own that asks, which would
 // be a loop. If there is none it is the origin of this server.
@@ -128,7 +114,7 @@ func safeRedirect(r *betterauth.Request, own string, targets ...string) string {
 		return home
 	}
 	for _, t := range targets {
-		if t == "" || t[0] == '/' && !safePath(t) {
+		if t == "" || t[0] == '/' && !netx.IsSafePath(t) {
 			continue
 		}
 		u, err := base.Resolve(t)
@@ -183,10 +169,13 @@ func (s *response) refuse(code, description string) error {
 func (p *Plugin) consumeSAML(ctx context.Context, r *betterauth.Request, in *ACSInput) (betterauth.None, error) {
 	s := &response{p: p, r: r, providerID: in.ProviderID, endpoint: r.BaseURL() + "/sso/saml2/sp/acs/" + in.ProviderID}
 	if in.SAMLResponse == "" && r.Method == http.MethodGet {
-		return betterauth.None{}, p.visit(ctx, s, in.QueryState)
+		return betterauth.None{}, p.visit(ctx, s, in.RelayState)
 	}
 	if in.SAMLResponse == "" {
 		return betterauth.None{}, badRequest("SAMLResponse is required for POST requests")
+	}
+	if r.Method == http.MethodPost && posted(r, "RelayState") == "" {
+		in.RelayState = "" // what is in the URL is not that of the provider
 	}
 	err := s.process(ctx, in)
 	e, ok := errors.AsType[*betterauth.Error](err)
@@ -203,6 +192,9 @@ func (p *Plugin) consumeSAML(ctx context.Context, r *betterauth.Request, in *ACS
 	p.Auth().Logger().WarnContext(ctx, "SAML response refused", "provider", in.ProviderID, "error", e)
 	return betterauth.None{}, s.refuse(js.ToLower(cmp.Or(string(e.Code), "saml_error")), e.Message)
 }
+
+// posted returns a member of the form.
+func posted(r *betterauth.Request, name string) string { return stringOf(r.Body(), name) }
 
 // visit answers a browser that opens the URL for responses, for example because
 // an application sent it there after signing in.
@@ -301,7 +293,7 @@ func (s *response) checkBinding(sp *saml.ServiceProvider, res *saml.Response) er
 	if s.config.SP.Metadata != "" {
 		m, err := saml.ParseServiceProvider(s.config.SP.Metadata)
 		if err != nil {
-			return errInvalidSPMetadata.Because(err)
+			return ErrInvalidSPMetadata.Because(err)
 		}
 		b.Recipients = append(b.Recipients, m.ConsumerURLs...)
 	}
@@ -379,7 +371,7 @@ const unlimitedAssertion = 15 * time.Minute
 func (s *response) reserve(ctx context.Context, res *saml.Response, now time.Time) error {
 	expires := now.Add(unlimitedAssertion)
 	if end := res.ExpiresAt(); !end.IsZero() {
-		expires = end.Add(s.p.config.SAML.ClockSkew)
+		expires = end.Add(s.p.config.SAML.Leeway)
 	}
 	value, err := jsonx.Marshal(struct {
 		AssertionID string `json:"assertionId"`
@@ -456,7 +448,7 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 		callback = s.r.BaseURL()
 	}
 	session, err := p.authenticate(ctx, s.r, &authentication{
-		protocol: protocolSAML, provider: s.provider, reference: ref,
+		protocol: ProtocolSAML, provider: s.provider, reference: ref,
 		signIn: betterauth.ExternalSignIn{
 			Identity: &betterauth.ExternalIdentity{Profile: profile, Account: betterauth.Account{
 				ProviderID: s.providerID, AccountID: res.NameID, AccessToken: new(""), RefreshToken: new(""),
@@ -476,7 +468,7 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 	if err != nil {
 		return err
 	}
-	in := &Provisioning{User: &session.User, UserInfo: info, Provider: s.provider}
+	in := Provisioning{User: &session.User, UserInfo: info, Provider: s.provider}
 	if err := p.provision(ctx, in, session.Created, attributes); err != nil {
 		return err
 	}

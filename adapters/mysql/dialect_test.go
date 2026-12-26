@@ -15,7 +15,7 @@ import (
 func TestClassify(t *testing.T) {
 	t.Parallel()
 	for number, want := range map[uint16]sqldb.Class{
-		1062: sqldb.Unique, 1586: sqldb.Unique, 1213: sqldb.Conflict, 1205: sqldb.Busy,
+		1062: sqldb.Unique, 1586: sqldb.Unique, 1213: sqldb.Conflict, 1205: sqldb.Busy, 1146: sqldb.NoTable,
 		1406: sqldb.Permanent, 1555: sqldb.Permanent, 1452: sqldb.Permanent,
 	} {
 		err := fmt.Errorf("insert: %w", &mysql.MySQLError{Number: number, Message: "Duplicate entry"})

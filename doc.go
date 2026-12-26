@@ -9,7 +9,7 @@
 //
 //	auth, err := betterauth.New(ctx, betterauth.Config{
 //		BaseURL:       "https://example.com",
-//		Database:      postgres.New(pool),
+//		Database:      postgres.New(pool, postgres.Options{}),
 //		EmailPassword: betterauth.EmailPasswordConfig{Enabled: true},
 //	})
 //	if err != nil { ... }

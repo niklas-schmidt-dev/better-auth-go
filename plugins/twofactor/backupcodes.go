@@ -16,7 +16,7 @@ import (
 func (p *Plugin) newBackupCodes(ctx context.Context) (codes []string, sealed string, err error) {
 	c := &p.config.BackupCodes
 	if c.Generate != nil {
-		if codes, err = c.Generate(); err != nil {
+		if codes, err = c.Generate(ctx); err != nil {
 			return nil, "", err
 		}
 	} else {
@@ -36,24 +36,12 @@ func (p *Plugin) sealBackupCodes(ctx context.Context, codes []string) (string, e
 	if err != nil {
 		return "", err
 	}
-	switch c := &p.config.BackupCodes; {
-	case c.Encrypt != nil:
-		return c.Encrypt(ctx, string(raw))
-	case c.Plaintext:
-		return string(raw), nil
-	}
-	return p.Auth().Keys().Encrypt(string(raw)), nil
+	return p.config.BackupCodes.Storage.Seal(ctx, p.Auth().Keys(), string(raw))
 }
 
 // openBackupCodes returns nil for a stored value that is no list of codes.
 func (p *Plugin) openBackupCodes(ctx context.Context, sealed string) ([]string, error) {
-	raw, err := sealed, error(nil)
-	switch c := &p.config.BackupCodes; {
-	case c.Decrypt != nil:
-		raw, err = c.Decrypt(ctx, sealed)
-	case !c.Plaintext:
-		raw, err = p.Auth().Keys().Decrypt(sealed)
-	}
+	raw, err := p.config.BackupCodes.Storage.Open(ctx, p.Auth().Keys(), sealed)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +52,7 @@ func (p *Plugin) openBackupCodes(ctx context.Context, sealed string) ([]string, 
 	return codes, nil
 }
 
-// VerifyBackupCodeInput is the input of API.VerifyBackupCode.
+// VerifyBackupCodeInput is the input of [API.VerifyBackupCode].
 type VerifyBackupCodeInput struct {
 	Code string `json:"code" doc:"A backup code to verify. Eg: \"123456\""`
 	// DisableSession spends the code without completing a sign-in.
@@ -72,17 +60,17 @@ type VerifyBackupCodeInput struct {
 	TrustInput
 }
 
-func (p *Plugin) verifyBackupCode(ctx context.Context, r *betterauth.Request, in *VerifyBackupCodeInput) (*VerifyResult, error) {
+func (p *Plugin) verifyBackupCode(ctx context.Context, r *betterauth.Request, in *VerifyBackupCodeInput) (VerifyResult, error) {
 	v, err := p.identify(ctx, r)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	f, err := p.factor(ctx, v.user.ID)
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if f == nil {
-		return nil, ErrBackupCodesNotEnabled.WithStatus(http.StatusBadRequest)
+		return VerifyResult{}, ErrBackupCodesNotEnabled.WithStatus(http.StatusBadRequest)
 	}
 	var left []string
 	err = v.guess(ctx, f, func() (bool, error) {
@@ -98,38 +86,38 @@ func (p *Plugin) verifyBackupCode(ctx context.Context, r *betterauth.Request, in
 		return len(left) < len(codes), nil
 	}, ErrInvalidBackupCode.WithStatus(http.StatusUnauthorized))
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	sealed, err := p.sealBackupCodes(ctx, slices.Clip(left))
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	// Of several requests that use a code at the same time only one still finds
 	// the list it was read from.
 	_, err = p.Auth().DB().Update[Factor](ctx, db.Patch{"backupCodes": sealed}, db.Eq("id", f.ID), db.Eq("backupCodes", f.BackupCodes))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, betterauth.StatusError(http.StatusConflict, "Failed to verify backup code. Please try again.")
+		return VerifyResult{}, betterauth.StatusError(http.StatusConflict, "Failed to verify backup code. Please try again.")
 	}
 	if err != nil {
-		return nil, err
+		return VerifyResult{}, err
 	}
 	if v.signingIn() {
 		if err := p.unlock(ctx, f); err != nil {
-			return nil, err
+			return VerifyResult{}, err
 		}
 	}
 	if !in.DisableSession {
 		return v.finish(ctx, in.TrustDevice)
 	}
-	res := &VerifyResult{User: p.Auth().PublicUser(v.user)}
+	res := VerifyResult{User: p.Auth().PublicUser(v.user)}
 	if v.session != nil {
 		res.Token = v.session.Token
 	}
 	return res, nil
 }
 
-// BackupCodesResult is the output of API.GenerateBackupCodes and
-// API.ViewBackupCodes.
+// BackupCodesResult is the output of [API.GenerateBackupCodes] and
+// [API.ViewBackupCodes].
 type BackupCodesResult struct {
 	Status      bool     `json:"status" doc:"Indicates if the backup codes were generated successfully"`
 	BackupCodes []string `json:"backupCodes" doc:"Array of generated backup codes in plain text"`
@@ -143,7 +131,7 @@ func (p *Plugin) generateBackupCodes(ctx context.Context, r *betterauth.Request,
 	if !Enabled(&s.User) {
 		return none, ErrNotEnabled.WithStatus(http.StatusBadRequest)
 	}
-	if err := p.confirmPassword(ctx, s.User.ID, in.Password, p.config.BackupCodes.Passwordless.or(p.config.AllowPasswordless)); err != nil {
+	if err := p.confirmPassword(ctx, s.User.ID, in.Password, p.config.BackupCodes.AllowPasswordless.Or(p.config.AllowPasswordless)); err != nil {
 		return none, err
 	}
 	f, err := p.factor(ctx, s.User.ID)
@@ -163,7 +151,7 @@ func (p *Plugin) generateBackupCodes(ctx context.Context, r *betterauth.Request,
 	return BackupCodesResult{Status: true, BackupCodes: codes}, nil
 }
 
-// ViewBackupCodesInput is the input of API.ViewBackupCodes.
+// ViewBackupCodesInput is the input of [API.ViewBackupCodes].
 type ViewBackupCodesInput struct {
 	UserID string `json:"userId" check:"coerce" doc:"The user ID to view all backup codes. Eg: \"user-id\""`
 }

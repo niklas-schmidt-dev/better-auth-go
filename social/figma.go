@@ -7,10 +7,10 @@ func Figma(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "figma",
 		name: "Figma",
-		endpoints: Endpoints{
-			Authorization: "https://www.figma.com/oauth",
-			Token:         "https://api.figma.com/v1/oauth/token",
-			UserInfo:      "https://api.figma.com/v1/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://www.figma.com/oauth",
+			TokenURL:         "https://api.figma.com/v1/oauth/token",
+			UserInfoURL:      "https://api.figma.com/v1/me",
 		},
 		scopes:   []string{"current_user:read"},
 		features: pkce | needsSecret | needsVerifier,

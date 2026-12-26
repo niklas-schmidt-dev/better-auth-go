@@ -132,6 +132,8 @@ func (dialect) Classify(err error) sqldb.Class {
 		return sqldb.Conflict
 	case 1205: // ER_LOCK_WAIT_TIMEOUT
 		return sqldb.Busy
+	case 1146: // ER_NO_SUCH_TABLE
+		return sqldb.NoTable
 	}
 	return sqldb.Permanent
 }

@@ -119,7 +119,7 @@ func TestReplacedDuringMutation(t *testing.T) {
 func TestDeleteDuringSignIn(t *testing.T) {
 	t.Parallel()
 	linking, resume := make(chan struct{}), make(chan struct{})
-	s := onPostgres(t, sso.Config{ResolveUser: func(context.Context, *sso.Identity) (sso.Resolution, error) {
+	s := onPostgres(t, sso.Config{ResolveUser: func(context.Context, sso.Identity) (sso.Resolution, error) {
 		close(linking)
 		<-resume
 		return sso.Resolution{}, nil
@@ -147,7 +147,7 @@ func TestDeleteDuringSignIn(t *testing.T) {
 func TestSignInDuringDelete(t *testing.T) {
 	t.Parallel()
 	deleting, resume := make(chan struct{}), make(chan struct{})
-	s := onPostgres(t, sso.Config{GuardMutation: func(context.Context, *sso.Mutation) error {
+	s := onPostgres(t, sso.Config{GuardMutation: func(context.Context, sso.Mutation) error {
 		close(deleting)
 		<-resume
 		return nil

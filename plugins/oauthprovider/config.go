@@ -1,6 +1,7 @@
 package oauthprovider
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 // The scopes that mean something to the provider itself.
@@ -50,12 +52,12 @@ type Config struct {
 
 	// AccessTokenClaims, IDTokenClaims and UserInfoClaims add claims. Names the
 	// provider owns, such as iss and sub, are dropped with a warning.
-	AccessTokenClaims func(ctx context.Context, in *ClaimsInput) (map[string]any, error)
-	IDTokenClaims     func(ctx context.Context, in *ClaimsInput) (map[string]any, error)
-	UserInfoClaims    func(ctx context.Context, in *UserInfoInput) (map[string]any, error)
+	AccessTokenClaims func(ctx context.Context, in ClaimsInput) (map[string]any, error)
+	IDTokenClaims     func(ctx context.Context, in ClaimsInput) (map[string]any, error)
+	UserInfoClaims    func(ctx context.Context, in UserInfoInput) (map[string]any, error)
 	// ResponseFields adds members to the token response. It cannot replace the
 	// standard ones.
-	ResponseFields func(ctx context.Context, in *ResponseInput) (map[string]any, error)
+	ResponseFields func(ctx context.Context, in ResponseInput) (map[string]any, error)
 	// PairwiseSecret gives clients that ask for it an own identifier per user, so
 	// that they cannot compare notes. It needs 32 characters and must not change.
 	PairwiseSecret string
@@ -68,7 +70,7 @@ type Config struct {
 	CheckRedirect func(ctx context.Context, c RedirectCheck) (bool, error)
 	// AllowHTTPRedirect accepts http redirect URIs that are refused otherwise,
 	// for private networks and web clients on localhost.
-	AllowHTTPRedirect func(u *netx.URL) bool
+	AllowHTTPRedirect func(ctx context.Context, u *netx.URL) (bool, error)
 
 	// TrustedClients are ids of clients that are kept in memory after their first
 	// use. They cannot be changed through the API.
@@ -103,38 +105,54 @@ type Config struct {
 	Lifetimes Lifetimes
 	// ReuseInterval is how long a refresh token that was already used gets the
 	// same answer again, for clients that lost it. By default any reuse is
-	// treated as theft and ends all grants of the user to the client.
+	// treated as theft and ends all grants of the user to the client, which is also
+	// what a negative value says.
 	ReuseInterval time.Duration
 	// OpaqueTokens issues only opaque access tokens and signs ID tokens with the
 	// client secret. The provider then works without the jwt plugin.
 	OpaqueTokens bool
 	DPoP         DPoP
-	// RequestURI returns the parameters behind a request_uri, for pushed
+	// ResolveRequestURI returns the parameters behind a request_uri, for pushed
 	// authorization requests (RFC 9126), or nil if there are none.
-	RequestURI func(ctx context.Context, requestURI, clientID string) (map[string]string, error)
+	ResolveRequestURI func(ctx context.Context, u RequestURI) (netx.Query, error)
 
-	// Secrets says how client secrets are stored.
-	Secrets SecretStorage
+	// ClientSecretStorage is the form in which client secrets are stored. The
+	// default is secret.Hashed or, with OpaqueTokens, whose ID tokens are signed
+	// with the secret, secret.Encrypted.
+	ClientSecretStorage secret.Storage
 	// HashToken replaces the SHA-256 hash of stored codes and tokens. It must be
 	// a one-way function without a random salt.
-	HashToken func(ctx context.Context, token string, kind TokenKind) (string, error)
+	HashToken func(ctx context.Context, t Token) (string, error)
 	// Prefix marks credentials, so that secret scanners recognize them.
 	Prefix Prefix
-	// Generate replaces the random values.
-	Generate Generators
+	// GenerateClientID and the others replace the random values, which have 32
+	// letters.
+	GenerateClientID     func(ctx context.Context) (string, error)
+	GenerateClientSecret func(ctx context.Context) (string, error)
+	GenerateAccessToken  func(ctx context.Context) (string, error)
+	GenerateRefreshToken func(ctx context.Context) (string, error)
 	// RefreshFormat changes the form refresh tokens have outside.
 	RefreshFormat *RefreshFormat
 
 	RateLimits RateLimits
 	Extensions []*Extension
-	// Tables renames tables and columns or adds some, by table key such as
-	// "oauthClient".
-	Tables map[string]db.TableOptions
+	// Tables renames the tables and their columns or adds some.
+	Tables Tables
+}
+
+// Tables has options for each table of the provider.
+type Tables struct {
+	Client          db.TableOptions // oauthClient
+	Resource        db.TableOptions // oauthResource
+	ClientResource  db.TableOptions // oauthClientResource
+	RefreshToken    db.TableOptions // oauthRefreshToken
+	AccessToken     db.TableOptions // oauthAccessToken
+	Consent         db.TableOptions // oauthConsent
+	ClientAssertion db.TableOptions // oauthClientAssertion
 }
 
 // Interaction describes an authorization request of a signed-in user.
 type Interaction struct {
-	Request *betterauth.Request
 	User    *betterauth.User
 	Session *betterauth.Session
 	Scopes  []string
@@ -149,7 +167,7 @@ type SignUp struct {
 	Page string
 	// Next returns the page on which the user still has to complete the
 	// registration, or "".
-	Next func(ctx context.Context, i *Interaction) (page string, err error)
+	Next func(ctx context.Context, i Interaction) (page string, err error)
 }
 
 // SelectAccount configures prompt=select_account.
@@ -158,7 +176,7 @@ type SelectAccount struct {
 	Page string
 	// Needed reports whether the user has to choose an account although the
 	// client did not ask for it.
-	Needed func(ctx context.Context, i *Interaction) (bool, error)
+	Needed func(ctx context.Context, i Interaction) (bool, error)
 }
 
 // PostLogin is a step between login and consent, such as the choice of an
@@ -167,10 +185,10 @@ type PostLogin struct {
 	// Page calls API.Continue with PostLogin.
 	Page string
 	// Needed reports whether the user has to go there. It is required with Page.
-	Needed func(ctx context.Context, i *Interaction) (bool, error)
+	Needed func(ctx context.Context, i Interaction) (bool, error)
 	// Reference returns what the consent is for, such as an organization. It also
 	// ends up in the tokens' ReferenceID.
-	Reference func(ctx context.Context, i *Interaction) (string, error)
+	Reference func(ctx context.Context, i Interaction) (string, error)
 }
 
 func (p *PostLogin) enabled() bool { return p.Needed != nil }
@@ -193,14 +211,36 @@ type RedirectCheck struct {
 	Matches bool
 }
 
+// RequestURI is a request_uri parameter and the client that has sent it.
+type RequestURI struct {
+	URI      string
+	ClientID string
+}
+
+// Action is something a user wants to do with a client or a resource.
+type Action string
+
+// The actions of users.
+const (
+	ActionCreate Action = "create"
+	ActionRead   Action = "read"
+	ActionUpdate Action = "update"
+	ActionDelete Action = "delete"
+	ActionList   Action = "list"
+	// ActionRotate replaces the secret of a client, and ActionConfigureScopes
+	// chooses its scopes for the client_credentials grant.
+	ActionRotate          Action = "rotate"
+	ActionConfigureScopes Action = "configure-client-credentials-scopes"
+	// ActionLink and ActionUnlink change which clients may request a resource.
+	ActionLink   Action = "link"
+	ActionUnlink Action = "unlink"
+)
+
 // ClientAction is something a user wants to do with a client.
 type ClientAction struct {
-	Request *betterauth.Request
 	User    *betterauth.User
 	Session *betterauth.Session
-	// Action is "create", "read", "update", "delete", "list", "rotate" or
-	// "configure-client-credentials-scopes".
-	Action string
+	Action  Action
 	// ClientID is that of the request. The client may not exist or belong to
 	// somebody else. It is empty for actions without a client.
 	ClientID string
@@ -208,11 +248,9 @@ type ClientAction struct {
 
 // ResourceAction is something a user wants to do with a resource.
 type ResourceAction struct {
-	Request *betterauth.Request
-	User    *betterauth.User
-	Session *betterauth.Session
-	// Action is "create", "read", "update", "delete", "list", "link" or "unlink".
-	Action     string
+	User       *betterauth.User
+	Session    *betterauth.Session
+	Action     Action
 	Identifier string
 }
 
@@ -237,18 +275,28 @@ type Registration struct {
 
 	// OptionalPKCE does not require PKCE of registered clients with a secret.
 	OptionalPKCE bool
-	// ApplicationType applies to clients that do not state theirs: "web" (the
-	// default), "native", or "infer" to judge by the redirect URIs.
-	ApplicationType string
+	// ApplicationType applies to clients that do not state theirs. The default is
+	// ApplicationWeb.
+	ApplicationType ApplicationType
 	// SecretExpiresIn is announced to clients as the lifetime of their secret. It
 	// is not enforced.
 	SecretExpiresIn time.Duration
 }
 
+// ApplicationType decides which redirect URIs a client may have.
+type ApplicationType string
+
+const (
+	ApplicationWeb    ApplicationType = "web"
+	ApplicationNative ApplicationType = "native"
+	// ApplicationInferred judges by the redirect URIs. It is a value for
+	// Registration only.
+	ApplicationInferred ApplicationType = "infer"
+)
+
 // InitialToken is an initial access token with the registration it is for.
 type InitialToken struct {
-	Request *betterauth.Request
-	Token   string
+	Token string
 	// Metadata is what the client claims about itself.
 	Metadata *RegisterInput
 }
@@ -262,18 +310,18 @@ type InitialGrant struct {
 // Assertions configures private_key_jwt.
 type Assertions struct {
 	MaxLifetime time.Duration // default 5 minutes
-	// ClockTolerance accepts clocks that are off, by at most one minute.
-	ClockTolerance time.Duration
+	// Leeway accepts clocks that are off, by at most one minute.
+	Leeway time.Duration
 }
 
 // ResourceConfig is a resource to create at startup. Zero values follow the
 // configuration.
 type ResourceConfig struct {
 	// Identifier is an absolute URI.
-	Identifier      string
-	Name            string // defaults to Identifier
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
+	Identifier            string
+	Name                  string // defaults to Identifier
+	AccessTokenExpiresIn  time.Duration
+	RefreshTokenExpiresIn time.Duration
 	// Algorithm and KeyID choose the key that signs access tokens. The jwt plugin
 	// creates keys for its own algorithm and those in its Keys.Additional.
 	Algorithm jose.Algorithm
@@ -318,17 +366,6 @@ type DPoP struct {
 	Algorithms []jose.Algorithm // default oauth.DPoPAlgorithms
 }
 
-// SecretStorage says how client secrets are stored: as a SHA-256 hash by
-// default, or encrypted with Config.OpaqueTokens, which needs them to sign.
-type SecretStorage struct {
-	// Hash replaces the hash. Verify is needed if it is salted.
-	Hash   func(ctx context.Context, secret string) (string, error)
-	Verify func(ctx context.Context, secret, stored string) (bool, error)
-	// Encrypt and Decrypt replace the encryption.
-	Encrypt func(ctx context.Context, secret string) (string, error)
-	Decrypt func(ctx context.Context, stored string) (string, error)
-}
-
 // TokenKind says what a stored hash belongs to.
 type TokenKind string
 
@@ -339,6 +376,12 @@ const (
 	KindCode         TokenKind = "authorization_code"
 )
 
+// Token is a code or token as it is issued, to be hashed.
+type Token struct {
+	Kind  TokenKind
+	Value string
+}
+
 // Prefix holds prefixes of credentials. They are not stored, so set them before
 // the first ones are issued.
 type Prefix struct {
@@ -347,15 +390,16 @@ type Prefix struct {
 	ClientSecret string
 }
 
-// Generators replace the random values, which have 32 letters.
-type Generators struct {
-	ClientID, ClientSecret, AccessToken, RefreshToken func(ctx context.Context) (string, error)
+// SessionToken is a refresh token and the id of its session, if it has one.
+type SessionToken struct {
+	Token     string
+	SessionID string
 }
 
 // RefreshFormat converts between stored refresh tokens and those clients see,
 // for example to encrypt them. The prefix is handled by the provider.
 type RefreshFormat struct {
-	Encode func(ctx context.Context, token, sessionID string) (string, error)
+	Encode func(ctx context.Context, t SessionToken) (string, error)
 	// Decode returns an error that matches ErrForeignToken for a value that is no
 	// refresh token, since introspection also tries access tokens. Other errors
 	// are failures.
@@ -378,19 +422,43 @@ type RateLimits struct {
 	UserInfo   betterauth.RateLimitRule // 60
 }
 
-const maxClockTolerance = time.Minute
+const maxLeeway = time.Minute
 
-func (c *Config) complete() error {
+func (c *Config) applyDefaults() {
+	if c.Scopes == nil {
+		c.Scopes = DefaultScopes()
+	}
+	c.Scopes = unique(slices.DeleteFunc(slices.Clone(c.Scopes), func(s string) bool { return s == "" }))
+	if c.GrantTypes == nil {
+		c.GrantTypes = []string{oauth.GrantAuthorizationCode, oauth.GrantClientCredentials, oauth.GrantRefreshToken}
+	}
+	if c.ClientSecretStorage == nil {
+		c.ClientSecretStorage = secret.Hashed
+		if c.OpaqueTokens {
+			c.ClientSecretStorage = secret.Encrypted
+		}
+	}
+	l := &c.Lifetimes
+	l.AccessToken = cmp.Or(l.AccessToken, time.Hour)
+	l.MachineToken = cmp.Or(l.MachineToken, time.Hour)
+	l.IDToken = cmp.Or(l.IDToken, 10*time.Hour)
+	l.RefreshToken = cmp.Or(l.RefreshToken, 30*24*time.Hour)
+	l.Code = cmp.Or(l.Code, 10*time.Minute)
+	l.SignedQuery = cmp.Or(l.SignedQuery, l.Code)
+	c.ReuseInterval = max(c.ReuseInterval, 0)
+	c.Assertions.MaxLifetime = cmp.Or(c.Assertions.MaxLifetime, 5*time.Minute)
+	c.Assertions.Leeway = min(max(c.Assertions.Leeway, 0), maxLeeway)
+	c.Registration.ApplicationType = cmp.Or(c.Registration.ApplicationType, ApplicationWeb)
+}
+
+// check finds settings that cannot work.
+func (c *Config) check() error {
 	if c.LoginPage == "" || c.ConsentPage == "" {
 		return errors.New("LoginPage and ConsentPage are required")
 	}
 	if c.PostLogin.Needed != nil && c.PostLogin.Page == "" {
 		return errors.New("PostLogin.Needed needs PostLogin.Page")
 	}
-	if c.Scopes == nil {
-		c.Scopes = DefaultScopes()
-	}
-	c.Scopes = unique(slices.DeleteFunc(slices.Clone(c.Scopes), func(s string) bool { return s == "" }))
 	for _, s := range slices.Concat(c.Registration.Scopes, c.Registration.AdditionalScopes) {
 		if !slices.Contains(c.Scopes, s) {
 			return fmt.Errorf("Registration: scope %q is not in Scopes", s)
@@ -410,7 +478,7 @@ func (c *Config) complete() error {
 		}
 	}
 	switch c.Registration.ApplicationType {
-	case "", appWeb, appNative, appInfer:
+	case ApplicationWeb, ApplicationNative, ApplicationInferred:
 	default:
 		return fmt.Errorf("Registration.ApplicationType %q must be web, native or infer", c.Registration.ApplicationType)
 	}
@@ -425,41 +493,18 @@ func (c *Config) complete() error {
 	if s := c.PairwiseSecret; s != "" && len(s) < 32 {
 		return errors.New("PairwiseSecret needs at least 32 characters")
 	}
-	if c.GrantTypes == nil {
-		c.GrantTypes = []string{oauth.GrantAuthorizationCode, oauth.GrantClientCredentials, oauth.GrantRefreshToken}
-	}
 	if slices.Contains(c.GrantTypes, oauth.GrantRefreshToken) && !slices.Contains(c.GrantTypes, oauth.GrantAuthorizationCode) {
 		return errors.New("GrantTypes: refresh_token needs authorization_code")
 	}
-	s := &c.Secrets
-	switch {
-	case (s.Encrypt == nil) != (s.Decrypt == nil):
-		return errors.New("Secrets.Encrypt and Secrets.Decrypt need each other")
-	case s.Verify != nil && s.Hash == nil:
-		return errors.New("Secrets.Verify needs Secrets.Hash")
-	case c.OpaqueTokens && s.Hash != nil:
-		return errors.New("Secrets must not be hashed with OpaqueTokens, since they sign ID tokens")
-	case !c.OpaqueTokens && s.Encrypt != nil:
-		return errors.New("Secrets are only encrypted with OpaqueTokens; hash them instead")
+	switch s := c.ClientSecretStorage; {
+	case c.OpaqueTokens && secret.Searchable(s) && !secret.Reversible(s):
+		return errors.New("ClientSecretStorage must not hash with OpaqueTokens, since the secrets sign ID tokens")
+	case !c.OpaqueTokens && secret.Reversible(s) && !secret.Searchable(s):
+		return errors.New("ClientSecretStorage may only encrypt with OpaqueTokens; hash the secrets instead")
 	}
 	if f := c.RefreshFormat; f != nil && (f.Encode == nil || f.Decode == nil) {
 		return errors.New("RefreshFormat needs Encode and Decode")
 	}
-
-	def := func(d *time.Duration, v time.Duration) {
-		if *d == 0 {
-			*d = v
-		}
-	}
-	l := &c.Lifetimes
-	def(&l.AccessToken, time.Hour)
-	def(&l.MachineToken, time.Hour)
-	def(&l.IDToken, 10*time.Hour)
-	def(&l.RefreshToken, 30*24*time.Hour)
-	def(&l.Code, 10*time.Minute)
-	def(&l.SignedQuery, l.Code)
-	def(&c.Assertions.MaxLifetime, 5*time.Minute)
-	c.Assertions.ClockTolerance = min(max(c.Assertions.ClockTolerance, 0), maxClockTolerance)
 	return nil
 }
 

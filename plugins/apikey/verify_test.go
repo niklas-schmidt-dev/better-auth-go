@@ -24,10 +24,10 @@ func stores() map[string]func() apikey.Config {
 	return map[string]func() apikey.Config{
 		"database": func() apikey.Config { return apikey.Config{EnableMetadata: true} },
 		"secondary": func() apikey.Config {
-			return apikey.Config{EnableMetadata: true, Storage: apikey.SecondaryStorage, Store: db.NewMemoryKV()}
+			return apikey.Config{EnableMetadata: true, Location: apikey.InSecondaryStorage, SecondaryStorage: db.NewMemoryKV()}
 		},
 		"both": func() apikey.Config {
-			return apikey.Config{EnableMetadata: true, Storage: apikey.DatabaseAndSecondaryStorage, Store: db.NewMemoryKV()}
+			return apikey.Config{EnableMetadata: true, Location: apikey.InBoth, SecondaryStorage: db.NewMemoryKV()}
 		},
 	}
 }
@@ -70,11 +70,11 @@ func TestVerify(t *testing.T) {
 
 func TestVerifyEndpoint(t *testing.T) {
 	t.Parallel()
-	s := newSite(t, apikey.Config{RateLimit: apikey.RateLimit{Max: 1, Window: time.Minute}})
+	s := newSite(t, apikey.Config{RateLimit: betterauth.RateLimitRule{Max: 1, Window: time.Minute}})
 	k := s.create(t, apikey.CreateInput{})
-	verify := func(key string) *apikey.VerifyResult {
+	verify := func(key string) apikey.VerifyResult {
 		t.Helper()
-		res, err := s.keys.API.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: key})
+		res, err := s.keys.API.Verify.Call(t.Context(), apikey.VerifyInput{Key: key})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestExpiryWithoutTTL(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		kv := &recordingKV{MemoryKV: db.NewMemoryKV(), forever: true}
-		s := newSite(t, apikey.Config{Storage: apikey.SecondaryStorage, Store: kv})
+		s := newSite(t, apikey.Config{Location: apikey.InSecondaryStorage, SecondaryStorage: kv})
 		k := s.create(t, apikey.CreateInput{ExpiresIn: 86_401})
 		if ttl := kv.ttls["api-key:by-id:"+k.ID]; ttl != 86_401*time.Second {
 			t.Errorf("ttl %v", ttl)
@@ -317,11 +317,11 @@ func TestConcurrentVerification(t *testing.T) {
 				}
 				state := func(k *apikey.CreatedKey) *apikey.Key {
 					t.Helper()
-					got, err := s.keys.API.UpdateKey.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, UserID: s.userID, Name: new("x")})
+					got, err := s.keys.API.Update.Call(t.Context(), apikey.UpdateInput{KeyID: k.ID, UserID: s.userID, Name: new("x")})
 					if err != nil {
 						t.Fatal(err)
 					}
-					return got
+					return &got
 				}
 
 				few := s.create(t, apikey.CreateInput{Remaining: new(int64(3)), RefillAmount: new(int64(1)), RefillInterval: new(int64(1 << 30)), RateLimitEnabled: new(false)})
@@ -366,7 +366,7 @@ func TestChangesDuringVerification(t *testing.T) {
 			update := func(k *apikey.CreatedKey, in apikey.UpdateInput) func() {
 				return func() {
 					in.KeyID, in.UserID = k.ID, s.userID
-					if _, err := s.keys.API.UpdateKey.Call(t.Context(), in); err != nil {
+					if _, err := s.keys.API.Update.Call(t.Context(), in); err != nil {
 						t.Error(err)
 					}
 				}
@@ -415,8 +415,8 @@ func TestChangesDuringVerification(t *testing.T) {
 				t.Error("a deleted key is valid")
 			}
 			s.user.Get(t, "/api-key/get?id="+k.ID).WantError(t, 404, apikey.ErrKeyNotFound)
-			if c.Storage != apikey.Database {
-				if _, ok, _ := c.Store.Get(t.Context(), "api-key:"+hashOf(k.Secret)); ok {
+			if c.Location != apikey.InDatabase {
+				if _, ok, _ := c.SecondaryStorage.Get(t.Context(), "api-key:"+hashOf(k.Secret)); ok {
 					t.Error("the deleted key was written back")
 				}
 			}
@@ -533,7 +533,7 @@ func TestValidate(t *testing.T) {
 	if _, err := s.verify(t, key); err == nil || err.Error() != "validator failed" {
 		t.Error(err)
 	}
-	if res, err := s.keys.API.VerifyKey.Call(t.Context(), apikey.VerifyInput{Key: key}); err != nil || res.Valid || res.Error.Code != "INVALID_API_KEY" {
+	if res, err := s.keys.API.Verify.Call(t.Context(), apikey.VerifyInput{Key: key}); err != nil || res.Valid || res.Error.Code != "INVALID_API_KEY" {
 		t.Errorf("%+v, %v", res, err)
 	}
 }

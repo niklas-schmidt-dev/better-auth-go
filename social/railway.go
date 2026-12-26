@@ -7,10 +7,10 @@ func Railway(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "railway",
 		name: "Railway",
-		endpoints: Endpoints{
-			Authorization: "https://backboard.railway.com/oauth/auth",
-			Token:         "https://backboard.railway.com/oauth/token",
-			UserInfo:      "https://backboard.railway.com/oauth/me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://backboard.railway.com/oauth/auth",
+			TokenURL:         "https://backboard.railway.com/oauth/token",
+			UserInfoURL:      "https://backboard.railway.com/oauth/me",
 		},
 		scopes:   []string{"openid", "email", "profile"},
 		features: pkce,

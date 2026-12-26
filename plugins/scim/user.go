@@ -266,11 +266,11 @@ func (m *Manager) UnmarshalValue(v any) error {
 // JSONSchema implements bind.Schemaer.
 func (*Manager) JSONSchema() *bind.Schema { return managerPlan.JSONSchema() }
 
-// userSchemas lists the schemas of a User in a fixed order.
-type userSchemas []string
+// UserSchemas lists the schemas of a User. Validation puts them into a fixed order.
+type UserSchemas []string
 
 // Validate implements bind.Validator.
-func (s *userSchemas) Validate() error {
+func (s *UserSchemas) Validate() error {
 	var errs []error
 	for i, id := range *s {
 		if id != UserSchema && id != EnterpriseSchema {
@@ -295,7 +295,7 @@ const maxAttributes = 65535
 // UserBody describes a User to create, or to put in place of an existing one.
 type UserBody struct {
 	// Schemas holds UserSchema, and EnterpriseSchema if Enterprise is set.
-	Schemas     userSchemas   `json:"schemas" check:"nonempty,max=2"`
+	Schemas     UserSchemas   `json:"schemas" check:"nonempty,max=2"`
 	UserName    string        `json:"userName" check:"trim,nonempty,max=512"`
 	ExternalID  string        `json:"externalId,omitzero" check:"optional,trim,nonempty,max=1024"`
 	DisplayName string        `json:"displayName,omitzero" check:"optional,trim,nonempty,max=1024"`
@@ -337,10 +337,10 @@ type record struct {
 	attributes
 }
 
-// attributes is the JSON document in UserRow.Attributes. The order of the fields
+// attributes is the JSON document in userRow.Attributes. The order of the fields
 // is the order of the members, which other servers write as well.
 type attributes struct {
-	Schemas userSchemas   `json:"schemas" check:"nonempty,max=2"`
+	Schemas UserSchemas   `json:"schemas" check:"nonempty,max=2"`
 	Name    Name          `json:"name"`
 	Emails  Values[Email] `json:"emails" check:"nonempty,max=20"`
 	Profile
@@ -399,7 +399,7 @@ var attributesPlan = bind.MustFor[attributes]()
 func errStored() error { return broken("Stored SCIM User attribute state is invalid") }
 
 // record reads the User in a row.
-func (u *UserRow) record() (*record, error) {
+func (u *userRow) record() (*record, error) {
 	r := &record{userName: u.UserName, displayName: u.DisplayName, externalID: deref(u.ExternalID), active: u.Active}
 	var doc any
 	var err error
@@ -432,7 +432,7 @@ func (u *UserRow) record() (*record, error) {
 	return r, nil
 }
 
-// storedEmail has the members of an address in the order of UserRow.Emails.
+// storedEmail has the members of an address in the order of userRow.Emails.
 type storedEmail struct {
 	Value   string `json:"value"`
 	Type    string `json:"type,omitzero"`
@@ -440,7 +440,7 @@ type storedEmail struct {
 }
 
 // write puts the User into a row, except for ids, keys and times.
-func (r *record) write(u *UserRow) error {
+func (r *record) write(u *userRow) error {
 	document, err := jsonx.Marshal(&r.attributes)
 	if err != nil {
 		return err
@@ -466,18 +466,18 @@ func (r *record) write(u *UserRow) error {
 }
 
 // user returns the resource without id and metadata.
-func (r *record) user() *User {
-	return &User{
+func (r *record) user() User {
+	return User{
 		Schemas: r.Schemas, ExternalID: r.externalID, UserName: r.userName, Name: r.Name, DisplayName: r.displayName,
 		Emails: r.Emails, Profile: r.Profile, Active: r.active, Enterprise: r.Enterprise,
 	}
 }
 
 // resource returns the User in a row as the response to a request.
-func (u *UserRow) resource(base string, s *selection) (*User, error) {
+func (u *userRow) resource(base string, s *selection) (User, error) {
 	r, err := u.record()
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	out := r.user()
 	out.ID = u.ID
@@ -487,12 +487,12 @@ func (u *UserRow) resource(base string, s *selection) (*User, error) {
 	}
 	tree, err := s.apply(out)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	selected := &plainUser{}
 	if err := readSelected(tree, selected); err != nil {
-		return nil, err
+		return User{}, err
 	}
 	selected.selected = tree
-	return (*User)(selected), nil
+	return User(*selected), nil
 }

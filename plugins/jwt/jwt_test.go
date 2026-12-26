@@ -18,6 +18,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
+	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 const origin = betterauthtest.BaseURL
@@ -76,7 +77,9 @@ func TestSessionTokens(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				keys := only(alg)
-				keys.StorePlaintext = plaintext
+				if plaintext {
+					keys.Storage = secret.Plain
+				}
 				_, srv := start(t, jwt.Config{Keys: keys})
 				browser := srv.SignIn(t)
 				reply := browser.Get(t, "/get-session").Want(t, 200)
@@ -272,7 +275,7 @@ func TestSignEndpoint(t *testing.T) {
 			t.Parallel()
 			p, srv := start(t, jwt.Config{Keys: only(alg)})
 			now := time.Now().Unix()
-			res, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{
+			res, err := p.API.Sign.Call(t.Context(), jwt.SignInput{Payload: map[string]any{
 				"sub": "123", "exp": now + 600, "iat": now, "iss": "https://example.com", "aud": "https://example.com", "custom": "custom",
 			}})
 			if err != nil {
@@ -283,7 +286,7 @@ func TestSignEndpoint(t *testing.T) {
 				t.Errorf("token %+v", v)
 			}
 			// An expired token can be signed as well.
-			if _, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "123", "iat": 1000, "exp": 1000}}); err != nil {
+			if _, err := p.API.Sign.Call(t.Context(), jwt.SignInput{Payload: map[string]any{"sub": "123", "iat": 1000, "exp": 1000}}); err != nil {
 				t.Error(err)
 			}
 			srv.Client().Post(t, "/sign-jwt", map[string]any{"payload": map[string]any{"sub": "123"}}).Want(t, 404)
@@ -292,7 +295,7 @@ func TestSignEndpoint(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
 		p, _ := start(t, jwt.Config{})
-		res, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{
+		res, err := p.API.Sign.Call(t.Context(), jwt.SignInput{
 			Payload:  map[string]any{"sub": "123", "iss": nil},
 			Override: &jwt.OverrideOptions{JWT: &jwt.TokenDefaults{Issuer: "other", Audience: []string{"api"}, ExpiresAt: 5}},
 		})
@@ -322,7 +325,7 @@ func TestVerifyEndpoint(t *testing.T) {
 		valid := token(t, srv.SignIn(t))
 		accepted := func(token string, issuer *string) bool {
 			t.Helper()
-			res, err := p.API.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: token, Issuer: issuer})
+			res, err := p.API.Verify.Call(t.Context(), jwt.VerifyInput{Token: token, Issuer: issuer})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -378,6 +381,7 @@ func TestConfiguration(t *testing.T) {
 		"path without a slash":             {jwt.Config{Keys: jwt.Keys{Path: "jwks"}}, "Keys.Path"},
 		"path that climbs":                 {jwt.Config{Keys: jwt.Keys{Path: "/../jwks"}}, "Keys.Path"},
 		"session cache without its format": {jwt.Config{SignSessionCache: true}, "CacheJWT"},
+		"hashed keys":                      {jwt.Config{Keys: jwt.Keys{Storage: secret.Hashed}}, "must not hash"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -501,7 +505,7 @@ func TestUnknownBaseURL(t *testing.T) {
 		c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	})
 	logs.take()
-	res, err := p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "u1"}})
+	res, err := p.API.Sign.Call(t.Context(), jwt.SignInput{Payload: map[string]any{"sub": "u1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,16 +516,16 @@ func TestUnknownBaseURL(t *testing.T) {
 	if out := logs.take(); !strings.Contains(out, "without an issuer or audience") {
 		t.Errorf("log %q", out)
 	}
-	if res, err := p.API.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: res.Token}); err != nil || res.Payload != nil {
+	if res, err := p.API.Verify.Call(t.Context(), jwt.VerifyInput{Token: res.Token}); err != nil || res.Payload != nil {
 		t.Errorf("%+v, %v", res, err)
 	}
 	logs.take()
 
-	res, err = p.API.SignJWT.Call(t.Context(), jwt.SignJWTInput{Payload: map[string]any{"sub": "u1", "iss": "https://other.example", "aud": "other"}})
+	res, err = p.API.Sign.Call(t.Context(), jwt.SignInput{Payload: map[string]any{"sub": "u1", "iss": "https://other.example", "aud": "other"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := p.API.VerifyJWT.Call(t.Context(), jwt.VerifyJWTInput{Token: res.Token}); err != nil || res.Payload["aud"] != "other" {
+	if res, err := p.API.Verify.Call(t.Context(), jwt.VerifyInput{Token: res.Token}); err != nil || res.Payload["aud"] != "other" {
 		t.Errorf("%+v, %v", res, err)
 	}
 	if out := logs.take(); !strings.Contains(out, "without checking its issuer") {
@@ -604,7 +608,7 @@ func TestAlgorithmComesFromTheKey(t *testing.T) {
 	ed, rsa := storedKey(t, jose.EdDSA), storedKey(t, jose.RS256)
 	ed.key.ID, rsa.key.ID, rsa.key.Algorithm, rsa.key.CreatedAt = "ed-key", "rsa-key", "", time.Unix(0, 0)
 	p, srv := start(t, jwt.Config{
-		Keys: jwt.Keys{StorePlaintext: true, Store: keyring{ed.key, rsa.key}}, SignSessionCache: true,
+		Keys: jwt.Keys{Storage: secret.Plain, Store: keyring{ed.key, rsa.key}}, SignSessionCache: true,
 	}, func(c *betterauth.Config) {
 		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: betterauth.CacheJWT}
 	})

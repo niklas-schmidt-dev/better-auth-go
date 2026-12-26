@@ -49,7 +49,7 @@ func (p *Plugin) newChallengeCookie(r *betterauth.Request) cookie.Cookie {
 }
 
 func (p *Plugin) newTrustCookie(r *betterauth.Request) cookie.Cookie {
-	return r.NewCookie(trustCookie, p.config.TrustDeviceFor)
+	return r.NewCookie(trustCookie, p.config.TrustedDeviceExpiresIn)
 }
 
 // gateKey stores the *gate of a request.
@@ -199,14 +199,31 @@ func (p *Plugin) trusts(ctx context.Context, content, userID string) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	return v.Value == userID && v.ExpiresAt.After(time.Now()), nil
+	if v.Value != userID || !v.ExpiresAt.After(time.Now()) {
+		return false, nil
+	}
+	since, err := p.Auth().Verifications.Get(ctx, distrustedOf(userID))
+	if errors.Is(err, db.ErrNotFound) {
+		return true, nil
+	}
+	return err == nil && v.CreatedAt.After(since.CreatedAt), err
+}
+
+func distrustedOf(userID string) string { return "trust-since-" + userID }
+
+// distrust ends the trust in all devices of a user. The values cannot be found by the
+// user, so another one says from when on they count, for as long as they could live.
+func (p *Plugin) distrust(ctx context.Context, userID string) error {
+	return p.Auth().Verifications.Create(ctx, &betterauth.Verification{
+		Identifier: distrustedOf(userID), Value: userID, ExpiresAt: time.Now().Add(p.config.TrustedDeviceExpiresIn),
+	})
 }
 
 // trust marks the browser as trusted. It reports false if a hook refuses that.
 func (p *Plugin) trust(ctx context.Context, r *betterauth.Request, userID string) (bool, error) {
 	id := "trust-device-" + secret.RandomString(32)
 	err := p.Auth().Verifications.Create(ctx, &betterauth.Verification{
-		Identifier: id, Value: userID, ExpiresAt: time.Now().Add(p.config.TrustDeviceFor),
+		Identifier: id, Value: userID, ExpiresAt: time.Now().Add(p.config.TrustedDeviceExpiresIn),
 	})
 	if errors.Is(err, betterauth.ErrCancelWrite) {
 		return false, nil

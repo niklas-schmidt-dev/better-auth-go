@@ -66,7 +66,7 @@ type Issue struct {
 	claim func(ctx context.Context) error
 }
 
-// TokenResponse is the answer of the token endpoint.
+// TokenResponse holds issued tokens (RFC 6749 §5.1).
 type TokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type"`
@@ -99,21 +99,26 @@ type issuance struct {
 	response     TokenResponse
 }
 
-func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, in *Issue) (*TokenResponse, error) {
+func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, in *Issue) (TokenResponse, error) {
+	if in.User != nil {
+		if err := p.checkUser(ctx, in.User); err != nil {
+			return TokenResponse{}, err
+		}
+	}
 	i := &issuance{Issue: in, p: p, r: r, now: seconds()}
 	if err := i.resolve(ctx); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	idClaims, err := i.extensionIDClaims(ctx)
 	if err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if p.config.ResponseFields != nil {
-		fields, err := p.config.ResponseFields(ctx, &ResponseInput{
+		fields, err := p.config.ResponseFields(ctx, ResponseInput{
 			GrantType: in.grantType, Client: in.Client, User: in.User, Scopes: i.policy.scopes, Code: in.code,
 		})
 		if err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 		i.addToResponse(fields)
 	}
@@ -121,31 +126,31 @@ func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, in *Issue) (*
 	if i.confirmation == nil {
 		b, err := p.bind(ctx, r, i.bindingRequest())
 		if err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 		if err := b.claim(ctx); err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 		i.confirmation = b.confirmation
 	}
 	if err := i.createAccessToken(ctx); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if err := i.createRefreshToken(ctx); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
 	if in.User != nil && slices.Contains(i.policy.scopes, scopeOpenID) {
 		if i.response.IDToken, err = i.idToken(ctx, idClaims); err != nil {
-			return nil, err
+			return TokenResponse{}, err
 		}
 	}
 	i.response.TokenType = i.confirmation.tokenType()
 	i.response.ExpiresAt, i.response.ExpiresIn = i.expires.Unix(), i.expires.Unix()-i.now.Unix()
 	i.response.Scope = strings.Join(i.policy.scopes, " ")
 	if err := i.store(ctx); err != nil {
-		return nil, err
+		return TokenResponse{}, err
 	}
-	return &i.response, nil
+	return i.response, nil
 }
 
 // resolve decides scopes and lifetimes.
@@ -206,8 +211,8 @@ func (i *issuance) bindingRequest() bindingRequest {
 	return b
 }
 
-func (i *issuance) claimsInput() *ClaimsInput {
-	return &ClaimsInput{
+func (i *issuance) claimsInput() ClaimsInput {
+	return ClaimsInput{
 		Client: i.Client, User: i.User, Scopes: i.policy.scopes, Resources: i.Resources, GrantType: i.grantType,
 		SessionID: i.SessionID, ReferenceID: i.ReferenceID,
 	}
@@ -243,12 +248,12 @@ func (i *issuance) addToResponse(fields map[string]any) {
 
 func (i *issuance) createAccessToken(ctx context.Context) error {
 	if !i.jwt {
-		plain, err := generated(ctx, i.p.config.Generate.AccessToken)
+		plain, err := generated(ctx, i.p.config.GenerateAccessToken)
 		if err != nil {
 			return err
 		}
 		i.response.AccessToken = i.p.config.Prefix.AccessToken + plain
-		i.accessToken, err = i.p.StoredToken(ctx, plain, KindAccessToken)
+		i.accessToken, err = i.p.StoredToken(ctx, Token{KindAccessToken, plain})
 		return err
 	}
 	claims, err := i.p.accessTokenClaims(ctx, i.claimsInput(), i.AccessTokenClaims, i.policy.claims)
@@ -290,16 +295,16 @@ func (i *issuance) createRefreshToken(ctx context.Context) error {
 	if !i.refreshable() {
 		return nil
 	}
-	plain, err := generated(ctx, i.p.config.Generate.RefreshToken)
+	plain, err := generated(ctx, i.p.config.GenerateRefreshToken)
 	if err != nil {
 		return err
 	}
-	if i.refreshToken, err = i.p.StoredToken(ctx, plain, KindRefreshToken); err != nil {
+	if i.refreshToken, err = i.p.StoredToken(ctx, Token{KindRefreshToken, plain}); err != nil {
 		return err
 	}
 	outside := plain
 	if f := i.p.config.RefreshFormat; f != nil {
-		if outside, err = f.Encode(ctx, plain, i.refreshSession()); err != nil {
+		if outside, err = f.Encode(ctx, SessionToken{Token: plain, SessionID: i.refreshSession()}); err != nil {
 			return err
 		}
 	}

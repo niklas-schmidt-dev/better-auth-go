@@ -52,25 +52,25 @@ func (p *Plugin) live(ctx context.Context, id string) (*stripeapi.Subscription, 
 }
 
 // cancel sends the customer to the page of the portal that ends a subscription.
-func (p *Plugin) cancel(ctx context.Context, r *betterauth.Request, in *CancelSubscriptionInput) (*RedirectResult, error) {
+func (p *Plugin) cancel(ctx context.Context, r *betterauth.Request, in *CancelSubscriptionInput) (RedirectResult, error) {
 	row, err := p.chosen(ctx, subject(r), in.SubscriptionID)
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	if row == nil || value(row.StripeCustomerID) == "" || value(row.StripeSubscriptionID) == "" {
-		return nil, badRequest(ErrSubscriptionNotFound)
+		return RedirectResult{}, badRequest(ErrSubscriptionNotFound)
 	}
 	sub, err := p.live(ctx, *row.StripeSubscriptionID)
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	if sub == nil {
 		// The webhook has missed the end. Only this copy is wrong, not others of
 		// the same reference.
 		if _, err := p.Auth().DB().Delete[Subscription](ctx, db.Eq("id", row.ID)); err != nil {
-			return nil, err
+			return RedirectResult{}, err
 		}
-		return nil, badRequest(ErrSubscriptionNotFound)
+		return RedirectResult{}, badRequest(ErrSubscriptionNotFound)
 	}
 	page, err := p.client.Post[stripeapi.PortalSession](ctx, stripeapi.Path("billing_portal", "sessions"), stripeapi.Params{
 		"customer": *row.StripeCustomerID, "return_url": absolute(r, in.ReturnURL),
@@ -81,12 +81,12 @@ func (p *Plugin) cancel(ctx context.Context, r *betterauth.Request, in *CancelSu
 	if err != nil {
 		if strings.Contains(err.Error(), "already set to be canceled") && !row.Ending() {
 			if err := p.learnCancellation(ctx, row, sub.ID); err != nil {
-				return nil, err
+				return RedirectResult{}, err
 			}
 		}
-		return nil, refusal(err)
+		return RedirectResult{}, refusal(err)
 	}
-	return &RedirectResult{URL: page.URL, Redirect: !in.DisableRedirect}, nil
+	return RedirectResult{URL: page.URL, Redirect: !in.DisableRedirect}, nil
 }
 
 // learnCancellation stores a cancellation the webhook has missed.
@@ -102,44 +102,48 @@ func (p *Plugin) learnCancellation(ctx context.Context, row *Subscription, id st
 
 // restore withdraws a cancellation or a scheduled change that has not taken
 // effect yet, and returns the subscription as Stripe has it.
-func (p *Plugin) restore(ctx context.Context, r *betterauth.Request, in *RestoreSubscriptionInput) (*stripeapi.Subscription, error) {
+func (p *Plugin) restore(ctx context.Context, r *betterauth.Request, in *RestoreSubscriptionInput) (stripeapi.Subscription, error) {
 	row, err := p.chosen(ctx, subject(r), in.SubscriptionID)
 	if err != nil {
-		return nil, err
+		return stripeapi.Subscription{}, err
 	}
 	switch {
 	case row == nil || value(row.StripeCustomerID) == "":
-		return nil, badRequest(ErrSubscriptionNotFound)
+		return stripeapi.Subscription{}, badRequest(ErrSubscriptionNotFound)
 	case !row.Status.Usable():
-		return nil, badRequest(ErrSubscriptionNotActive)
+		return stripeapi.Subscription{}, badRequest(ErrSubscriptionNotActive)
 	case !row.Ending() && value(row.StripeScheduleID) == "":
-		return nil, badRequest(ErrNoPendingChange)
+		return stripeapi.Subscription{}, badRequest(ErrNoPendingChange)
 	case value(row.StripeSubscriptionID) == "":
-		return nil, badRequest(ErrSubscriptionNotFound)
+		return stripeapi.Subscription{}, badRequest(ErrSubscriptionNotFound)
 	}
 	id := *row.StripeSubscriptionID
 	if schedule := value(row.StripeScheduleID); schedule != "" { // which excludes a cancellation
 		s, err := p.client.Get[stripeapi.SubscriptionSchedule](ctx, stripeapi.Path("subscription_schedules", schedule), nil)
 		if err != nil {
-			return nil, refusal(err)
+			return stripeapi.Subscription{}, refusal(err)
 		}
 		if s.Status == "active" {
 			if err := p.release(ctx, schedule); err != nil {
-				return nil, refusal(err)
+				return stripeapi.Subscription{}, refusal(err)
 			}
 		}
 		if err := p.update(ctx, row, db.Patch{"stripeScheduleId": nil}); err != nil {
-			return nil, err
+			return stripeapi.Subscription{}, err
 		}
-		return p.loadSubscription(ctx, id)
+		current, err := p.loadSubscription(ctx, id)
+		if err != nil {
+			return stripeapi.Subscription{}, err
+		}
+		return *current, nil
 	}
 
 	sub, err := p.live(ctx, id)
 	if err != nil {
-		return nil, err
+		return stripeapi.Subscription{}, err
 	}
 	if sub == nil {
-		return nil, badRequest(ErrSubscriptionNotFound)
+		return stripeapi.Subscription{}, badRequest(ErrSubscriptionNotFound)
 	}
 	params := stripeapi.Params{} // Stripe takes only one of the two
 	if sub.CancelAt != 0 {
@@ -149,9 +153,9 @@ func (p *Plugin) restore(ctx context.Context, r *betterauth.Request, in *Restore
 	}
 	restored, err := p.changeSubscription(ctx, id, params)
 	if err != nil {
-		return nil, refusal(err)
+		return stripeapi.Subscription{}, refusal(err)
 	}
-	return restored, p.update(ctx, row, db.Patch{"cancelAtPeriodEnd": false, "cancelAt": nil, "canceledAt": nil})
+	return *restored, p.update(ctx, row, db.Patch{"cancelAtPeriodEnd": false, "cancelAt": nil, "canceledAt": nil})
 }
 
 // ListActiveSubscriptionsInput says whose subscriptions to list.
@@ -286,13 +290,13 @@ type CreateBillingPortalInput struct {
 	DisableRedirect bool         `json:"disableRedirect,omitzero" default:"false" doc:"Disable redirect after creating billing portal session. Eg: true"`
 }
 
-func (p *Plugin) billingPortal(ctx context.Context, r *betterauth.Request, in *CreateBillingPortalInput) (*RedirectResult, error) {
+func (p *Plugin) billingPortal(ctx context.Context, r *betterauth.Request, in *CreateBillingPortalInput) (RedirectResult, error) {
 	customer, err := p.payer(ctx, subject(r))
 	if err != nil {
-		return nil, err
+		return RedirectResult{}, err
 	}
 	if customer == "" {
-		return nil, ErrCustomerNotFound.WithStatus(http.StatusNotFound)
+		return RedirectResult{}, ErrCustomerNotFound.WithStatus(http.StatusNotFound)
 	}
 	params := stripeapi.Params{"customer": customer, "return_url": absolute(r, in.ReturnURL)}
 	if name, ok := locale(r); ok {
@@ -300,9 +304,9 @@ func (p *Plugin) billingPortal(ctx context.Context, r *betterauth.Request, in *C
 	}
 	page, err := p.client.Post[stripeapi.PortalSession](ctx, stripeapi.Path("billing_portal", "sessions"), params)
 	if err != nil {
-		return nil, ErrPortalNotCreated.WithStatus(http.StatusInternalServerError).Because(err)
+		return RedirectResult{}, ErrPortalNotCreated.WithStatus(http.StatusInternalServerError).Because(err)
 	}
-	return &RedirectResult{URL: page.URL, Redirect: !in.DisableRedirect}, nil
+	return RedirectResult{URL: page.URL, Redirect: !in.DisableRedirect}, nil
 }
 
 // payer returns the customer whose portal a reference may open, or "". For

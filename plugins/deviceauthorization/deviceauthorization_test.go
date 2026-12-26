@@ -214,9 +214,9 @@ func TestClients(t *testing.T) {
 			}
 			return id != "blocked", nil
 		},
-		OnRequest: func(_ context.Context, id, scope string) error {
-			got = append(got, id+":"+scope)
-			if scope == "admin" {
+		OnRequest: func(_ context.Context, req device.CodeRequest) error {
+			got = append(got, req.ClientID+":"+req.Scope)
+			if req.Scope == "admin" {
 				return betterauth.StatusError(403, "no")
 			}
 			return nil
@@ -406,7 +406,7 @@ func TestUserCodes(t *testing.T) {
 			refused(t, r, 400, "invalid_request", device.ErrInvalidUserCode)
 			continue
 		}
-		if got := r.Want(t, 200).Decode[device.VerifyResult](t).UserCode; got != test.typed {
+		if got := r.Want(t, 200).Decode[device.LookupResult](t).UserCode; got != test.typed {
 			t.Errorf("answer for %q is about %q", test.typed, got)
 		}
 		decide(t, phone, "approve", test.typed).Want(t, 200)
@@ -522,7 +522,7 @@ func TestLastLookups(t *testing.T) {
 		if _, err := srv.DB().Update[device.DeviceCode](t.Context(), db.Patch{"userId": "nobody"}, db.Eq("deviceCode", codes.DeviceCode)); err != nil {
 			t.Fatal(err)
 		}
-		refused(t, poll(t, srv.Client(), codes.DeviceCode), 500, "server_error", device.ErrUserNotFound)
+		refused(t, poll(t, srv.Client(), codes.DeviceCode), 500, "server_error", betterauth.ErrUserNotFound)
 		if stored(t, srv, codes.DeviceCode) == nil {
 			t.Error("the code was used up")
 		}
@@ -542,7 +542,7 @@ func TestLastLookups(t *testing.T) {
 		codes := requestCode(t, srv.Client(), nil)
 		approve(t, phone, codes.UserCode)
 		refuse = true
-		refused(t, poll(t, srv.Client(), codes.DeviceCode), 500, "server_error", device.ErrSessionNotCreated)
+		refused(t, poll(t, srv.Client(), codes.DeviceCode), 500, "server_error", betterauth.ErrFailedToCreateSession)
 	})
 	t.Run("an unknown status", func(t *testing.T) {
 		t.Parallel()
@@ -643,9 +643,71 @@ func TestSchema(t *testing.T) {
 	requestCode(t, srv.Client(), nil)
 }
 
+// In Go the reason of a refusal can be told apart.
+func TestCallsFromGo(t *testing.T) {
+	t.Parallel()
+	p, srv := newServer(t, device.Config{Interval: -1})
+	codes, err := p.API.RequestCode.Call(t.Context(), device.CodeInput{ClientID: "tv"})
+	if err != nil || codes.Interval != 0 {
+		t.Fatal(codes, err)
+	}
+	in := device.TokenInput{GrantType: device.GrantType, DeviceCode: codes.DeviceCode, ClientID: "tv"}
+	for range 2 { // there is no interval between two polls
+		if _, err := p.API.Token.Call(t.Context(), in); !errors.Is(err, device.ErrAuthorizationPending) {
+			t.Errorf("error %v", err)
+		}
+	}
+	approve(t, srv.SignIn(t), codes.UserCode)
+	if res, err := p.API.Token.Call(t.Context(), in); err != nil || res.AccessToken == "" {
+		t.Errorf("%+v, %v", res, err)
+	}
+	if _, err := p.API.Token.Call(t.Context(), in); !errors.Is(err, device.ErrInvalidDeviceCode) {
+		t.Errorf("error %v", err)
+	}
+	if _, err := p.API.Lookup.Call(t.Context(), device.LookupInput{UserCode: "unknown"}); !errors.Is(err, device.ErrInvalidUserCode) {
+		t.Errorf("error %v", err)
+	}
+}
+
+func TestRateLimitOption(t *testing.T) {
+	t.Parallel()
+	for want, c := range map[int]device.Config{5: {}, 2: {RateLimit: betterauth.RateLimitRule{Max: 2}}} {
+		p := device.New(c)
+		srv := betterauthtest.New(t, func(c *betterauth.Config) {
+			c.Plugins, c.RateLimit.Enabled = []betterauth.Plugin{p}, betterauth.On
+		})
+		n := 0
+		for n < 10 && lookup(t, srv.Client(), "x").Status != http.StatusTooManyRequests {
+			n++
+		}
+		if n != want {
+			t.Errorf("%d requests allowed, want %d", n, want)
+		}
+	}
+}
+
+// Whoever registers a user with the address of somebody else must not keep a way
+// in when the owner takes over.
+func TestClaimedAddress(t *testing.T) {
+	t.Parallel()
+	_, srv := newServer(t, device.Config{Interval: -1})
+	owner := srv.SignIn(t)
+	codes := requestCode(t, srv.Client(), nil)
+	approve(t, owner, codes.UserCode)
+	user := owner.Get(t, "/get-session").Decode[betterauth.SessionUser](t).User
+	unverified, err := srv.Users.Update(t.Context(), user.ID, db.Patch{"emailVerified": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Users.ClaimEmail(t.Context(), unverified); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "invalid_grant", device.ErrInvalidDeviceCode)
+}
+
 func TestConfiguration(t *testing.T) {
 	t.Parallel()
-	authorize := func(context.Context, *betterauth.Request, *device.CodeInput) (*device.Authorization, error) {
+	authorize := func(context.Context, *device.CodeInput) (*device.Authorization, error) {
 		return nil, nil
 	}
 	for name, test := range map[string]struct {
@@ -680,7 +742,7 @@ func grant() *device.Grant {
 	return &device.Grant{
 		Errors:  map[int]string{401: "Invalid Basic client authentication"},
 		Columns: []*db.Column{{Name: "owner", Kind: db.KindString, Nullable: true}, {Name: "resources", Kind: db.KindStrings, Nullable: true}},
-		AuthorizeRequest: func(_ context.Context, _ *betterauth.Request, in *device.CodeInput) (*device.Authorization, error) {
+		AuthorizeRequest: func(_ context.Context, in *device.CodeInput) (*device.Authorization, error) {
 			if !strings.HasPrefix(in.ClientID, "app-") {
 				return nil, nil
 			}
@@ -690,14 +752,14 @@ func grant() *device.Grant {
 			}
 			return &device.Authorization{ClientID: in.ClientID, Fields: db.Values{"owner": in.ClientID, "resources": []string{resource}}}, nil
 		},
-		CheckSession: func(_ context.Context, _ *betterauth.Request, code *device.DeviceCode) error {
+		CheckSession: func(_ context.Context, code *device.DeviceCode) error {
 			if code.Extra["owner"] == nil {
 				return nil
 			}
 			return &betterauth.Error{Status: 400, Extra: map[string]any{"error": "invalid_grant", "error_description": "wrong endpoint"}}
 		},
-		Describe: func(code *device.DeviceCode) map[string]any {
-			return map[string]any{"resource": code.Extra["resources"], "status": "forged", "user_code": "forged", "client_id": "forged", "scope": "forged"}
+		Describe: func(_ context.Context, code *device.DeviceCode) (map[string]any, error) {
+			return map[string]any{"resource": code.Extra["resources"], "status": "forged", "user_code": "forged", "client_id": "forged", "scope": "forged"}, nil
 		},
 	}
 }
@@ -708,10 +770,10 @@ func TestGrant(t *testing.T) {
 	p, srv := newServer(t, device.Config{
 		Grant: grant(), Interval: time.Nanosecond,
 		ValidateClient: func(_ context.Context, id string) (bool, error) { return id != "radio", nil },
-		OnRequest:      func(context.Context, string, string) error { requests++; return nil },
+		OnRequest:      func(context.Context, device.CodeRequest) error { requests++; return nil },
 	})
 	c, phone := srv.Client(), srv.SignIn(t)
-	if errs := p.API.Code.Describe().Doc.Errors; errs[400] == "" || errs[401] == "" || errs[500] == "" {
+	if errs := p.API.RequestCode.Describe().Doc.Errors; errs[400] == "" || errs[401] == "" || errs[500] == "" {
 		t.Errorf("documented errors %v", errs)
 	}
 

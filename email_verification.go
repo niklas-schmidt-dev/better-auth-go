@@ -75,6 +75,10 @@ type EmailToken struct {
 	// UserID binds the token to its user, so that it is void for a later owner
 	// of the address.
 	UserID string `json:"userId,omitzero"`
+	// Unverified marks a change that was requested before Email was verified. Once it
+	// is, the link needs a session of the user: the owner of the address may have
+	// taken the account over from whoever asked for the change.
+	Unverified bool `json:"unverified,omitzero"`
 }
 
 // SignEmailToken creates a token for /verify-email. It is valid for
@@ -306,6 +310,14 @@ func (a *Auth) redeemEmailChange(ctx context.Context, r *Request, token EmailTok
 	if current != nil && current.User.ID != user.ID {
 		return VerifyEmailResult{}, refuseToken(ErrInvalidUser)
 	}
+	if token.Unverified && user.EmailVerified {
+		if current, err = r.AuthenticateStored(ctx); err != nil {
+			return VerifyEmailResult{}, err
+		}
+		if current == nil {
+			return VerifyEmailResult{}, refuseToken(ErrInvalidToken)
+		}
+	}
 
 	if token.Purpose == ConfirmEmailChange {
 		return VerifyEmailResult{Status: true}, a.sendEmailChange(ctx, r, user, token.NewEmail, callbackURL)
@@ -351,7 +363,7 @@ func (a *Auth) sendEmailChange(ctx context.Context, r *Request, user *User, newE
 	if send == nil {
 		return nil
 	}
-	token, err := a.SignEmailToken(EmailToken{Email: user.Email, NewEmail: newEmail, Purpose: ProveNewEmail, UserID: user.ID})
+	token, err := a.SignEmailToken(EmailToken{Email: user.Email, NewEmail: newEmail, Purpose: ProveNewEmail, UserID: user.ID, Unverified: !user.EmailVerified})
 	if err != nil {
 		return err
 	}

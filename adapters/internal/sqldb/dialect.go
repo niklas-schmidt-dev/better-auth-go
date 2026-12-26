@@ -129,6 +129,8 @@ const (
 	Conflict
 	// Busy means that a lock was not granted, and nothing happened.
 	Busy
+	// NoTable means that a table does not exist.
+	NoTable
 	// Fatal is a permanent error that can end a transaction on the server.
 	Fatal
 )

@@ -15,7 +15,7 @@ import (
 func TestClassify(t *testing.T) {
 	t.Parallel()
 	for number, want := range map[int32]sqldb.Class{
-		2601: sqldb.Unique, 2627: sqldb.Unique, 1205: sqldb.Conflict, 3960: sqldb.Conflict, 1222: sqldb.Busy,
+		2601: sqldb.Unique, 2627: sqldb.Unique, 1205: sqldb.Conflict, 3960: sqldb.Conflict, 1222: sqldb.Busy, 208: sqldb.NoTable,
 		547: sqldb.Permanent, 2628: sqldb.Permanent,
 	} {
 		if got := (dialect{}).Classify(fmt.Errorf("insert: %w", mssql.Error{Number: number})); got != want {

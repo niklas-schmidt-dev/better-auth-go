@@ -15,6 +15,9 @@
 // Options for signing in name no user unless one is signed in, so that the
 // browser can offer all passkeys of the site, also in the autofill of a form
 // field.
+//
+// Passkeys are removed when the owner of an address takes over an account that
+// somebody else may have registered, see betterauth.Users.ClaimEmail.
 package passkey
 
 import (
@@ -51,9 +54,9 @@ type Config struct {
 	Registration   Registration
 	Authentication Authentication
 
-	// ChallengeCookie names the cookie that ties a challenge to the browser. The
-	// default is "better-auth-passkey".
-	ChallengeCookie string
+	// CookieName is that of the cookie that ties a challenge to the browser, after
+	// the prefix of all cookies. The default is "better-auth-passkey".
+	CookieName string
 	// Table renames the table passkey and its columns or adds some.
 	Table db.TableOptions
 }
@@ -114,7 +117,7 @@ type Registration struct {
 	// the passkey is stored. It may create the user, or label the passkey with
 	// [AuthenticatorName]. It runs in the transaction that stores the passkey,
 	// and may run again if that conflicts with another one.
-	AfterVerify func(ctx context.Context, v *VerifiedRegistration) (Assignment, error)
+	AfterVerify func(ctx context.Context, v VerifiedRegistration) (Assignment, error)
 
 	// Extensions are sent with the options. ExtensionsFunc replaces them.
 	Extensions     Extensions
@@ -136,7 +139,7 @@ type VerifiedRegistration struct {
 	// passed to the options.
 	User    User
 	Context string
-	// Passkey is what will be stored. Changing it has no effect.
+	// Passkey is what will be stored.
 	Passkey Passkey
 	// UserVerified is set if the authenticator has checked a PIN or biometrics.
 	UserVerified bool
@@ -160,7 +163,7 @@ type Assignment struct {
 type Authentication struct {
 	// AfterVerify runs when the response of the authenticator is valid and before
 	// the session is created. An error refuses the sign-in.
-	AfterVerify func(ctx context.Context, v *VerifiedAuthentication) error
+	AfterVerify func(ctx context.Context, v VerifiedAuthentication) error
 
 	// Extensions are sent with the options. ExtensionsFunc replaces them.
 	Extensions     Extensions
@@ -206,34 +209,27 @@ type Passkey struct {
 // TableKey implements db.Model.
 func (Passkey) TableKey() string { return "passkey" }
 
-// The error codes of the plugin. Those from ErrPreviouslyRegistered to ErrUnknown
-// only occur in the JavaScript client.
+// The error codes of the plugin.
 var (
-	ErrOriginNotConfigured  = betterauth.NewError("ORIGIN_NOT_CONFIGURED", "Passkey origin is not configured. Set the `origin` option of the passkey plugin or configure `baseURL`.")
-	ErrChallengeNotFound    = betterauth.NewError("CHALLENGE_NOT_FOUND", "Challenge not found")
-	ErrNotAllowed           = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_REGISTER_THIS_PASSKEY", "You are not allowed to register this passkey")
-	ErrRegistrationFailed   = betterauth.NewError("FAILED_TO_VERIFY_REGISTRATION", "Failed to verify registration")
-	ErrNotFound             = betterauth.NewError("PASSKEY_NOT_FOUND", "Passkey not found")
-	ErrAuthenticationFailed = betterauth.NewError("AUTHENTICATION_FAILED", "Authentication failed")
-	ErrNoSession            = betterauth.NewError("UNABLE_TO_CREATE_SESSION", "Unable to create session")
-	ErrUserNotFound         = betterauth.NewError("USER_NOT_FOUND", "User not found")
-	ErrUpdateFailed         = betterauth.NewError("FAILED_TO_UPDATE_PASSKEY", "Failed to update passkey")
-	ErrSessionRequired      = betterauth.NewError("SESSION_REQUIRED", "Passkey registration requires an authenticated session")
-	ErrResolveUserRequired  = betterauth.NewError("RESOLVE_USER_REQUIRED", "Passkey registration requires either an authenticated session or a resolveUser callback when requireSession is false")
-	ErrResolvedUserInvalid  = betterauth.NewError("RESOLVED_USER_INVALID", "Resolved user is invalid")
-
-	ErrPreviouslyRegistered    = betterauth.NewError("PREVIOUSLY_REGISTERED", "Previously registered")
-	ErrRegistrationCancelled   = betterauth.NewError("REGISTRATION_CANCELLED", "Registration cancelled")
-	ErrAuthenticationCancelled = betterauth.NewError("AUTH_CANCELLED", "Auth cancelled")
-	ErrUnknown                 = betterauth.NewError("UNKNOWN_ERROR", "Unknown error")
+	ErrOriginNotConfigured   = betterauth.NewError("ORIGIN_NOT_CONFIGURED", "Passkey origin is not configured. Set the `origin` option of the passkey plugin or configure `baseURL`.")
+	ErrChallengeNotFound     = betterauth.NewError("CHALLENGE_NOT_FOUND", "Challenge not found")
+	ErrNotAllowed            = betterauth.NewError("YOU_ARE_NOT_ALLOWED_TO_REGISTER_THIS_PASSKEY", "You are not allowed to register this passkey")
+	ErrRegistrationFailed    = betterauth.NewError("FAILED_TO_VERIFY_REGISTRATION", "Failed to verify registration")
+	ErrNotFound              = betterauth.NewError("PASSKEY_NOT_FOUND", "Passkey not found")
+	ErrAuthenticationFailed  = betterauth.NewError("AUTHENTICATION_FAILED", "Authentication failed")
+	ErrFailedToCreateSession = betterauth.NewError("UNABLE_TO_CREATE_SESSION", "Unable to create session")
+	ErrUpdateFailed          = betterauth.NewError("FAILED_TO_UPDATE_PASSKEY", "Failed to update passkey")
+	ErrSessionRequired       = betterauth.NewError("SESSION_REQUIRED", "Passkey registration requires an authenticated session")
+	ErrResolveUserRequired   = betterauth.NewError("RESOLVE_USER_REQUIRED", "Passkey registration requires either an authenticated session or a resolveUser callback when requireSession is false")
+	ErrResolvedUserInvalid   = betterauth.NewError("RESOLVED_USER_INVALID", "Resolved user is invalid")
 )
 
 // API holds the endpoints of the plugin.
 type API struct {
-	RegistrationOptions   *betterauth.Endpoint[RegistrationOptionsInput, *CreationOptions]
-	VerifyRegistration    *betterauth.Endpoint[VerifyRegistrationInput, *RegistrationResult]
-	AuthenticationOptions *betterauth.Endpoint[betterauth.None, *RequestOptions]
-	VerifyAuthentication  *betterauth.Endpoint[VerifyAuthenticationInput, *betterauth.GetSessionResult]
+	RegistrationOptions   *betterauth.Endpoint[RegistrationOptionsInput, CreationOptions]
+	VerifyRegistration    *betterauth.Endpoint[VerifyRegistrationInput, RegistrationResult]
+	AuthenticationOptions *betterauth.Endpoint[betterauth.None, RequestOptions]
+	VerifyAuthentication  *betterauth.Endpoint[VerifyAuthenticationInput, betterauth.GetSessionResult]
 	// List, Delete and Update are about the passkeys of the signed-in user.
 	List   *betterauth.Endpoint[betterauth.None, []Passkey]
 	Delete *betterauth.Endpoint[DeleteInput, betterauth.StatusResult]
@@ -256,7 +252,7 @@ type Plugin struct {
 // New returns the plugin, which belongs to one server. Mistakes in the
 // configuration are reported by betterauth.New.
 func New(c Config) *Plugin {
-	c.ChallengeCookie = cmp.Or(c.ChallengeCookie, "better-auth-passkey")
+	c.CookieName = cmp.Or(c.CookieName, "better-auth-passkey")
 	c.Selection.ResidentKey = cmp.Or(c.Selection.ResidentKey, Preferred)
 	c.Selection.UserVerification = cmp.Or(c.Selection.UserVerification, Preferred)
 	p := &Plugin{config: c}
@@ -281,9 +277,19 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.Tables(db.TableOf[Passkey]())
 	reg.TableOptions(Passkey{}.TableKey(), c.Table)
 	reg.Errors(ErrOriginNotConfigured, ErrChallengeNotFound, ErrNotAllowed, ErrRegistrationFailed, ErrNotFound,
-		ErrAuthenticationFailed, ErrNoSession, ErrUserNotFound, ErrUpdateFailed, ErrSessionRequired, ErrResolveUserRequired,
-		ErrResolvedUserInvalid, ErrPreviouslyRegistered, ErrRegistrationCancelled, ErrAuthenticationCancelled, ErrUnknown)
+		ErrAuthenticationFailed, ErrFailedToCreateSession, betterauth.ErrUserNotFound, ErrUpdateFailed, ErrSessionRequired, ErrResolveUserRequired,
+		ErrResolvedUserInvalid,
+		// These only occur in the JavaScript client.
+		betterauth.NewError("PREVIOUSLY_REGISTERED", "Previously registered"), betterauth.NewError("REGISTRATION_CANCELLED", "Registration cancelled"),
+		betterauth.NewError("AUTH_CANCELLED", "Auth cancelled"), betterauth.NewError("UNKNOWN_ERROR", "Unknown error"))
 	reg.DatabaseHooks(betterauth.DatabaseHooks{User: betterauth.Hooks[betterauth.User]{AfterDelete: p.forgetUser}})
+	reg.OnClaim(func(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
+		user, err := u.Load(ctx)
+		if err != nil {
+			return err
+		}
+		return p.forgetUser(ctx, user)
+	})
 	reg.OnInit(func(context.Context) (err error) {
 		p.extra, err = p.Auth().DB().ExtraColumns[Passkey]()
 		return err
@@ -398,7 +404,7 @@ func owned(ctx context.Context, r *betterauth.Request, id string, forbidden *bet
 	return pk, err
 }
 
-// DeleteInput is the input of API.Delete.
+// DeleteInput is the input of [API.Delete].
 type DeleteInput struct {
 	ID string `json:"id" doc:"The ID of the passkey to delete. Eg: \"some-passkey-id\""`
 }
@@ -412,13 +418,13 @@ func (p *Plugin) delete(ctx context.Context, r *betterauth.Request, in *DeleteIn
 	return betterauth.StatusResult{Status: err == nil}, err
 }
 
-// UpdateInput is the input of API.Update.
+// UpdateInput is the input of [API.Update].
 type UpdateInput struct {
 	ID   string `json:"id" doc:"The ID of the passkey which will be updated. Eg: \"passkey-id\""`
 	Name string `json:"name" check:"trim,min=1" doc:"The new name which the passkey will be updated to. Eg: \"my-new-passkey-name\""`
 }
 
-// UpdateResult is the output of API.Update.
+// UpdateResult is the output of [API.Update].
 type UpdateResult struct {
 	Passkey *Passkey `json:"passkey"`
 }

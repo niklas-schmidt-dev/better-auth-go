@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -21,17 +22,17 @@ func Discord(c DiscordConfig) oauth.Provider {
 	return build(c.Config, spec{
 		id:   "discord",
 		name: "Discord",
-		endpoints: Endpoints{
-			Authorization: "https://discord.com/api/oauth2/authorize",
-			Token:         "https://discord.com/api/oauth2/token",
-			UserInfo:      "https://discord.com/api/users/@me",
+		endpoints: oauth.Endpoints{
+			AuthorizationURL: "https://discord.com/api/oauth2/authorize",
+			TokenURL:         "https://discord.com/api/oauth2/token",
+			UserInfoURL:      "https://discord.com/api/users/@me",
 		},
 		scopes:    []string{"identify", "email"},
 		features:  prompt | requestScopesFirst,
 		authorize: oauth.AuthorizationOptions{Prompt: "none"},
 		prepare: func(req *oauth.AuthorizationRequest, opts *oauth.AuthorizationOptions) {
 			if c.Permissions != "" && slices.Contains(req.Scopes, "bot") {
-				opts.Defaults = oauth.NewParams("permissions", c.Permissions)
+				opts.Defaults = netx.Params("permissions", c.Permissions)
 			}
 		},
 		subject: id("id"),

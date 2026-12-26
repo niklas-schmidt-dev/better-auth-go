@@ -1,11 +1,16 @@
 package scim
 
 import (
+	"context"
+	"errors"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 
+	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
@@ -29,12 +34,53 @@ type ListInput struct {
 	// emails[type eq "work"].value of a User and id, externalId and displayName
 	// of a Group.
 	Filter string `query:"filter" check:"optional"`
-	// StartIndex is the position of the first resource, from 1. Count limits
-	// their number, 100 at most and by default. Both are an int, or a string that
-	// holds one.
-	StartIndex any `query:"startIndex" check:"optional,type=string|number"`
-	Count      any `query:"count" check:"optional,type=string|number"`
+	// StartIndex is the position of the first resource, from 1.
+	StartIndex Integer `query:"startIndex" check:"optional,type=string|number"`
+	// Count limits the number of resources, 100 at most and by default. With 0 the
+	// answer only has their total.
+	Count *Integer `query:"count" check:"type=string|number"`
 	Selection
+}
+
+// Integer is a whole number in a query.
+type Integer int
+
+// UnmarshalValue implements bind.Unmarshaler.
+func (n *Integer) UnmarshalValue(v any) error {
+	f := math.NaN()
+	switch v := v.(type) {
+	case float64:
+		f = v
+	case string:
+		if v = js.TrimSpace(v); digits.MatchString(v) {
+			f = js.ParseNumber(v)
+		}
+	}
+	if f != math.Trunc(f) || math.Abs(f) > 1<<53-1 {
+		return errNoInteger
+	}
+	*n = Integer(f)
+	return nil
+}
+
+var errNoInteger = errors.New("must be an integer")
+
+// invalidList answers a query with a number that is none in the way of the
+// protocol. Only a directory that may list learns about it, which the middleware
+// checks. Mistakes in the form of the query come first.
+func invalidList(use []betterauth.Middleware) func(context.Context, *betterauth.Request, *bind.Error) error {
+	return func(ctx context.Context, r *betterauth.Request, err *bind.Error) error {
+		form := slices.DeleteFunc(slices.Clone(err.Issues), func(i bind.Issue) bool { return i.Message == errNoInteger.Error() })
+		if len(form) > 0 {
+			return betterauth.ErrValidationError.WithStatus(http.StatusBadRequest).WithMessage((&bind.Error{In: err.In, Issues: form}).Error())
+		}
+		for _, m := range use {
+			if err := m(ctx, r); err != nil {
+				return err
+			}
+		}
+		return invalid(InvalidValue, err.Issues[0].Path.Field()+" "+errNoInteger.Error())
+	}
 }
 
 // List is one page of resources.
@@ -46,8 +92,8 @@ type List[T any] struct {
 	Resources    []T      `json:"Resources"`
 }
 
-func newList[T any](resources []T, total, start int) *List[T] {
-	return &List[T]{
+func newList[T any](resources []T, total, start int) List[T] {
+	return List[T]{
 		Schemas: []string{listSchema}, TotalResults: total, StartIndex: start,
 		ItemsPerPage: len(resources), Resources: resources,
 	}
@@ -61,19 +107,15 @@ type listQuery struct {
 }
 
 func (r *resource) parseList(connection string, in *ListInput) (*listQuery, error) {
-	start, err := integer("startIndex", in.StartIndex, 1)
-	if err != nil {
-		return nil, err
-	}
-	count, err := integer("count", in.Count, maxPageSize)
-	if err != nil {
-		return nil, err
+	count := maxPageSize
+	if in.Count != nil {
+		count = int(*in.Count)
 	}
 	conditions, err := r.parseFilter(in.Filter)
 	if err != nil {
 		return nil, err
 	}
-	q := &listQuery{start: max(start, 1), count: min(max(count, 0), maxPageSize)}
+	q := &listQuery{start: max(int(in.StartIndex), 1), count: min(max(count, 0), maxPageSize)}
 	q.where = []db.Query{db.Eq("connectionId", connection)}
 	for _, c := range conditions {
 		q.where = append(q.where, r.lookups[c.attribute](connection, c.value))
@@ -88,24 +130,6 @@ func (q *listQuery) page() []db.Query {
 }
 
 var digits = regexp.MustCompile(`^-?[0-9]+$`)
-
-func integer(name string, v any, missing int) (int, error) {
-	n := math.NaN()
-	switch v := v.(type) {
-	case nil:
-		return missing, nil
-	case float64:
-		n = v
-	case string:
-		if v = js.TrimSpace(v); digits.MatchString(v) {
-			n = js.ParseNumber(v)
-		}
-	}
-	if n != math.Trunc(n) || math.Abs(n) > 1<<53-1 {
-		return 0, invalid(InvalidValue, name+" must be an integer")
-	}
-	return int(n), nil
-}
 
 // selection is a checked Selection. The nil value selects everything.
 type selection struct {
