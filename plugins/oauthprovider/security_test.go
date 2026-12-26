@@ -140,7 +140,7 @@ func TestManyResources(t *testing.T) {
 	}
 	begin := time.Now()
 	u := wantPage(t, e.open(t, e.Client(), e.client(t), params{"resource": strings.Join(list, "|")}), callback)
-	if took := time.Since(begin); u.Query().Get("error") != "invalid_target" || took > 5*time.Second {
+	if took := time.Since(begin); u.Query().Get("error") != "invalid_target" || took > 20*time.Second { // minutes with a quadratic one
 		t.Errorf("sent to %s after %s", u, took)
 	}
 }

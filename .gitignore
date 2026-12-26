@@ -3,6 +3,7 @@ node_modules/
 *.out
 *.prof
 /dist/
+examples/*/web/dist/
 /bin/
 .env*
 .DS_Store
