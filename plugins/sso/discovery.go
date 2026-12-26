@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -171,7 +172,7 @@ func (p *Plugin) fetchDiscovery(ctx context.Context, url string, trusts func(str
 	case len(strings.TrimSpace(string(res.Body))) == 0:
 		return nil, &DiscoveryError{Code: DiscoveryInvalidJSON, Message: "Discovery endpoint returned an empty response"}
 	}
-	doc, err := jsonx.Decode(res.Body)
+	doc, err := jsonx.Decode(bytes.TrimPrefix(res.Body, []byte("\ufeff")))
 	if err != nil {
 		return nil, &DiscoveryError{Code: DiscoveryInvalidJSON, Message: "Discovery endpoint returned invalid JSON", Err: err}
 	}

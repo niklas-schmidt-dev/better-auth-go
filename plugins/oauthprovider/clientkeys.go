@@ -1,6 +1,7 @@
 package oauthprovider
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -353,6 +354,7 @@ func fetchKeys(ctx context.Context, client *http.Client, uri string) (*jose.KeyS
 	if len(body) > keysMaxBytes {
 		return nil, &fetchError{failedForGood, errors.New("JWKS response exceeds 64 KiB")}
 	}
+	body = bytes.TrimPrefix(body, []byte("\ufeff"))
 	tree, err := jsonx.Decode(body)
 	if err == nil {
 		err = CheckClientKeys(tree)

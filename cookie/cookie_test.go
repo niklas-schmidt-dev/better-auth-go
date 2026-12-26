@@ -388,6 +388,21 @@ func TestExpireChunks(t *testing.T) {
 	}
 }
 
+func TestValues(t *testing.T) {
+	t.Parallel()
+	j := Parse(`a=1; b="2"; a=3; c=%20x; =4; d; e=; b=5; ,f=%zz; g=ü`)
+	got := j.Values(func(name string) bool { return name != "c" })
+	for _, name := range []string{"a", "b", "c", "", "d", "e", ",f", "g"} {
+		value, ok := got[name]
+		if want := j.Get(name); name != "c" && value != want {
+			t.Errorf("%q = %q, Get returns %q", name, value, want)
+		}
+		if ok != (name != "c" && name != "d") {
+			t.Errorf("%q is there: %t", name, ok)
+		}
+	}
+}
+
 func TestGetChunked(t *testing.T) {
 	t.Parallel()
 	for _, v := range readVectors(t).Joined {

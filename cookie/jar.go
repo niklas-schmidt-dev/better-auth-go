@@ -35,20 +35,45 @@ func trimSpace(s string) string { return strings.Trim(s, " \t\n\v\f\r") }
 // It searches the header: a request asks for few cookies, and a browser may send
 // many large ones that belong to other applications.
 func (j Jar) Get(name string) string {
-	for rest := j.header; rest != ""; {
-		var part string
-		part, rest, _ = strings.Cut(rest, ";")
-		key, value, ok := strings.Cut(part, "=")
-		if !ok || trimSpace(key) != name {
-			continue
+	for key, value := range j.loose() {
+		if key == name {
+			return looseValue(value)
 		}
-		value = trimSpace(value)
-		if strings.HasPrefix(value, `"`) {
-			value = value[1:max(len(value)-1, 1)]
-		}
-		return decodeComponent(value)
 	}
 	return ""
+}
+
+// Values returns what Get returns for all names that keep accepts. It reads the
+// header once, for those who need many of its cookies.
+func (j Jar) Values(keep func(name string) bool) map[string]string {
+	values := map[string]string{}
+	for name, value := range j.loose() {
+		if _, known := values[name]; !known && keep(name) {
+			values[name] = looseValue(value)
+		}
+	}
+	return values
+}
+
+// loose yields the names and values in the header as they are, valid or not.
+func (j Jar) loose() iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		for rest := j.header; rest != ""; {
+			var part string
+			part, rest, _ = strings.Cut(rest, ";")
+			if name, value, ok := strings.Cut(part, "="); ok && !yield(trimSpace(name), value) {
+				return
+			}
+		}
+	}
+}
+
+func looseValue(value string) string {
+	value = trimSpace(value)
+	if strings.HasPrefix(value, `"`) {
+		value = value[1:max(len(value)-1, 1)]
+	}
+	return decodeComponent(value)
 }
 
 // GetSigned returns the value of a signed cookie if its signature is valid.

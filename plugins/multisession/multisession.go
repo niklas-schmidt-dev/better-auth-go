@@ -110,7 +110,7 @@ type held struct{ cookie, token string }
 // It does not ask the request for one cookie after the other, which would search
 // the header each time, and a client can send thousands.
 func cookies(r *betterauth.Request) (sessions []held, total int) {
-	values := signedValues(r.Header.Values("Cookie"))
+	values := r.Cookies().Values(func(name string) bool { return strings.Contains(name, infix) })
 	for name := range r.Cookies().All() {
 		if !strings.Contains(name, infix) {
 			continue
@@ -121,22 +121,6 @@ func cookies(r *betterauth.Request) (sessions []held, total int) {
 		}
 	}
 	return sessions, total
-}
-
-// signedValues returns the cookies of the plugin as [betterauth.Request.Cookie]
-// reads them: the first one with a name counts.
-func signedValues(headers []string) map[string]string {
-	values := map[string]string{}
-	for _, header := range headers {
-		for part := range strings.SplitSeq(header, ";") {
-			name, _, _ := strings.Cut(part, "=")
-			name = strings.Trim(name, " \t\n\v\f\r")
-			if _, known := values[name]; !known && strings.Contains(name, infix) {
-				values[name] = cookie.Parse(part).Get(name)
-			}
-		}
-	}
-	return values
 }
 
 // tokens returns each token once.
