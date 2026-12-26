@@ -110,16 +110,20 @@ type Endpoints struct {
 	KeysURL string
 	// EndSessionURL is where a user signs out at the provider.
 	EndSessionURL string
+	// PushedAuthorizationURL receives authorization requests from the server, see
+	// [Client.Push].
+	PushedAuthorizationURL string
 }
 
 // Or returns e with its empty fields filled from fallback.
 func (e Endpoints) Or(fallback Endpoints) Endpoints {
 	return Endpoints{
-		AuthorizationURL: cmp.Or(e.AuthorizationURL, fallback.AuthorizationURL),
-		TokenURL:         cmp.Or(e.TokenURL, fallback.TokenURL),
-		UserInfoURL:      cmp.Or(e.UserInfoURL, fallback.UserInfoURL),
-		KeysURL:          cmp.Or(e.KeysURL, fallback.KeysURL),
-		EndSessionURL:    cmp.Or(e.EndSessionURL, fallback.EndSessionURL),
+		AuthorizationURL:       cmp.Or(e.AuthorizationURL, fallback.AuthorizationURL),
+		TokenURL:               cmp.Or(e.TokenURL, fallback.TokenURL),
+		UserInfoURL:            cmp.Or(e.UserInfoURL, fallback.UserInfoURL),
+		KeysURL:                cmp.Or(e.KeysURL, fallback.KeysURL),
+		EndSessionURL:          cmp.Or(e.EndSessionURL, fallback.EndSessionURL),
+		PushedAuthorizationURL: cmp.Or(e.PushedAuthorizationURL, fallback.PushedAuthorizationURL),
 	}
 }
 

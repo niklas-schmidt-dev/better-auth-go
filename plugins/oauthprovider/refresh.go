@@ -1,8 +1,10 @@
 package oauthprovider
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -31,11 +33,7 @@ func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *To
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	plain, err := p.decodeRefreshToken(ctx, *in.RefreshToken)
-	if err != nil {
-		return TokenResponse{}, err
-	}
-	token, err := p.findRefreshToken(ctx, plain)
+	token, err := p.findRefreshToken(ctx, *in.RefreshToken)
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -77,7 +75,8 @@ func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *To
 	}
 	issue := &Issue{
 		Client: client, Scopes: scopes, Resources: resources, ReferenceID: text(token.ReferenceID), SessionID: sessionID,
-		UserInfoClaims: token.UserInfo, grantType: oauth.GrantRefreshToken, codeID: text(token.CodeID), parent: token,
+		UserInfoClaims: token.UserInfo, AuthContext: AuthContext{ACR: text(token.ACR), AMR: token.AMR},
+		grantType: oauth.GrantRefreshToken, codeID: text(token.CodeID), parent: token,
 	}
 	if token.AuthTime != nil {
 		issue.AuthTime = *token.AuthTime
@@ -90,14 +89,30 @@ func (p *Plugin) refreshGrant(ctx context.Context, r *betterauth.Request, in *To
 	} else if err != nil {
 		return TokenResponse{}, err
 	}
-	return p.issue(ctx, r, issue)
+	res, err := p.issue(ctx, r, issue)
+	rotated, ok := errors.AsType[*rotatedError](err)
+	if !ok {
+		return res, err
+	}
+	// Another request with the same token was faster. The proof of this one is verified
+	// already, and may be too old by now.
+	latest, err := p.Auth().DB().First[RefreshToken](ctx, db.Eq("id", token.ID))
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return TokenResponse{}, err
+	}
+	if err == nil && latest.replayable() {
+		if res, err := p.awaitReplay(ctx, latest, rotated.request); res != nil || err != nil {
+			return *cmp.Or(res, &TokenResponse{}), err
+		}
+	}
+	return TokenResponse{}, refused
 }
 
 // reused answers a refresh token that was used before. Within the reuse interval
 // the same request gets the same answer. Otherwise either the client or a thief
-// has an old token, so all grants of the user to the client end (RFC 9700
-// §4.14.2). A bound token does that only together with its key: without it
-// anybody who sees the token could sign the user out.
+// has an old token, so the grant ends (RFC 9700 §4.14.2). A bound token does that
+// only together with its key: without it anybody who sees the token could sign the
+// user out.
 func (p *Plugin) reused(ctx context.Context, r *betterauth.Request, in *Issue) (TokenResponse, error) {
 	refused, token := badRequest(codeInvalidGrant, "invalid refresh token"), in.parent
 	b := bindingRequest{client: in.Client, refresh: token.Confirmation.thumbprint()}
@@ -116,51 +131,31 @@ func (p *Plugin) reused(ctx context.Context, r *betterauth.Request, in *Issue) (
 			return TokenResponse{}, err
 		}
 		b.required = policy.dpopRequired
-		proof, err := p.claimedBinding(ctx, r, b)
+		confirmation, err := p.bindToProof(ctx, r, b)
 		if err != nil {
 			return TokenResponse{}, err
 		}
-		if res := p.replay(ctx, token, newReplayRequest(policy.scopes, in.Resources, proof.confirmation)); res != nil {
-			return *res, nil
+		if res, err := p.awaitReplay(ctx, token, newReplayRequest(policy.scopes, in.Resources, confirmation)); res != nil || err != nil {
+			return *cmp.Or(res, &TokenResponse{}), err
 		}
 		return TokenResponse{}, refused
 	}
-	if _, err := p.claimedBinding(ctx, r, b); err != nil {
+	// Without the policy of the resources, which may have changed.
+	if _, err := p.bindToProof(ctx, r, b); err != nil {
 		return TokenResponse{}, err
 	}
-	if err := p.endGrants(ctx, in.Client.ClientID, token.UserID); err != nil {
+	if err := p.endGrant(ctx, token, true); err != nil {
 		return TokenResponse{}, err
 	}
 	return TokenResponse{}, refused
 }
 
-func (p *Plugin) claimedBinding(ctx context.Context, r *betterauth.Request, req bindingRequest) (*binding, error) {
-	b, err := p.bind(ctx, r, req)
-	if err != nil {
-		return nil, err
-	}
-	return b, b.claim(ctx)
-}
-
-// decodeRefreshToken undoes prefix and format.
-func (p *Plugin) decodeRefreshToken(ctx context.Context, token string) (string, error) {
-	plain, ok := strings.CutPrefix(token, p.config.Prefix.RefreshToken)
-	if !ok {
-		return "", badRequest(codeInvalidToken, "refresh token not found")
-	}
-	if p.config.RefreshFormat == nil {
-		return plain, nil
-	}
-	plain, err := p.config.RefreshFormat.Decode(ctx, plain)
-	if err != nil && isForeign(err) {
-		return "", badRequest(codeInvalidToken, "refresh token not found").Because(err)
-	}
-	return plain, err
-}
-
 // isForeign reports whether a decoder has rejected the token itself, as opposed
 // to a failure such as keys that cannot be loaded.
 func isForeign(err error) bool {
+	if e, ok := errors.AsType[*betterauth.Error](err); ok {
+		return e.Status == http.StatusBadRequest
+	}
 	return errors.Is(err, ErrForeignToken) || isInvalidJWT(err) || errors.Is(err, jose.ErrExpired) || errors.Is(err, jose.ErrDecrypt)
 }
 
@@ -172,17 +167,30 @@ func isInvalidJWT(err error) bool {
 	}, func(target error) bool { return errors.Is(err, target) })
 }
 
-// findRefreshToken returns nil for an unknown token.
-func (p *Plugin) findRefreshToken(ctx context.Context, plain string) (*RefreshToken, error) {
+// findRefreshToken returns nil for anything that is no refresh token of this server.
+func (p *Plugin) findRefreshToken(ctx context.Context, token string) (*RefreshToken, error) {
+	plain, ok := strings.CutPrefix(token, p.config.Prefix.RefreshToken)
+	if !ok {
+		return nil, nil
+	}
+	if f := p.config.RefreshFormat; f != nil {
+		var err error
+		if plain, err = f.Decode(ctx, plain); err != nil {
+			if isForeign(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+	}
 	stored, err := p.StoredToken(ctx, Token{KindRefreshToken, plain})
 	if err != nil {
 		return nil, err
 	}
-	token, err := p.Auth().DB().First[RefreshToken](ctx, db.Eq("token", stored))
+	t, err := p.Auth().DB().First[RefreshToken](ctx, db.Eq("token", stored))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, nil
 	}
-	return token, err
+	return t, err
 }
 
 // liveSession returns the id if the session exists and has not expired.
@@ -205,71 +213,6 @@ func (p *Plugin) liveSession(ctx context.Context, id string) (string, error) {
 func (p *Plugin) refreshSession(ctx context.Context, t *RefreshToken) (id string, ended bool, err error) {
 	id, err = p.liveSession(ctx, text(t.SessionID))
 	return id, err == nil && id == "" && t.sessionBound(t.Scopes), err
-}
-
-// endGrants deletes all refresh tokens of a user for a client and the access
-// tokens issued with them. It repeats until nothing is left, because a rotation
-// that is under way may add a token after the first round.
-func (p *Plugin) endGrants(ctx context.Context, clientID, userID string) error {
-	return p.deleteTokens(ctx, db.Eq("clientId", clientID), db.Eq("userId", userID))
-}
-
-func (p *Plugin) deleteTokens(ctx context.Context, of ...db.Query) error {
-	conn := p.Auth().DB()
-	issued := append(slices.Clone(of), db.Ne("refreshId", nil))
-	for range 5 {
-		if _, err := conn.Delete[AccessToken](ctx, issued...); err != nil {
-			return err
-		}
-		n, err := conn.Delete[RefreshToken](ctx, of...)
-		if err != nil {
-			return err
-		}
-		if _, err := conn.Delete[AccessToken](ctx, issued...); err != nil {
-			return err
-		}
-		if n == 0 {
-			break
-		}
-	}
-	return nil
-}
-
-// revokeConsent ends the grants that were made under a consent. If it fails, the
-// tokens are still there, and so has to be the consent.
-func (p *Plugin) revokeConsent(ctx context.Context, c *Consent) error {
-	reference := db.Eq("referenceId", text(c.ReferenceID))
-	if text(c.ReferenceID) == "" {
-		reference = db.Or(db.Eq("referenceId", nil), db.Eq("referenceId", ""))
-	}
-	return p.revokeGrants(ctx, db.Eq("clientId", c.ClientID), db.Eq("userId", text(c.UserID)), reference)
-}
-
-// revokeUser ends all grants of a user.
-func (p *Plugin) revokeUser(ctx context.Context, userID string) error {
-	return p.revokeGrants(ctx, db.Eq("userId", userID))
-}
-
-func (p *Plugin) revokeGrants(ctx context.Context, of ...db.Query) error {
-	if err := p.deleteTokens(ctx, of...); err != nil {
-		return err
-	}
-	_, err := p.Auth().DB().Delete[AccessToken](ctx, of...)
-	return err
-}
-
-// forgetGrants ends everything that whoever has registered a user with the address
-// of somebody else has granted to clients.
-func (p *Plugin) forgetGrants(ctx context.Context, u *betterauth.Update[betterauth.User]) error {
-	user, err := u.Load(ctx)
-	if err != nil {
-		return err
-	}
-	if err := p.revokeUser(ctx, user.ID); err != nil {
-		return err
-	}
-	_, err = p.Auth().DB().Delete[Consent](ctx, db.Eq("userId", user.ID))
-	return err
 }
 
 // checkUser refuses tokens for a user who may not sign in, such as a banned one.
@@ -323,9 +266,53 @@ func (p *Plugin) sealReplay(rec *replayRecord) (string, error) {
 	return p.Auth().Keys().Encrypt(string(b)), nil
 }
 
-// replay returns the kept answer if the request is the same, or nil.
+const (
+	// replayUnavailable takes the place of an answer that will never come.
+	replayUnavailable = "unavailable"
+
+	replayPoll    = 25 * time.Millisecond
+	replayPollMax = 400 * time.Millisecond
+	replayWaitMax = 5 * time.Second
+)
+
+// awaitReplay returns the kept answer if the request is the same, or nil. This server
+// keeps it with the rotation itself. Others write it afterwards, so it may take a
+// moment to come.
+func (p *Plugin) awaitReplay(ctx context.Context, t *RefreshToken, req replayRequest) (*TokenResponse, error) {
+	deadline := time.Now().Add(replayWaitMax)
+	pause := time.Duration(0)
+	for t.replayable() && text(t.Replay) == "" {
+		left := time.Until(deadline)
+		if t.ReplayExpires.Before(deadline) {
+			left = time.Until(*t.ReplayExpires)
+		}
+		if left <= 0 {
+			return nil, nil
+		}
+		timer := time.NewTimer(min(pause, left))
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, context.Cause(ctx)
+		}
+		pause = min(max(2*pause, replayPoll), replayPollMax)
+		var err error
+		if t, err = p.Auth().DB().First[RefreshToken](ctx, db.Eq("id", t.ID)); errors.Is(err, db.ErrNotFound) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if !t.replayable() {
+		return nil, nil
+	}
+	return p.replay(ctx, t, req), nil
+}
+
+// replay opens the kept answer. It returns nil if there is none for the request.
 func (p *Plugin) replay(ctx context.Context, t *RefreshToken, req replayRequest) *TokenResponse {
-	if text(t.Replay) == "" {
+	if *t.Replay == replayUnavailable {
 		return nil
 	}
 	plain, err := p.Auth().Keys().Decrypt(*t.Replay)

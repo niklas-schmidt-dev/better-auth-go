@@ -191,9 +191,9 @@ func TestPlugins(t *testing.T) {
 		}
 		core := better(t, "", "generate", "--dialect", "sqlite").want(t, 0).stdout
 		args := []string{"generate", "--dialect", "sqlite", "--plugins", name}
-		if name == "oauth-provider" || name == "mcp" {
-			args[len(args)-1] += ",jwt"
-			core = better(t, "", "generate", "--dialect", "sqlite", "--plugins", "jwt").want(t, 0).stdout
+		if needs := map[string]string{"oauth-provider": "jwt", "mcp": "jwt", "ciba": "oauth-provider,jwt"}[name]; needs != "" {
+			args[len(args)-1] += "," + needs
+			core = better(t, "", "generate", "--dialect", "sqlite", "--plugins", needs).want(t, 0).stdout
 		}
 		if better(t, "", args...).want(t, 0).stdout == core {
 			t.Errorf("the plugin %s does not change the schema", name)

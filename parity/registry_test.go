@@ -11,6 +11,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/bearer"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/captcha"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/ciba"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/cimd"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/customsession"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/deviceauthorization"
@@ -122,6 +123,18 @@ var plugins = map[string]setup{
 		configurations: map[string]func() betterauth.Plugin{
 			"default": func() betterauth.Plugin {
 				return mcp.New(mcp.Config{Resource: "https://api.example.com/mcp", Provider: oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"}})
+			},
+		},
+	},
+	"ciba": {
+		requires: func() []betterauth.Plugin {
+			return []betterauth.Plugin{
+				jwt.New(jwt.Config{}), oauthprovider.New(oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"}),
+			}
+		},
+		configurations: map[string]func() betterauth.Plugin{
+			"default": func() betterauth.Plugin {
+				return ciba.New(ciba.Config{ResultPage: "/ciba", Notify: func(context.Context, ciba.Notification) error { return nil }})
 			},
 		},
 	},

@@ -192,3 +192,16 @@ test("words are not random values", () => {
 	for (const word of ["EMAIL_PASSWORD_SIGN_UP_DISABLED", "requestPasswordResetCallback", "organization", "urn:ietf:params", "get-full-organization", "INVALID_CALLBACK_URL", "newUserCallbackURL"]) assert.equal(isRandom(word), false, word);
 	assert.notDeepEqual(compareTraces({ ...trace(), outbox: ["USER_ALREADY_EXISTS"] }, { ...trace(), outbox: ["USER_ALREADY_MISSING".slice(0, 19)] }), []);
 });
+
+test("a DPoP nonce is a time with a signature", () => {
+	const answer = (seconds: number, nonce?: string) => {
+		const t = trace(1_800_000_000_000);
+		const stamp = Buffer.alloc(8);
+		stamp.writeBigUInt64BE(BigInt(1_800_000_000 + seconds));
+		set(t, ["steps", 0, "response", "headers", "dpop-nonce"], nonce ?? `${stamp.toString("base64url")}.${randomBytes(32).toString("base64url")}`);
+		return t;
+	};
+	assert.deepEqual(compareTraces(answer(0), answer(1)), []);
+	assert.equal(compareTraces(answer(0), answer(600)).length, 1);
+	assert.equal(compareTraces(answer(0), answer(0, "something else")).length, 1);
+});

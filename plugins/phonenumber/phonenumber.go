@@ -18,8 +18,13 @@
 // Config.SignUp, for a new account. Users with a password can also use it with
 // their number at /sign-in/phone-number.
 //
-// A number on an account is always proved: other endpoints cannot set it.
-// [PhoneNumber] and [Verified] read it from a user.
+// Other endpoints cannot set the number of a user. An administrator and the
+// application can, and then it is not verified: it is a claim that ends when somebody
+// else proves the number for their account, and it does not reset a password. Such a
+// user verifies the number while signed in, or in the browser that has just been
+// refused by /sign-in/phone-number because of it.
+//
+// [PhoneNumber] and [Verified] read the number from a user.
 package phonenumber
 
 import (
@@ -39,7 +44,7 @@ import (
 // Config configures the plugin.
 type Config struct {
 	// Send delivers a code to verify a number. Without it /phone-number/send-otp
-	// answers 501. The response waits for it and reports an error, unless
+	// answers 501, as does a sign-in that has to send one. The response waits for it and reports an error, unless
 	// Advanced.RunInBackground is set.
 	Send func(ctx context.Context, m Message) error
 	// SendReset delivers a code to reset the password. Errors are logged and not
@@ -62,8 +67,10 @@ type Config struct {
 	// Validate decides whether a number is acceptable. By default any text is. An
 	// error is a failure of the check, not of the number.
 	Validate func(ctx context.Context, number string) (bool, error)
-	// RequireVerification refuses to sign in or to reset the password with a
-	// number that is not verified. An attempt to sign in sends a code.
+	// RequireVerification refuses to sign in with a number that is not verified. An
+	// attempt with the right password sends a code and sets a cookie, with which this
+	// browser can verify the number for as long as the code is good, but not longer
+	// than 5 minutes. It needs Send.
 	RequireVerification bool
 	// OnVerify runs after a number was verified and stored.
 	OnVerify func(ctx context.Context, u *betterauth.User) error

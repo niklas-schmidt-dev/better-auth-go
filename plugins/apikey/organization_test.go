@@ -166,11 +166,13 @@ func TestOrganizationSessions(t *testing.T) {
 	if got := tm.Client().Get(t, "/get-session", betterauthtest.WithHeader("X-User-Key", own.Secret)).Want(t, 200).Decode[sessionState](t); got.User.ID != tm.userID {
 		t.Errorf("%+v", got)
 	}
-	// A key may do what its user can, here to invite somebody.
-	r := tm.Client().Post(t, "/organization/invite-member", body{"organizationId": tm.id, "email": "invitee@example.com", "role": "member"}, betterauthtest.WithHeader("X-User-Key", own.Secret))
-	if r.Want(t, 200); r.Decode[map[string]any](t)["email"] != "invitee@example.com" {
-		t.Errorf("%s", r.Body)
+	// A key may do what its user can, except for operations that need somebody who is
+	// signed in at the moment.
+	key := betterauthtest.WithHeader("X-User-Key", own.Secret)
+	if list := tm.Client().Get(t, "/organization/list", key).Want(t, 200).Decode[[]map[string]any](t); len(list) != 1 || list[0]["id"] != tm.id {
+		t.Errorf("organizations %v", list)
 	}
+	tm.Client().Post(t, "/organization/invite-member", body{"organizationId": tm.id, "email": "invitee@example.com", "role": "member"}, key).Want(t, 401)
 }
 
 func TestWithoutOrganizationPlugin(t *testing.T) {

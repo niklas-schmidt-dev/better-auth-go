@@ -51,7 +51,7 @@ func (n *Network) Handle(host string, h http.Handler) {
 
 // Add makes an identity provider reachable at its issuer and endpoints.
 func (n *Network) Add(p *IdentityProvider) {
-	for _, raw := range []string{p.Issuer, p.Endpoints.AuthorizationURL, p.Endpoints.TokenURL, p.Endpoints.UserInfoURL, p.Endpoints.KeysURL} {
+	for _, raw := range []string{p.Issuer, p.Endpoints.AuthorizationURL, p.Endpoints.TokenURL, p.Endpoints.UserInfoURL, p.Endpoints.KeysURL, p.Endpoints.PushedAuthorizationURL} {
 		if u, err := url.Parse(raw); err == nil && u.Host != "" {
 			n.Handle(u.Host, p)
 		}

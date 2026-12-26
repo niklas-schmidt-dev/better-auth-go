@@ -70,6 +70,8 @@ type ApprovalHandler struct {
 // ApprovalInput names a request that a browser has come with.
 type ApprovalInput struct {
 	ID string
+	// Session is nil if the user has signed out since the first visit.
+	Session *betterauth.SessionUser
 	// Signed is the query the provider has signed for its pages, nil at the first
 	// visit.
 	Signed netx.Query
@@ -111,7 +113,8 @@ type ClientMetadataExtension struct {
 
 // ClientMetadataInput is a client that is about to be stored.
 type ClientMetadataInput struct {
-	Client *ClientMetadata
+	// Client is what the client says about itself, with the defaults filled in.
+	Client *ClientDocument
 	// Metadata is Client.Metadata as it will be.
 	Metadata map[string]any
 }
@@ -170,8 +173,8 @@ type ClaimsInput struct {
 	GrantType   string
 	SessionID   string
 	ReferenceID string
-	// GrantID names the grant, see RefreshToken.GrantID. It is empty for tokens that
-	// come without a refresh token.
+	// GrantID names the grant, see RefreshToken.GrantID. It is empty if there is
+	// neither a code nor a refresh token.
 	GrantID string
 }
 
@@ -271,9 +274,6 @@ func (p *Plugin) Extend(e *Extension) error {
 	if slices.Contains(p.extensions, e) {
 		return nil
 	}
-	if err := e.pending(); err != nil {
-		return err
-	}
 	all := append(slices.Clip(p.extensions), e)
 	if err := checkExtensions(all); err != nil {
 		return err
@@ -282,17 +282,43 @@ func (p *Plugin) Extend(e *Extension) error {
 	return nil
 }
 
+// extensionName describes an extension in messages: by its name, or by its position and
+// one thing it registers.
+func extensionName(all []*Extension, e *Extension) string {
+	if strings.TrimSpace(e.Name) != "" {
+		return fmt.Sprintf("extension %q", e.Name)
+	}
+	position := fmt.Sprintf("unnamed extension #%d", slices.Index(all, e)+1)
+	switch {
+	case len(e.Discoveries) > 0:
+		return fmt.Sprintf("%s (client discovery %q)", position, e.Discoveries[0].ID)
+	case len(e.Grants) > 0:
+		return fmt.Sprintf("%s (grant type %q)", position, slices.Min(slices.Collect(maps.Keys(e.Grants))))
+	case len(e.ClientAuth) > 0:
+		return fmt.Sprintf("%s (token_endpoint_auth_method %q)", position, slices.Min(slices.Collect(maps.Keys(e.ClientAuth))))
+	case len(e.Approvals) > 0:
+		return fmt.Sprintf("%s (approval parameter %q)", position, slices.Min(slices.Collect(maps.Keys(e.Approvals))))
+	}
+	return position
+}
+
 func checkExtensions(all []*Extension) error {
-	seen := map[[2]string]bool{}
+	owners := map[[2]string]*Extension{}
+	var e *Extension
 	claim := func(kind, value string) error {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("oauthprovider: extension with an empty %s", kind)
+			return fmt.Errorf("oauthprovider: %s has an empty %s", extensionName(all, e), kind)
 		}
-		if seen[[2]string{kind, value}] {
-			return fmt.Errorf("oauthprovider: two extensions register the %s %q", kind, value)
+		key := [2]string{kind, value}
+		switch owner := owners[key]; owner {
+		case nil:
+			owners[key] = e
+			return nil
+		case e:
+			return fmt.Errorf("oauthprovider: %s registers the %s %q more than once", extensionName(all, e), kind, value)
+		default:
+			return fmt.Errorf("oauthprovider: %s and %s both register the %s %q", extensionName(all, owner), extensionName(all, e), kind, value)
 		}
-		seen[[2]string{kind, value}] = true
-		return nil
 	}
 	absolute := func(kind, value string) error {
 		if err := claim(kind, value); err != nil {
@@ -303,7 +329,7 @@ func checkExtensions(all []*Extension) error {
 		}
 		return nil
 	}
-	for _, e := range all {
+	for _, e = range all {
 		for _, grant := range slices.Sorted(maps.Keys(e.Grants)) {
 			if err := absolute("grant type", grant); err != nil {
 				return err
@@ -329,6 +355,21 @@ func checkExtensions(all []*Extension) error {
 				}
 				if kind == oauth.ClientAssertionType {
 					return fmt.Errorf("oauthprovider: the client_assertion_type %q is built in", kind)
+				}
+			}
+		}
+		if err := checkApprovals(e); err != nil {
+			return err
+		}
+		for parameter := range e.Approvals {
+			if err := claim("approval parameter", parameter); err != nil {
+				return err
+			}
+		}
+		if m := e.ClientMetadata; m != nil {
+			for _, field := range m.Fields {
+				if strings.TrimSpace(field) == "" || reservedMetadata[field] {
+					return fmt.Errorf("oauthprovider: an extension cannot define the client metadata %q", field)
 				}
 			}
 		}

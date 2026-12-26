@@ -495,8 +495,9 @@ func TestAuthorizeProtocolErrors(t *testing.T) {
 		"unknown prompt":                 {params{"prompt": "maybe"}, callback, "invalid_request", "prompt: unsupported prompt value: maybe", false},
 		"none with login":                {params{"prompt": "none login"}, callback, "invalid_request", "prompt: prompt=none cannot be combined with other prompt values", false},
 		"no account page":                {params{"prompt": "select_account"}, errorPage, "unsupported_prompt_select_account", "unsupported prompt type", false},
-		"malformed resource":             {params{"resource": "nope"}, callback, "invalid_request", "resource: Invalid input", false},
-		"resource with fragment":         {params{"resource": api + "#x"}, callback, "invalid_request", "resource: resource must not contain a fragment", false},
+		"malformed resource":             {params{"resource": "nope"}, callback, "invalid_target", "resource: resource must be an absolute URI", false},
+		"one malformed resource":         {params{"resource": api + "|nope"}, callback, "invalid_target", "resource: resource must be an absolute URI", false},
+		"resource with fragment":         {params{"resource": api + "#x"}, callback, "invalid_target", "resource: resource must not contain a fragment", false},
 		"plain challenge":                {params{"code_challenge_method": "plain"}, callback, "invalid_request", "", false},
 		"dpop_jkt":                       {params{"dpop_jkt": "short"}, callback, "invalid_request", "", false},
 	} {

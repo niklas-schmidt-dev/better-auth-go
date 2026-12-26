@@ -92,14 +92,9 @@ func TestUserInfo(t *testing.T) {
 		}
 		wantError(t, e.app.Post(t, "/oauth2/userinfo", url.Values{"access_token": {token}}, backend, withToken(token)), 400, "invalid_request", "Multiple access token transport methods are not allowed")
 	})
-	t.Run("token without a scheme", func(t *testing.T) {
-		t.Parallel()
-		token := e.grant(t, c, params{"resource": api}).AccessToken
-		e.app.Get(t, "/oauth2/userinfo", backend, betterauthtest.WithHeader("Authorization", token)).Want(t, 200)
-	})
 	t.Run("without openid", func(t *testing.T) {
 		t.Parallel()
-		wantError(t, e.userInfo(t, e.grant(t, c, params{"scope": "profile"}).AccessToken), 400, "invalid_scope", "Missing required scope")
+		wantError(t, e.userInfo(t, e.grant(t, c, params{"scope": "profile"}).AccessToken), 403, "insufficient_scope", "access token is missing required scope: openid")
 	})
 	t.Run("revoked", func(t *testing.T) {
 		t.Parallel()
@@ -146,6 +141,7 @@ func TestUserInfoChallenges(t *testing.T) {
 		return `DPoP error="` + code + `", error_description="` + text + `", algs="` + algorithms + `"`
 	}
 	const invalid = `Bearer error="invalid_token", error_description="Invalid access token"`
+	const missing = `Bearer scope="openid", DPoP scope="openid", algs="` + algorithms + `"`
 	e := start(t, nil)
 	c, key := e.client(t), newProofKey(t)
 	at := e.BaseURL + "/oauth2/userinfo"
@@ -161,7 +157,9 @@ func TestUserInfoChallenges(t *testing.T) {
 		code      string
 		challenge string
 	}{
-		"no token":                     {nil, nil, "invalid_request", `Bearer, DPoP algs="` + algorithms + `"`},
+		"no token":                     {nil, nil, "invalid_request", missing},
+		"token without a scheme":       {map[string]string{"Authorization": free}, nil, "invalid_request", missing},
+		"other scheme":                 {map[string]string{"Authorization": "Basic " + free}, nil, "invalid_request", missing},
 		"unknown token":                {map[string]string{"Authorization": "Bearer unknown"}, nil, "invalid_token", invalid},
 		"unknown token, DPoP":          {map[string]string{"Authorization": "DPoP unknown"}, nil, "invalid_token", dpop("invalid_token", "Invalid access token")},
 		"bound token as Bearer":        {map[string]string{"Authorization": "Bearer " + token}, nil, "invalid_token", dpop("invalid_token", "DPoP-bound access token requires the DPoP authorization scheme")},
@@ -211,7 +209,7 @@ func TestUserInfoChallenges(t *testing.T) {
 	})
 	t.Run("from Go", func(t *testing.T) {
 		t.Parallel()
-		for header, want := range map[string]string{"": `Bearer, DPoP algs="` + algorithms + `"`, "DPoP " + token: dpop("invalid_token", "DPoP-bound access token requires an HTTP request context")} {
+		for header, want := range map[string]string{"": missing, "DPoP " + token: dpop("invalid_token", "DPoP-bound access token requires an HTTP request context")} {
 			h := http.Header{}
 			if header != "" {
 				h.Set("Authorization", header)
@@ -257,7 +255,7 @@ func TestUserInfoWithoutBaseURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = e.p.API.UserInfo.Call(t.Context(), oauthprovider.UserInfoRequest{}, betterauth.WithHeader(http.Header{"Authorization": {"Bearer " + tokens.AccessToken}}))
-	wantCallError(t, err, 400, "invalid_scope")
+	wantCallError(t, err, 403, "insufficient_scope")
 }
 
 // exposing is a plugin whose hook exposes a header.
@@ -347,6 +345,22 @@ func TestPairwiseSubjects(t *testing.T) {
 		t.Errorf("subject of a public one is %s", got)
 	}
 
+	// Anybody can listen on a loopback address, so that does not say who a client is.
+	const loopback = "http://localhost/callback"
+	native := func(in *clientInput) {
+		in.SubjectType, in.ApplicationType, in.RedirectURIs = ptr("pairwise"), ptr(oauthprovider.ApplicationNative), []string{loopback}
+	}
+	first, second := subject(t, e.grant(t, e.client(t, native), params{"redirect_uri": loopback})), subject(t, e.grant(t, e.client(t, native), params{"redirect_uri": loopback}))
+	if first == second || first == userID {
+		t.Error("two native clients get the same subject")
+	}
+	// Clients of older versions keep the subjects they know.
+	old := e.client(t, pairwise(callback))
+	patch[oauthprovider.Client](t, e, db.Patch{"sectorIdentifier": nil}, db.Eq("clientId", old.ClientID))
+	if got := subject(t, e.grant(t, old, nil)); got != ofA {
+		t.Error("the subject of an older client has changed")
+	}
+
 	tokens := e.grant(t, a, params{"scope": "openid offline_access"})
 	if got := e.userInfo(t, tokens.AccessToken).Decode[map[string]any](t)["sub"]; got != ofA {
 		t.Errorf("UserInfo has %v", got)
@@ -421,7 +435,7 @@ func TestPairwiseRegistration(t *testing.T) {
 			in.SubjectType, in.ApplicationType = ptr("pairwise"), ptr(oauthprovider.ApplicationNative)
 		})
 		_, err := with.p.API.AdminUpdateClient.Call(t.Context(), oauthprovider.AdminUpdateClientInput{
-			ClientID: c.ClientID, Update: oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{RedirectURIs: []string{custom}}},
+			ClientID: c.ClientID, Update: oauthprovider.AdminClientUpdate{ClientChanges: oauthprovider.ClientChanges{RedirectURIs: []string{custom}}},
 		}, as(with.user))
 		wantCallError(t, err, 400, "invalid_client_metadata")
 	})

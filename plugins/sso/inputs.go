@@ -46,8 +46,11 @@ type OIDCSettings struct {
 	TokenEndpointAuth   *oauth.AuthMethod `json:"tokenEndpointAuthentication,omitzero" check:"oneof=client_secret_post client_secret_basic private_key_jwt"`
 	PrivateKeyID        *string           `json:"privateKeyId,omitzero"`
 	PrivateKeyAlgorithm *jose.Algorithm   `json:"privateKeyAlgorithm,omitzero"`
-	KeysURL             *string           `json:"jwksEndpoint,omitzero" check:"url" doc:"The JWKS endpoint"`
-	DiscoveryURL        *string           `json:"discoveryEndpoint,omitzero" check:"url"`
+	// AssertionAudience is oauth.AudienceTokenEndpoint (the default) or
+	// oauth.AudienceIssuer, for oauth.AuthPrivateKeyJWT.
+	AssertionAudience *oauth.AssertionAudience `json:"clientAssertionAudience,omitzero" check:"oneof=issuer token_endpoint"`
+	KeysURL           *string                  `json:"jwksEndpoint,omitzero" check:"url" doc:"The JWKS endpoint"`
+	DiscoveryURL      *string                  `json:"discoveryEndpoint,omitzero" check:"url"`
 	// SkipDiscovery takes the endpoints as they are given.
 	SkipDiscovery *bool    `json:"skipDiscovery,omitzero" doc:"Skip OIDC discovery during registration. When true, you must provide authorizationEndpoint, tokenEndpoint, and jwksEndpoint manually."`
 	Scopes        []string `json:"scopes,omitzero" check:"optional" doc:"The scopes to request. Defaults to ['openid', 'email', 'profile', 'offline_access']"`

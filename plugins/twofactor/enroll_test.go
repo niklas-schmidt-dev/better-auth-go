@@ -286,6 +286,38 @@ func TestStaleSession(t *testing.T) {
 			t.Error("a revoked session completed the setup")
 		}
 	})
+	for _, method := range []twofactor.Method{twofactor.MethodTOTP, twofactor.MethodOTP} {
+		t.Run("setup without a password by "+string(method), func(t *testing.T) {
+			t.Parallel()
+			for _, revoked := range []bool{false, true} {
+				srv := newServer(t, twofactor.Config{AllowPasswordless: true, DisableSetupVerification: true}, cookieCache)
+				c := passwordless(t, srv)
+				id := current(t, c).User.ID
+				status, left := 200, 1
+				if revoked {
+					revoke(t, srv, c)
+					status, left = 401, 0
+				}
+				c.Post(t, "/two-factor/enable", object{"method": method}).Want(t, status)
+
+				u, err := srv.Users.Get(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sessions, err := srv.Sessions.ByUser(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				factors, err := srv.DB().Count[twofactor.Factor](t.Context(), db.Eq("userId", id), db.Eq("verified", true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if twofactor.Enabled(u) == revoked || len(sessions) != left || (factors == 1) != (method == twofactor.MethodTOTP && !revoked) {
+					t.Errorf("revoked %v: enabled %v, %d sessions, %d factors", revoked, twofactor.Enabled(u), len(sessions), factors)
+				}
+			}
+		})
+	}
 	t.Run("backup codes", func(t *testing.T) {
 		t.Parallel()
 		srv := newServer(t, twofactor.Config{}, cookieCache)

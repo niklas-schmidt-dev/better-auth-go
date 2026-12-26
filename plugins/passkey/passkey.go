@@ -100,8 +100,9 @@ type Extensions map[string]any
 // Registration configures how passkeys are added.
 type Registration struct {
 	// Algorithms are offered to authenticators, the preferred one first, and a
-	// key of any other is refused. By default EdDSA, ES256 and RS256 are offered
-	// and all but ES384 accepted.
+	// key of any other is refused. The default is EdDSA, ES256, ES384 and RS256, after
+	// MLDSA44 if the binary can verify it. Passkeys that exist already can be used
+	// whatever the list says.
 	Algorithms []Algorithm
 
 	// AllowSignedOut lets users register a passkey without a session, to sign up
@@ -300,8 +301,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 
 func (c *Config) check() error {
 	var errs []error
-	if a := c.Registration.Algorithms; a != nil {
-		errs = append(errs, checkAlgorithms(a))
+	if postQuantum := verifiesMLDSA(); c.Registration.Algorithms == nil {
+		c.Registration.Algorithms = defaultAlgorithms(postQuantum)
+	} else {
+		errs = append(errs, checkAlgorithms(c.Registration.Algorithms, postQuantum))
 	}
 	if c.Registration.ResolveUser != nil && !c.Registration.AllowSignedOut {
 		errs = append(errs, errors.New("Registration.ResolveUser needs AllowSignedOut"))

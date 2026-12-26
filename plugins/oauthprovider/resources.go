@@ -1,11 +1,13 @@
 package oauthprovider
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,9 +96,15 @@ func (s *resourceStore) seed(ctx context.Context) error {
 		if s.isSeeded(c.Identifier) {
 			continue
 		}
-		if problem, err := s.p.checkIdentifier(ctx, c.Identifier); err != nil {
+		problem, err := s.p.checkIdentifier(ctx, c.Identifier)
+		if err != nil {
 			return err
-		} else if problem != "" {
+		}
+		if problem == "" && !c.AccessTokenFormat.valid() {
+			// The default could give a token that an API can read to one that must not.
+			problem = "unsupported AccessTokenFormat " + strconv.Quote(string(c.AccessTokenFormat))
+		}
+		if problem != "" {
 			s.p.Auth().Logger().WarnContext(ctx, "a configured OAuth resource is left out", "resource", c.Identifier, "problem", problem)
 		} else if err := s.seedOne(ctx, &c); err != nil {
 			return err
@@ -155,7 +163,8 @@ func (c *ResourceConfig) row() *Resource {
 	return &Resource{
 		Identifier: c.Identifier, Name: name,
 		AccessTokenExpiresIn: ptr(int64(c.AccessTokenExpiresIn / time.Second)), RefreshTokenExpiresIn: ptr(int64(c.RefreshTokenExpiresIn / time.Second)),
-		Algorithm: ptr(c.Algorithm), KeyID: ptr(c.KeyID), AllowedScopes: c.AllowedScopes, Claims: c.Claims,
+		Algorithm: ptr(c.Algorithm), KeyID: ptr(c.KeyID), AccessTokenFormat: ptr(c.AccessTokenFormat),
+		AllowedScopes: unlimited(c.AllowedScopes), Claims: c.Claims,
 		DPoPRequired: &c.DPoPRequired, Disabled: &c.Disabled, PolicyVersion: &version, Metadata: c.Metadata,
 		CreatedAt: &t, UpdatedAt: &t,
 	}
@@ -165,8 +174,9 @@ func (c *ResourceConfig) patch(mode SeedMode) db.Patch {
 	row := c.row()
 	set := db.Patch{
 		"name": row.Name, "accessTokenTtl": row.AccessTokenExpiresIn, "refreshTokenTtl": row.RefreshTokenExpiresIn,
-		"signingAlgorithm": row.Algorithm, "signingKeyId": row.KeyID, "allowedScopes": nullable(row.AllowedScopes),
-		"customClaims": nullableObject(row.Claims), "dpopBoundAccessTokensRequired": c.DPoPRequired, "disabled": c.Disabled,
+		"signingAlgorithm": row.Algorithm, "signingKeyId": row.KeyID, "accessTokenFormat": row.AccessTokenFormat,
+		"allowedScopes": []string(row.AllowedScopes),
+		"customClaims":  nullableObject(row.Claims), "dpopBoundAccessTokensRequired": c.DPoPRequired, "disabled": c.Disabled,
 		"policyVersion": int64(1), "metadata": nullableObject(row.Metadata), "updatedAt": *row.UpdatedAt,
 	}
 	if mode == SeedOverwrite {
@@ -174,7 +184,7 @@ func (c *ResourceConfig) patch(mode SeedMode) db.Patch {
 	}
 	for name, given := range map[string]bool{
 		"name": c.Name != "", "accessTokenTtl": c.AccessTokenExpiresIn != 0, "refreshTokenTtl": c.RefreshTokenExpiresIn != 0,
-		"signingAlgorithm": c.Algorithm != "", "signingKeyId": c.KeyID != "", "allowedScopes": c.AllowedScopes != nil,
+		"signingAlgorithm": c.Algorithm != "", "signingKeyId": c.KeyID != "", "accessTokenFormat": c.AccessTokenFormat != "", "allowedScopes": c.AllowedScopes != nil,
 		"customClaims": c.Claims != nil, "dpopBoundAccessTokensRequired": c.DPoPRequired, "disabled": c.Disabled,
 		"metadata": c.Metadata != nil, "policyVersion": false,
 	} {
@@ -183,6 +193,15 @@ func (c *ResourceConfig) patch(mode SeedMode) db.Patch {
 		}
 	}
 	return set
+}
+
+// unlimited is how a missing limit of scopes is stored. Older versions have NULL, and
+// the clients of the API get null for both.
+func unlimited(scopes []string) []string {
+	if scopes == nil {
+		return []string{}
+	}
+	return scopes
 }
 
 // nullable turns a nil list into NULL for a patch.
@@ -224,6 +243,7 @@ type policy struct {
 	keyID                           string
 	claims                          map[string]any
 	dpopRequired                    bool
+	format                          TokenFormat
 	scopes                          []string
 }
 
@@ -231,7 +251,7 @@ type policy struct {
 // resources, and combines the policies of all of them: the shortest lifetime,
 // the scopes that every resource allows. Errors are answers for the client.
 func (p *Plugin) policy(ctx context.Context, r *betterauth.Request, clientID string, resources, scopes []string) (*policy, error) {
-	out := &policy{claims: map[string]any{}, scopes: slices.Clone(scopes)}
+	out := &policy{claims: map[string]any{}, format: FormatOpaque, scopes: slices.Clone(scopes)}
 	resources = unique(resources)
 	if len(resources) == 0 {
 		return out, nil
@@ -260,8 +280,14 @@ func (p *Plugin) policy(ctx context.Context, r *betterauth.Request, clientID str
 			return nil, err
 		}
 	}
+	if !p.config.OpaqueTokens {
+		var err error
+		if out.format, err = p.formatFor(rows); err != nil {
+			return nil, err
+		}
+	}
 	for _, row := range rows {
-		if row.AllowedScopes != nil {
+		if len(row.AllowedScopes) > 0 {
 			out.scopes = slices.DeleteFunc(out.scopes, func(s string) bool { return !slices.Contains(row.AllowedScopes, s) })
 			if len(out.scopes) == 0 {
 				return nil, badRequest(codeInvalidScope, "none of the requested scopes are allowed for resource "+row.Identifier)
@@ -298,6 +324,20 @@ func (p *Plugin) policy(ctx context.Context, r *betterauth.Request, clientID str
 		out.audience = unique(append(slices.Clip(resources), userInfo))
 	}
 	return out, nil
+}
+
+// formatFor returns the format of an access token for all of the resources. One token
+// cannot have two.
+func (p *Plugin) formatFor(rows []*Resource) (TokenFormat, error) {
+	format := TokenFormat("")
+	for _, row := range rows {
+		f := cmp.Or(text(row.AccessTokenFormat), p.config.AccessTokenFormat)
+		if format != "" && f != format {
+			return "", badRequest(codeInvalidTarget, "requested resources need different access token formats; request them separately")
+		}
+		format = f
+	}
+	return cmp.Or(format, p.config.AccessTokenFormat), nil
 }
 
 func (p *Plugin) requireLinks(ctx context.Context, clientID string, rows []*Resource) error {

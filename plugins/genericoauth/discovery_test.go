@@ -141,6 +141,8 @@ func TestDiscoveryDocument(t *testing.T) {
 		"unreachable, verified tokens required":  {nil, func(c *genericoauth.ProviderConfig) { explicit(c); verified(c) }, false, ""},
 		"no keys, verified tokens required":      {map[string]any{"jwks_uri": nil}, verified, false, ""},
 		"no issuer, verified tokens required":    {map[string]any{"issuer": nil}, verified, false, ""},
+		"no issuer":                              {map[string]any{"issuer": nil}, nil, false, ""},
+		"another issuer, configured endpoints":   {map[string]any{"issuer": "https://other.test"}, explicit, false, ""},
 		"no keys":                                {map[string]any{"jwks_uri": nil}, nil, true, issuer},
 		"malformed key URL":                      {map[string]any{"jwks_uri": "https://[bad"}, nil, false, ""},
 		"malformed issuer":                       {map[string]any{"issuer": "not a url"}, nil, false, ""},
@@ -171,6 +173,50 @@ func TestDiscoveryDocument(t *testing.T) {
 			}
 			if err := oauth.VerifyIDToken(t.Context(), p, "token", ""); errors.Is(err, oauth.ErrIDTokenNotSupported) == (test.issuer != "" && test.document["jwks_uri"] != nil || name == "complete" || strings.HasPrefix(name, "no endpoints but") || strings.HasPrefix(name, "no token endpoint but")) {
 				t.Errorf("ID tokens: %v", err)
+			}
+		})
+	}
+}
+
+// A document only counts for the issuer it was asked for.
+func TestDiscoveredIssuer(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		url, configured string
+		issuer          string
+		want            bool
+	}{
+		"same":                                  {"/.well-known/openid-configuration", "", issuer, true},
+		"slash at the end":                      {"/.well-known/openid-configuration", "", issuer + "/", true},
+		"two slashes":                           {"/.well-known/openid-configuration", "", issuer + "//", false},
+		"another tenant":                        {"/tenant-a/.well-known/openid-configuration", "", issuer + "/tenant-b", false},
+		"another host":                          {"/.well-known/openid-configuration", "", "https://other.test", false},
+		"another host that looks the same":      {"/.well-known/openid-configuration", "", "https://attacker@idp.test", false},
+		"well-known path before the tenant":     {"/.well-known/oauth-authorization-server/tenant-a", "", issuer + "/tenant-a", true},
+		"the same with a slash at the end":      {"/.well-known/oauth-authorization-server/tenant-a/", "", issuer + "/tenant-a", true},
+		"another name for the tenant":           {"/acme.example/v2.0/.well-known/openid-configuration", issuer + "/7f0c2d4e/v2.0", issuer + "/7f0c2d4e/v2.0", true},
+		"not the configured one":                {"/acme.example/v2.0/.well-known/openid-configuration", issuer + "/7f0c2d4e/v2.0", issuer + "/other/v2.0", false},
+		"not exactly the configured one":        {"/.well-known/openid-configuration", issuer, issuer + "/", false},
+		"no well-known URL":                     {"/oauth/metadata", "", issuer, false},
+		"no well-known URL, configured":         {"/oauth/metadata", issuer, issuer, true},
+		"no well-known URL and no issuer":       {"/oauth/metadata", "", "", false},
+		"configured, but the document has none": {"/.well-known/openid-configuration", issuer, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			idp := newIDP()
+			document := object{"authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token"}
+			if test.issuer != "" {
+				document["issuer"] = test.issuer
+			}
+			idp.Handle(test.url, api(document, nil))
+			srv := start(t, idp, one(discovered(func(c *genericoauth.ProviderConfig) { c.DiscoveryURL, c.Issuer = issuer+test.url, test.configured })))
+			p, ok := srv.Provider("acme")
+			if ok != test.want || ok && p.Policy().Issuer != test.issuer {
+				t.Errorf("registered: %t, provider %+v", ok, p)
+			}
+			if err := trySignIn(t, srv, "acme"); errors.Is(err, betterauth.ErrProviderNotFound) == test.want {
+				t.Errorf("error %v", err)
 			}
 		})
 	}
@@ -212,7 +258,7 @@ func TestDiscoveryHeader(t *testing.T) {
 				idp.Handle("/moved", http.RedirectHandler(test.target, http.StatusFound))
 			}
 			srv := start(t, idp, one(discovered(func(c *genericoauth.ProviderConfig) {
-				c.DiscoveryURL, c.DiscoveryHeader = issuer+test.path, http.Header{header: {"token"}}
+				c.DiscoveryURL, c.Issuer, c.DiscoveryHeader = issuer+test.path, issuer, http.Header{header: {"token"}}
 			})), func(c *betterauth.Config) { network(c).Handle("keys.test", idp) })
 
 			_, ok := srv.Provider("acme")
@@ -243,7 +289,7 @@ func TestDiscoveryHeader(t *testing.T) {
 		t.Parallel()
 		idp := newIDP()
 		idp.Handle("/moved", http.RedirectHandler("https://keys.test/.well-known/openid-configuration", http.StatusFound))
-		srv := start(t, idp, one(discovered(func(c *genericoauth.ProviderConfig) { c.DiscoveryURL = issuer + "/moved" })),
+		srv := start(t, idp, one(discovered(func(c *genericoauth.ProviderConfig) { c.DiscoveryURL, c.Issuer = issuer+"/moved", issuer })),
 			func(c *betterauth.Config) { network(c).Handle("keys.test", idp) })
 		if _, ok := srv.Provider("acme"); !ok {
 			t.Error("a redirect was not followed")

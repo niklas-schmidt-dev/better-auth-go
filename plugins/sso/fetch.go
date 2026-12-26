@@ -1,14 +1,10 @@
 package sso
 
 import (
-	"context"
+	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/netip"
 	"sync"
-	"syscall"
-	"time"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
@@ -26,93 +22,35 @@ const (
 // fetcher sends the requests to identity providers. Their URLs come from users,
 // so a request must not reach a host that only this server can reach, such as
 // the metadata service of a cloud. There are two checks: of the host in the URL
-// before anything else, and of the address when the connection is made, because
-// a public name can point anywhere, and to something else a moment later.
+// before anything else, and of its addresses when the request is sent, because a
+// public name can point anywhere, and to something else a moment later.
 //
 // Origins that the application trusts are exempt.
 type fetcher struct {
 	client *http.Client
-	// guarded refuses connections to internal addresses. It is nil if the
-	// transport of the client is not known.
-	guarded *http.Transport
-	proxied func(*http.Request) bool
-	lookup  func(ctx context.Context, host string) ([]netip.Addr, error)
+	public *netx.PublicTransport
 }
 
-func newFetcher(client *http.Client, lookup func(context.Context, string) ([]netip.Addr, error)) *fetcher {
-	f := &fetcher{client: client, lookup: lookup, proxied: func(*http.Request) bool { return false }}
-	if lookup == nil {
-		f.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		}
-	}
-	base := client.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	t, ok := base.(*http.Transport)
-	if !ok {
-		return f
-	}
-	f.guarded = t.Clone()
-	if t.Proxy != nil {
-		// The proxy makes the connection, and its own address may be internal.
-		f.proxied = func(req *http.Request) bool { u, err := t.Proxy(req); return u != nil || err != nil }
-	}
-	if t.DialContext == nil || base == http.DefaultTransport {
-		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, ControlContext: func(ctx context.Context, _, address string, _ syscall.RawConn) error {
-			return checkAddress(ctx, address)
-		}}
-		f.guarded.DialContext = dialer.DialContext
-	} else {
-		f.guarded.DialContext = guardDial(t.DialContext)
-	}
-	if t.DialTLSContext != nil {
-		f.guarded.DialTLSContext = guardDial(t.DialTLSContext)
-	}
-	return f
+func newFetcher(client *http.Client, lookup netx.LookupFunc) *fetcher {
+	// Behind a proxy this server may be unable to resolve any name.
+	return &fetcher{client: client, public: &netx.PublicTransport{Base: client.Transport, Lookup: lookup, AllowUnresolved: true}}
 }
 
 func (f *fetcher) close() {
-	if f != nil && f.guarded != nil {
-		f.guarded.CloseIdleConnections()
+	if f != nil {
+		f.public.CloseIdleConnections()
 	}
 }
 
-type dialFunc = func(ctx context.Context, network, address string) (net.Conn, error)
-
-// guardDial checks the address that a custom dialer has connected to, before
-// anything is sent.
-func guardDial(dial dialFunc) dialFunc {
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkAddress(ctx, conn.RemoteAddr().String()); err != nil {
-			_ = conn.Close()
-			return nil, err
-		}
-		return conn, nil
+// transport returns the one for a request.
+func (f *fetcher) transport(trusted bool) http.RoundTripper {
+	switch {
+	case !trusted:
+		return f.public
+	case f.client.Transport != nil:
+		return f.client.Transport
 	}
-}
-
-type targetKey struct{}
-
-// target is the endpoint a connection is for.
-type target struct{ name, url, host string }
-
-func checkAddress(ctx context.Context, address string) error {
-	to, _ := ctx.Value(targetKey{}).(target)
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		host = address
-	}
-	if ip, err := netip.ParseAddr(host); err == nil && netx.IsPublicAddr(ip) {
-		return nil
-	}
-	return &DiscoveryError{Code: DiscoveryPrivateHost, Message: fmt.Sprintf(
-		"The %s host %q resolves to a non-publicly-routable address (%s). If this is an internal IdP, add its origin to trustedOrigins.", to.name, to.host, host)}
+	return http.DefaultTransport
 }
 
 // checkEndpoint refuses a URL that no request may be sent to and no user either.
@@ -126,6 +64,15 @@ func checkEndpoint(name, endpoint string, trusts func(string) bool) error {
 	}
 	return &DiscoveryError{Code: DiscoveryPrivateHost, Message: fmt.Sprintf(
 		"The %s URL (%s) is not publicly routable: %s. If this is an internal IdP, add its origin to trustedOrigins.", name, u, u.Hostname)}
+}
+
+func notPublic(name string, e *netx.NotPublicError) error {
+	reason := "is not publicly routable"
+	if e.Addr.IsValid() {
+		reason = fmt.Sprintf("resolves to a non-publicly-routable address (%s)", e.Addr)
+	}
+	return &DiscoveryError{Code: DiscoveryPrivateHost, Message: fmt.Sprintf(
+		"The %s host %q %s. If this is an internal IdP, add its origin to trustedOrigins.", name, e.Host, reason)}
 }
 
 // clientFor returns an HTTP client for one endpoint. Besides refusing internal
@@ -154,12 +101,10 @@ func (t *endpointTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err := checkEndpoint(t.name, url, t.trusts); err != nil {
 		return nil, err
 	}
-	transport, err := t.f.transport(req, t.name, t.trusts(url))
-	if err != nil {
-		return nil, err
+	res, err := t.f.transport(t.trusts(url)).RoundTrip(req)
+	if e, ok := errors.AsType[*netx.NotPublicError](err); ok {
+		return nil, notPublic(t.name, e)
 	}
-	ctx := context.WithValue(req.Context(), targetKey{}, target{t.name, url, req.URL.Hostname()})
-	res, err := transport.RoundTrip(req.WithContext(ctx))
 	if err != nil {
 		return nil, networkError{err}
 	}
@@ -169,36 +114,6 @@ func (t *endpointTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			"The %s (%s) returned an HTTP %d redirect. Configure the final OIDC endpoint URL instead of a redirecting URL.", t.name, url, res.StatusCode)}
 	}
 	return res, nil
-}
-
-func (f *fetcher) transport(req *http.Request, name string, trusted bool) (http.RoundTripper, error) {
-	own := f.client.Transport
-	if own == nil {
-		own = http.DefaultTransport
-	}
-	if trusted {
-		return own, nil
-	}
-	if f.guarded != nil && !f.proxied(req) {
-		return f.guarded, nil
-	}
-	// Somebody else makes the connection. What the name resolves to here is the
-	// best there is to go by. If it does not resolve, the request will fail.
-	host := req.URL.Hostname()
-	if _, err := netip.ParseAddr(host); err == nil {
-		return own, nil // already checked
-	}
-	addresses, err := f.lookup(req.Context(), host)
-	if err != nil {
-		return own, nil
-	}
-	ctx := context.WithValue(req.Context(), targetKey{}, target{name, req.URL.String(), host})
-	for _, a := range addresses {
-		if err := checkAddress(ctx, a.String()); err != nil {
-			return nil, err
-		}
-	}
-	return own, nil
 }
 
 // keySets keeps the signing keys of providers, by URL.

@@ -604,13 +604,13 @@ func TestInterop(t *testing.T) {
 		"discovery": {nil, nil},
 		"private_key_jwt": {func(in *clientInput) { in.AuthMethod, in.Keys = ptr("private_key_jwt"), published(t, key) }, func(c *genericoauth.ProviderConfig, _ string) {
 			c.ClientSecret = ""
-			c.Auth = must(oauth.SignedAssertion(key.key, 0))
+			c.Auth = must(oauth.SignedAssertion(key.key, oauth.AssertionOptions{}))
 		}},
 		"private_key_jwt with jwks_uri": {func(in *clientInput) {
 			in.AuthMethod, in.KeysURI = ptr("private_key_jwt"), ptr("https://trusted.example.com/jwks.json")
 		}, func(c *genericoauth.ProviderConfig, _ string) {
 			c.ClientSecret = ""
-			c.Auth = must(oauth.SignedAssertion(key.key, 0))
+			c.Auth = must(oauth.SignedAssertion(key.key, oauth.AssertionOptions{}))
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

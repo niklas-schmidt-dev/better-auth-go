@@ -32,8 +32,10 @@ globalThis.fetch = async (url, init) => {
 	if (init.body) request.body = String(init.body);
 	if (init.redirect === "manual") request.refusesRedirects = true;
 	requests.push(request);
-	// betterFetch escapes more of the path than necessary, such as "@".
-	const response = responses.find((r) => decodeURIComponent(request.url).startsWith(r.url));
+	// betterFetch escapes more of the path than necessary, such as "@", and gives
+	// every parameter a value.
+	const spellings = [request.url, decodeURIComponent(request.url), request.url.replaceAll("=&", "&")];
+	const response = responses.find((r) => spellings.some((url) => url.startsWith(r.url)));
 	if (!response) return new Response("{}", { status: 500 });
 	const body = response.base64 ? Buffer.from(response.base64, "base64") : JSON.stringify(response.body);
 	return new Response(body, {
@@ -106,7 +108,14 @@ const variants = {
 		prompt: "consent",
 	},
 	bare: { ...credentials, disableDefaultScope: true },
-	endpoint: { ...credentials, authorizationEndpoint: "https://Proxy.example:443/authorize?tenant=a%20b&&prompt=login&state=old" },
+	endpoint: {
+		...credentials,
+		authorizationEndpoint: "https://Proxy.example:443/authorize?tenant=a%20b&&prompt=login&state=old",
+		tokenEndpoint: "https://proxy.example/token?tenant=a%20b",
+		userInfoEndpoint: "https://proxy.example/api/user?tenant=a%20b&flag",
+		jwksEndpoint: "https://proxy.example/keys?tenant=a%20b",
+		refreshTokenEndpoint: "https://proxy.example/refresh?tenant=a%20b",
+	},
 };
 const cognito = {
 	domain: "https://pool.auth.us-east-1.amazoncognito.com",
@@ -133,8 +142,14 @@ const special = {
 	},
 	discord: { bot: { ...credentials, permissions: 8, scope: ["bot"] }, noBot: { ...credentials, permissions: 8 } },
 	dropbox: { offline: { ...credentials, accessType: "offline" } },
-	facebook: { business: { ...credentials, configId: "config-1", fields: ["birthday", "gender"] } },
-	gitlab: { selfManaged: { ...credentials, issuer: "https://git.example.com//base/" } },
+	facebook: {
+		business: { ...credentials, configId: "config-1", fields: ["birthday", "gender"] },
+		slash: { ...credentials, userInfoEndpoint: "https://proxy.example/v24.0/me/" },
+	},
+	gitlab: {
+		selfManaged: { ...credentials, issuer: "https://git.example.com//base/" },
+		replaced: { ...credentials, issuer: "https://git.example.com", authorizationEndpoint: "https://proxy.example/authorize", tokenEndpoint: "https://proxy.example/token", userInfoEndpoint: "https://proxy.example/me" },
+	},
 	google: {
 		workspace: { ...credentials, hd: "example.com", accessType: "offline", display: "touch" },
 		separate: { ...credentials, includeGrantedScopes: false },
@@ -144,11 +159,17 @@ const special = {
 		tenant: { ...credentials, tenantId: "tenant-1", authority: "https://login.example.com//", scope: ["Mail.Read"] },
 		organizations: { clientId: "public", tenantId: "organizations" },
 		assertion: { clientId: "client", clientAssertion: assertion },
+		assertionEndpoint: { clientId: "client", clientAssertion: assertion, tokenEndpoint: "https://proxy.example/token" },
 		conflict: { ...credentials, clientAssertion: assertion },
 		noPhoto: { ...credentials, disableProfilePhoto: true },
 		largePhoto: { ...credentials, profilePhotoSize: 648 },
 	},
-	paybin: { issuer: { ...credentials, issuer: "https://idp.example.com" } },
+	paybin: {
+		issuer: { ...credentials, issuer: "https://idp.example.com" },
+		slash: { ...credentials, issuer: "https://idp.example.com/" },
+		path: { ...credentials, issuer: "https://idp.example.com/tenant" },
+		pathSlash: { ...credentials, issuer: "https://idp.example.com/tenant/" },
+	},
 	paypal: { live: { ...credentials, environment: "live" } },
 	reddit: { permanent: { ...credentials, duration: "permanent" } },
 	salesforce: {
@@ -169,7 +190,11 @@ const special = {
 	wechat: { english: { ...credentials, lang: "en" } },
 	zoom: { noPKCE: { ...credentials, pkce: false } },
 	kakao: { clients: { clientId: ["rest", "native"], clientSecret: "secret" } },
-	github: { public: { clientId: "public" } },
+	github: {
+		public: { clientId: "public" },
+		slash: { ...credentials, userInfoEndpoint: "https://proxy.example/api/v3/user/" },
+		other: { ...credentials, userInfoEndpoint: "https://proxy.example/me" },
+	},
 	figma: { public: { clientId: "public" } },
 };
 
@@ -268,7 +293,7 @@ const zoom = { id: "zoom-1", display_name: "Zoom User", email: "z@example.com", 
 const zoomMe = "https://api.zoom.us/v2/users/me";
 const huggingface = { sub: "hf-1", name: "", preferred_username: "hugger", email: "h@example.com", email_verified: true, picture: "https://img.example/h.png", isPro: false };
 const huggingfaceMe = "https://huggingface.co/oauth/userinfo";
-const polar = { id: "polar-1", username: "bear", public_name: "Bear", email: "b@example.com", email_verified: true, avatar_url: "https://img.example/pb.png" };
+const polar = { sub: "polar-1", name: "Bear", email: "b@example.com", email_verified: true };
 const polarMe = "https://api.polar.sh/v1/oauth2/userinfo";
 const vercel = { sub: "vercel-1", name: "Ver Cel", preferred_username: "vercel", email: "v@example.com", email_verified: true, picture: "https://img.example/v.png" };
 const vercelMe = "https://api.vercel.com/login/oauth/userinfo";
@@ -277,6 +302,9 @@ const cloudflareMe = "https://api.cloudflare.com/client/v4/user";
 const cognitoMe = "https://pool.auth.us-east-1.amazoncognito.com/oauth2/userinfo";
 const lineMe = "https://api.line.me/oauth2/v2.1/userinfo";
 const linearMe = "https://api.linear.app/graphql";
+const twitchMe = "https://api.twitch.tv/helix/users";
+const twitch = { data: [{ id: "tw-1", login: "twitcher", display_name: "Twitcher", email: "tw@example.com", profile_image_url: "https://img.example/tw.png" }] };
+const paybinMe = "https://idp.paybin.io/oauth/userinfo";
 const linear = { id: "lin-1", name: "Lin Ear", email: "l@example.com", avatarUrl: "https://img.example/l.png", active: true };
 
 // Profile cases: the variant to use, the tokens, the answers of the provider.
@@ -287,6 +315,7 @@ const profiles = {
 			tokens: { ...withIDToken(without({ ...idTokenClaims, email_verified: "true" }, "name")), user: { name: { firstName: "Tim", lastName: "Apple" } } },
 		},
 		"no name": { tokens: withIDToken(without({ ...idTokenClaims, email_verified: "false" }, "name")) },
+		"only a subject": { tokens: withIDToken({ sub: "subject-1", email_verified: "true" }) },
 		"no id token": { tokens: access },
 	},
 	atlassian: {
@@ -303,22 +332,31 @@ const profiles = {
 	cognito: {
 		"id token": { tokens: withIDToken(idTokenClaims) },
 		"given name": { tokens: withIDToken(without(idTokenClaims, "name")) },
+		"username of the pool": { tokens: withIDToken({ ...without(idTokenClaims, "name", "given_name"), "cognito:username": "pool-user" }) },
+		"no name": { tokens: withIDToken({ ...without(idTokenClaims, "name", "given_name"), email_verified: "true" }) },
 		"user info": { tokens: access, responses: me(cognitoMe, { sub: "co-1", username: "cog", email: "c@example.com", email_verified: "true" }) },
 		...Object.fromEntries([true, "false", "TRUE", ["true"]].map((claim) => [
 			`email_verified ${JSON.stringify(claim)}`,
 			{ tokens: access, responses: me(cognitoMe, { sub: "co-1", name: "Cog", email: "c@example.com", email_verified: claim }) },
 		])),
+		...Object.fromEntries([false, "true", "false", undefined].map((claim) => [
+			`id token with email_verified ${JSON.stringify(claim)}`,
+			{ tokens: withIDToken({ sub: "co-1", email: "c@example.com", email_verified: claim }) },
+		])),
+		"only a subject": { tokens: access, responses: me(cognitoMe, { sub: "co-1", "custom:department": "engineering" }) },
 		"broken id token": { tokens: { ...access, idToken: "x.y" }, responses: me(cognitoMe, { sub: "co-1", name: "Cog", email: "c@example.com" }) },
 	},
 	discord: {
 		user: { tokens: access, responses: me(discordMe, discord) },
 		"animated avatar": { tokens: access, responses: me(discordMe, { ...discord, avatar: "a_1234", global_name: null }) },
 		"default avatar": { tokens: access, responses: me(discordMe, { ...discord, avatar: null, discriminator: "0" }) },
+		"identity only": { tokens: access, responses: me(discordMe, without(discord, "email", "verified")) },
 		"old default avatar": { tokens: access, responses: me(discordMe, { ...discord, avatar: null }) },
 		failure: { tokens: access, responses: me(discordMe, { message: "401" }, 401) },
 	},
 	dropbox: {
 		user: { tokens: access, responses: me("https://api.dropboxapi.com/2/users/get_current_account", { account_id: "dbid:1", name: { display_name: "Drop Box" }, email: "d@example.com", email_verified: true, profile_photo_url: "https://img.example/d.png" }) },
+		"no photo and no team": { tokens: access, responses: me("https://api.dropboxapi.com/2/users/get_current_account", { account_id: "dbid:1", name: { display_name: "Drop Box" }, email: "d@example.com", email_verified: true, team: null, root_info: { ".tag": "user" } }) },
 	},
 	facebook: {
 		user: { tokens: access, responses: [facebookValid, { url: graph, body: facebookMe }] },
@@ -326,6 +364,8 @@ const profiles = {
 		"limited login": { tokens: withIDToken(idTokenClaims) },
 		"other app": { tokens: access, responses: [facebookTokenInfo({ is_valid: true, app_id: "other", user_id: "fb-1" }), { url: graph, body: facebookMe }] },
 		"other user": { tokens: access, responses: [facebookTokenInfo({ is_valid: true, app_id: credentials.clientId, user_id: "fb-2" }), { url: graph, body: facebookMe }] },
+		"minimal limited login": { tokens: withIDToken({ sub: "fb-1" }) },
+		"endpoint with a slash": { variant: "slash", tokens: access, responses: [{ url: "https://proxy.example/v24.0/debug_token", body: facebookValid.body }, { url: "https://proxy.example/v24.0/me/?fields=", body: facebookMe }] },
 		"invalid token": { tokens: access, responses: [facebookTokenInfo({ is_valid: false, app_id: credentials.clientId, user_id: "fb-1" })] },
 		"no access token": { tokens: { idToken: "opaque" } },
 		"no tokens": { tokens: {} },
@@ -338,6 +378,8 @@ const profiles = {
 		"public email": { tokens: access, responses: github({ ...githubUser, name: "Octo Cat", email: "other@example.com" }, githubMails) },
 		"unverified email": { tokens: access, responses: github({ ...githubUser, email: "third@example.com" }, githubMails) },
 		"no primary email": { tokens: access, responses: github(githubUser, githubMails.slice(0, 1)) },
+		"endpoint with a slash": { variant: "slash", tokens: access, responses: [{ url: "https://proxy.example/api/v3/user/emails", body: githubMails }, { url: "https://proxy.example/api/v3/user", body: githubUser }] },
+		"endpoint of another kind": { variant: "other", tokens: access, responses: me("https://proxy.example/me", githubUser) },
 		"no email scope": { tokens: access, responses: github({ ...githubUser, email: "other@example.com" }, { message: "Not Found" }, 404) },
 		failure: { tokens: access, responses: me("https://api.github.com/user", { message: "Bad credentials" }, 401) },
 	},
@@ -345,6 +387,8 @@ const profiles = {
 		user: { tokens: access, responses: me(gitlabMe, gitlabUser) },
 		"empty name": { tokens: access, responses: me(gitlabMe, { ...gitlabUser, name: "", email_verified: true }) },
 		"no name": { tokens: access, responses: me(gitlabMe, { ...gitlabUser, name: null }) },
+		"replaced endpoint": { variant: "replaced", tokens: access, responses: me("https://proxy.example/me", gitlabUser) },
+		"no avatar": { tokens: access, responses: me(gitlabMe, { ...gitlabUser, avatar_url: null }) },
 		blocked: { tokens: access, responses: me(gitlabMe, { ...gitlabUser, state: "blocked" }) },
 		locked: { tokens: access, responses: me(gitlabMe, { ...gitlabUser, locked: true }) },
 	},
@@ -353,9 +397,14 @@ const profiles = {
 		workspace: { variant: "workspace", tokens: withIDToken({ ...idTokenClaims, hd: "example.com" }) },
 		"other domain": { variant: "workspace", tokens: withIDToken({ ...idTokenClaims, hd: "other.example" }) },
 		"no domain": { variant: "workspace", tokens: withIDToken(idTokenClaims) },
+		"only a subject": { tokens: withIDToken({ sub: "subject-1", email: "user@example.com" }) },
+		"unverified": { tokens: withIDToken({ ...without(idTokenClaims, "name", "picture"), email_verified: false }) },
 		"no id token": { tokens: access },
 	},
-	huggingface: { user: { tokens: access, responses: me(huggingfaceMe, huggingface) } },
+	huggingface: {
+		user: { tokens: access, responses: me(huggingfaceMe, huggingface) },
+		organizations: { tokens: access, responses: me(huggingfaceMe, { ...huggingface, orgs: [{ sub: "hf-org", name: "Organization" }] }) },
+	},
 	kakao: {
 		user: { tokens: access, responses: me(kakaoMe, kakaoUser) },
 		"other fields": { tokens: access, responses: me(kakaoMe, { id: 1, kakao_account: { name: "Only Name", email: "k@example.com", is_email_valid: true, is_email_verified: false, profile: { thumbnail_image_url: "https://img.example/s.png" } } }) },
@@ -371,10 +420,12 @@ const profiles = {
 	},
 	linear: {
 		user: { tokens: access, responses: me(linearMe, { data: { viewer: linear } }) },
+		"no avatar": { tokens: access, responses: me(linearMe, { data: { viewer: { ...linear, avatarUrl: null } } }) },
 		"no viewer": { tokens: access, responses: me(linearMe, { errors: [{ message: "x" }] }) },
 	},
 	linkedin: {
 		user: { tokens: access, responses: me("https://api.linkedin.com/v2/userinfo", idTokenClaims) },
+		"locale as a tag": { tokens: access, responses: me("https://api.linkedin.com/v2/userinfo", { ...idTokenClaims, locale: "en-US" }) },
 	},
 	microsoft: {
 		photo: { tokens: withIDToken(entra), responses: [photo(48)] },
@@ -400,15 +451,23 @@ const profiles = {
 	notion: {
 		user: { tokens: access, responses: me(notionMe, notion({ object: "user", id: "no-1", type: "person", name: "No Tion", avatar_url: "https://img.example/no.png", person: { email: "no@example.com" } })) },
 		"no email": { tokens: access, responses: me(notionMe, notion({ object: "user", id: "no-1", type: "person" })) },
+		"nothing but an id": { tokens: access, responses: me(notionMe, notion({ object: "user", id: "no-1", name: null, avatar_url: null })) },
 		"workspace bot": { tokens: access, responses: me(notionMe, { object: "user", type: "bot", bot: { owner: { type: "workspace" } } }) },
 	},
 	paybin: {
-		user: { tokens: withIDToken(idTokenClaims) },
-		username: { tokens: withIDToken(without(idTokenClaims, "name", "email_verified")) },
-		"expired id token": { tokens: withIDToken({ ...idTokenClaims, exp: 1 }) },
+		user: { tokens: access, responses: me(paybinMe, idTokenClaims) },
+		username: { tokens: access, responses: me(paybinMe, without(idTokenClaims, "name", "email_verified")) },
+		"no email scope": { tokens: access, responses: me(paybinMe, { sub: "subject-1" }) },
+		"matching id token": { tokens: withIDToken({ sub: "subject-1", exp: 1 }), responses: me(paybinMe, idTokenClaims) },
+		"other subject": { tokens: withIDToken({ sub: "subject-2" }), responses: me(paybinMe, idTokenClaims) },
+		"broken id token": { tokens: { ...access, idToken: "opaque" }, responses: me(paybinMe, idTokenClaims) },
+		"only an id token": { tokens: { idToken: jwt(idTokenClaims) }, responses: me(paybinMe, idTokenClaims) },
+		"no subject": { tokens: access, responses: me(paybinMe, without(idTokenClaims, "sub")) },
+		failure: { tokens: access, responses: me(paybinMe, {}, 401) },
 	},
 	paypal: {
 		user: { tokens: access, responses: me(paypalMe, paypal) },
+		"no permissions": { tokens: access, responses: me(paypalMe, { user_id: paypal.user_id, sub: "sub-1" }) },
 		"matching id token": { tokens: withIDToken({ sub: paypal.user_id }), responses: me(paypalMe, paypal) },
 		"matching sub": { tokens: withIDToken({ sub: "sub-1" }), responses: me(paypalMe, { ...paypal, sub: "sub-1" }) },
 		"other subject": { tokens: withIDToken({ sub: paypal.user_id }), responses: me(paypalMe, { ...paypal, sub: "sub-1" }) },
@@ -417,7 +476,9 @@ const profiles = {
 	},
 	polar: {
 		user: { tokens: access, responses: me(polarMe, polar) },
-		username: { tokens: access, responses: me(polarMe, without(polar, "public_name", "email_verified")) },
+		"empty name": { tokens: access, responses: me(polarMe, { ...without(polar, "email_verified"), name: "" }) },
+		organization: { tokens: access, responses: me(polarMe, { sub: "polar-2", name: "Bears" }) },
+		"null claims": { tokens: access, responses: me(polarMe, { sub: "polar-1", name: null, email: null, email_verified: null }) },
 	},
 	railway: { user: { tokens: access, responses: me("https://backboard.railway.com/oauth/me", { sub: "user_1", name: "Rail Way", email: "r@example.com", picture: "https://img.example/ra.png" }) } },
 	reddit: {
@@ -427,6 +488,8 @@ const profiles = {
 	roblox: {
 		user: { tokens: access, responses: me(robloxMe, roblox) },
 		username: { tokens: access, responses: me(robloxMe, without(roblox, "nickname")) },
+		"only a subject": { tokens: access, responses: me(robloxMe, { sub: "123" }) },
+		"no picture": { tokens: access, responses: me(robloxMe, { ...roblox, picture: null }) },
 	},
 	salesforce: {
 		user: { tokens: access, responses: me(salesforceMe, salesforce) },
@@ -434,10 +497,14 @@ const profiles = {
 	},
 	slack: {
 		user: { tokens: access, responses: me(slackMe, slack) },
+		"identity only": { tokens: access, responses: me(slackMe, { ok: true, sub: "U1", "https://slack.com/user_id": "U1", "https://slack.com/team_id": "T1" }) },
+		unverified: { tokens: access, responses: me(slackMe, { ...slack, email_verified: false }) },
+		failure: { tokens: access, responses: me(slackMe, { ok: false, error: "invalid_auth" }) },
 		"fallback image": { tokens: access, responses: me(slackMe, without(slack, "picture", "name")) },
 	},
 	spotify: {
 		user: { tokens: access, responses: me("https://api.spotify.com/v1/me", { id: "sp-1", display_name: "Spot", email: "s@example.com", images: [{ url: "https://img.example/sp.png" }, { url: "x" }] }) },
+		"no name": { tokens: access, responses: me("https://api.spotify.com/v1/me", { id: "sp-1", display_name: null, images: [] }) },
 		"no image": { tokens: access, responses: me("https://api.spotify.com/v1/me", { id: "sp-1", display_name: "Spot", email: "s@example.com", images: [] }) },
 	},
 	tiktok: {
@@ -445,9 +512,14 @@ const profiles = {
 		email: { tokens: access, responses: me(tiktokMe, { data: { user: { ...without(tiktok.data.user, "display_name"), email: "t@example.com" } } }) },
 	},
 	twitch: {
-		user: { tokens: withIDToken(idTokenClaims) },
-		"expired id token": { tokens: withIDToken({ ...idTokenClaims, exp: 1 }) },
-		"no id token": { tokens: access },
+		user: { tokens: access, responses: me(twitchMe, twitch) },
+		"no email scope": { tokens: access, responses: me(twitchMe, { data: [without(twitch.data[0], "email")] }) },
+		"matching id token": { tokens: withIDToken({ sub: "tw-1", exp: 1 }), responses: me(twitchMe, twitch) },
+		"other subject": { tokens: withIDToken({ sub: "tw-2" }), responses: me(twitchMe, twitch) },
+		"broken id token": { tokens: { ...access, idToken: "opaque" }, responses: me(twitchMe, twitch) },
+		"only an id token": { tokens: { idToken: jwt({ sub: "tw-1" }) }, responses: me(twitchMe, twitch) },
+		"no user": { tokens: access, responses: me(twitchMe, { data: [] }) },
+		failure: { tokens: access, responses: me(twitchMe, {}, 401) },
 	},
 	twitter: {
 		"confirmed email": { tokens: access, responses: [{ url: twitterMe("profile_image_url"), body: twitter }, { url: twitterMe("confirmed_email"), body: { data: { id: "2244994945", confirmed_email: "x@example.com" } } }] },
@@ -476,14 +548,26 @@ const profiles = {
 	},
 };
 
+// Every provider that asks for the profile also gets a case in which it asks an
+// endpoint of the user.
+const moved = (url) => {
+	if (url === "https://api.github.com/user/emails") return "https://proxy.example/api/user/emails";
+	if (url === "https://graph.facebook.com/debug_token") return "https://proxy.example/api/debug_token";
+	const [, query] = url.split("?");
+	return `https://proxy.example/api/user?tenant=a%20b&flag${query ? `&${query}` : ""}`;
+};
+for (const cases of Object.values(profiles)) {
+	const user = Object.values(cases).find((c) => c.variant === undefined && c.responses?.length && !c.responses[0].status && !c.responses[0].base64);
+	if (!user) continue;
+	cases["endpoint of the user"] = { ...user, variant: "endpoint", responses: user.responses.map((r) => ({ ...r, url: moved(r.url) })) };
+}
+
 const output = { version, providers: {} };
 for (const [id, create] of Object.entries(socialProviders)) {
 	const entry = { variants: {}, profiles: {} };
 	output.providers[id] = entry;
 	const options = {};
 	for (const [name, value] of Object.entries({ ...variants, ...special[id] })) {
-		// Neither provider builds its URL from the option.
-		if (name === "endpoint" && (id === "tiktok" || id === "wechat")) continue;
 		options[name] = id === "cognito" && name in variants ? { ...value, ...cognito } : { ...value };
 		if (id === "tiktok") options[name].clientKey = value.clientId;
 		const variant = {};
@@ -519,7 +603,7 @@ for (const [id, create] of Object.entries(socialProviders)) {
 				if (provider.idToken[name] !== undefined) rules[name] = provider.idToken[name];
 			}
 			const keys = await record([], () => (provider.idToken.jwks
-				? provider.idToken.jwks({ alg: "RS256", kid: "key-1" }, {})
+				? provider.idToken.jwks({ alg: "RS256", kid: "key-1" }, { protected: segment({}), payload: segment({}), signature: "" })
 				: provider.idToken.verify("the.id.token", "nonce-1")));
 			variant.idToken = { rules, request: keys.requests[0] };
 		}

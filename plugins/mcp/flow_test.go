@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
@@ -231,16 +232,28 @@ func TestSeveralServers(t *testing.T) {
 func TestDynamicBaseURL(t *testing.T) {
 	t.Parallel()
 	p := mcp.New(mcp.Config{Resource: resource, Provider: oauthprovider.Config{LoginPage: "/login", ConsentPage: "/consent"}})
+	tokens := jwt.New(jwt.Config{})
 	betterauthtest.New(t, func(c *betterauth.Config) {
 		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"*.example.com"}}
-		c.Plugins = append(c.Plugins, jwt.New(jwt.Config{}), p)
+		c.Plugins = append(c.Plugins, tokens, p)
 	})
 	if _, err := p.Protect(echo); err == nil {
 		t.Error("no error without an issuer")
 	}
+	const issuer = "https://auth.example.com/api/auth"
 	c := oauth.AccessTokenConfig{}
-	c.Expect.Issuers = []string{"https://auth.example.com/api/auth"}
-	if _, err := p.AccessTokenVerifier(c); err != nil {
-		t.Error(err)
+	c.Expect.Issuers = []string{issuer}
+	v, err := p.AccessTokenVerifier(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The records cannot be used, since only a request says which server they are of.
+	claims := object{"iss": issuer, "aud": resource, "sub": "user", "azp": "client", "exp": time.Now().Add(time.Minute).Unix()}
+	token, err := tokens.Sign(t.Context(), claims, jwt.SignOptions{Type: "at+jwt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := call(t, v.RequireToken(echo), "Authorization", "Bearer "+token); w.Code != 200 {
+		t.Errorf("status %d, body %s", w.Code, w.Body)
 	}
 }

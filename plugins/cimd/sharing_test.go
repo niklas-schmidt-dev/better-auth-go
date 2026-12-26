@@ -3,6 +3,7 @@ package cimd_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -129,13 +130,14 @@ func TestSharedFetch(t *testing.T) {
 		var calls atomic.Int32
 		released := make(chan struct{})
 		e := start(t, func(c *cimd.Config) {
-			c.AllowDocument = func(context.Context, string) (bool, error) {
+			web := c.Transport
+			c.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
 				if calls.Add(1) == 1 {
 					<-released
 					panic("bug in the application")
 				}
-				return true, nil
-			}
+				return web.RoundTrip(req)
+			})
 		})
 		e.web.set(clientID, named("Client"))
 		done := make(chan any)
@@ -375,36 +377,37 @@ func TestCached(t *testing.T) {
 	})
 }
 
-// slowPolicy is a Config.AllowDocument whose calls wait for each other: the one
-// with the number n for the function that wait returns, all others not at all.
-type slowPolicy struct {
+// slowTransport holds the request with the number n until the test sends to held, also
+// when the context of the request has ended. An error is its result.
+type slowTransport struct {
 	n     int32
 	calls atomic.Int32
 	held  chan error
 }
 
-func (p *slowPolicy) use(c *cimd.Config) {
+func (p *slowTransport) use(c *cimd.Config) {
 	p.held = make(chan error)
-	c.AllowDocument = func(context.Context, string) (bool, error) {
+	web := c.Transport
+	c.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
 		if p.calls.Add(1) == p.n {
-			err := <-p.held
-			return err == nil, err
+			if err := <-p.held; err != nil {
+				return nil, err
+			}
 		}
-		return true, nil
-	}
+		return web.RoundTrip(req)
+	})
 }
 
-// TestLease covers fetches that take longer than others wait for them. The
-// request that has begun one waits for Config.AllowDocument as long as it takes.
+// TestLease covers fetches that take longer than others wait for them.
 func TestLease(t *testing.T) {
 	t.Parallel()
 	const lease = 10 * time.Second
 	cached := []string{"Cache-Control", "max-age=600"}
 	noStore := []string{"Cache-Control", "no-store"}
 	inTime(t, "others fetch themselves", func(t *testing.T) {
-		policy := &slowPolicy{n: 1}
+		transport := &slowTransport{n: 1}
 		e := start(t, func(c *cimd.Config) {
-			policy.use(c)
+			transport.use(c)
 			c.Limits.Concurrent = 1
 		})
 		e.web.set(clientID, named("Client", cached...))
@@ -421,13 +424,13 @@ func TestLease(t *testing.T) {
 		if !stuck.pending() {
 			t.Error("the first is done")
 		}
-		policy.held <- nil
+		transport.held <- nil
 		stuck.name(t)
 	})
 	for name, headers := range map[string][]string{"late document is dropped": cached, "late document is dropped, no-store": noStore} {
 		inTime(t, name, func(t *testing.T) {
-			policy := &slowPolicy{n: 1}
-			e := start(t, policy.use)
+			transport := &slowTransport{n: 1}
+			e := start(t, transport.use)
 			released := make(chan struct{})
 			// The slow one is the second to ask, and gets an older document.
 			e.web.queue(clientID, named("New", headers...), after(released, named("Old", headers...)), named("New", headers...))
@@ -435,7 +438,7 @@ func TestLease(t *testing.T) {
 			if name := waiting.name(t); name != "New" {
 				t.Errorf("got %q", name)
 			}
-			policy.held <- nil
+			transport.held <- nil
 			synctest.Wait()
 			close(released)
 			if name := slow.name(t); name != "New" {
@@ -448,8 +451,8 @@ func TestLease(t *testing.T) {
 		})
 	}
 	inTime(t, "stored client is brought up to date", func(t *testing.T) {
-		policy := &slowPolicy{n: 2}
-		e := start(t, policy.use)
+		transport := &slowTransport{n: 2}
+		e := start(t, transport.use)
 		e.web.queue(clientID, named("Old", noStore...), named("New", cached...), named("Old", cached...), named("New", cached...))
 		e.want(t, clientID)
 		slow := e.begin(t.Context(), clientID)
@@ -460,7 +463,7 @@ func TestLease(t *testing.T) {
 		// The slow request still has the client of before, and nobody has told it.
 		e.patch(t, clientID, db.Patch{"name": "Old"})
 		e.tap.next(func(context.Context) error { return errDatabase })
-		policy.held <- nil
+		transport.held <- nil
 		if <-slow.done; !errors.Is(slow.err, errDatabase) {
 			t.Errorf("error %v", slow.err)
 		}
@@ -473,14 +476,14 @@ func TestLease(t *testing.T) {
 		e.fetched(t, clientID, 4)
 	})
 	inTime(t, "version of the other fetch is stored", func(t *testing.T) {
-		policy := &slowPolicy{n: 2}
-		e := start(t, policy.use)
+		transport := &slowTransport{n: 2}
+		e := start(t, transport.use)
 		e.web.queue(clientID, named("Old", noStore...), named("New", cached...), named("Old", cached...))
 		e.want(t, clientID)
 		slow, waiting := e.begin(t.Context(), clientID), e.begin(t.Context(), clientID)
 		waiting.name(t)
 		e.patch(t, clientID, db.Patch{"name": "Old"})
-		policy.held <- nil
+		transport.held <- nil
 		if name := slow.name(t); name != "New" {
 			t.Errorf("got %q", name)
 		}
@@ -490,23 +493,23 @@ func TestLease(t *testing.T) {
 		e.fetched(t, clientID, 3)
 	})
 	inTime(t, "late failure", func(t *testing.T) {
-		policy := &slowPolicy{n: 1}
+		transport := &slowTransport{n: 1}
 		e := start(t, func(c *cimd.Config) {
-			policy.use(c)
+			transport.use(c)
 			c.Limits.RetryInterval = time.Hour
 		})
 		e.web.set(clientID, named("Client", noStore...))
 		slow, waiting := e.begin(t.Context(), clientID), e.begin(t.Context(), clientID)
 		waiting.name(t)
-		policy.held <- errNetwork
+		transport.held <- errNetwork
 		slow.name(t) // neither the failure nor a pause because of it
 		e.want(t, clientID)
 		e.fetched(t, clientID, 3)
 	})
 	inTime(t, "late document is the newest", func(t *testing.T) {
-		policy := &slowPolicy{n: 1}
+		transport := &slowTransport{n: 1}
 		e := start(t, func(c *cimd.Config) {
-			policy.use(c)
+			transport.use(c)
 			c.Limits.Concurrent = 1
 		})
 		e.web.set(clientID, named("Late", cached...))
@@ -514,7 +517,7 @@ func TestLease(t *testing.T) {
 		slow := e.begin(t.Context(), clientID)
 		time.Sleep(lease)
 		e.want(t, otherID)
-		policy.held <- nil
+		transport.held <- nil
 		if name := slow.name(t); name != "Late" {
 			t.Errorf("got %q", name)
 		}
@@ -522,9 +525,9 @@ func TestLease(t *testing.T) {
 		e.fetched(t, clientID, 1)
 	})
 	inTime(t, "late document of a request that is stuck", func(t *testing.T) {
-		policy := &slowPolicy{n: 2}
+		transport := &slowTransport{n: 2}
 		e := start(t, func(c *cimd.Config) {
-			policy.use(c)
+			transport.use(c)
 			c.Limits.Concurrent = 1
 		})
 		e.web.queue(clientID, named("Old", noStore...), named("Late", cached...))
@@ -534,7 +537,7 @@ func TestLease(t *testing.T) {
 		time.Sleep(lease)
 		e.want(t, otherID)
 		begun, release := e.tap.hold()
-		policy.held <- nil
+		transport.held <- nil
 		<-begun
 		e.wantName(t, clientID, "Late")
 		if c := e.stored(t, clientID); *c.Name != "Late" {
@@ -545,9 +548,9 @@ func TestLease(t *testing.T) {
 		slow.name(t)
 	})
 	inTime(t, "failure is not passed on", func(t *testing.T) {
-		policy := &slowPolicy{n: 1}
+		transport := &slowTransport{n: 1}
 		e := start(t, func(c *cimd.Config) {
-			policy.use(c)
+			transport.use(c)
 			c.Limits.Concurrent = 1
 		})
 		e.web.set(clientID, named("Client", cached...))
@@ -558,19 +561,19 @@ func TestLease(t *testing.T) {
 		time.Sleep(lease / 2)
 		synctest.Wait()
 		e.want(t, otherID)
-		policy.held <- errNetwork
+		transport.held <- errNetwork
 		waiting.name(t)
 		slow.name(t)
 	})
 	inTime(t, "a later request fetches", func(t *testing.T) {
-		policy := &slowPolicy{n: 1}
-		e := start(t, policy.use)
+		transport := &slowTransport{n: 1}
+		e := start(t, transport.use)
 		e.web.set(clientID, named("Client", noStore...))
 		slow, waiting := e.begin(t.Context(), clientID), e.begin(t.Context(), clientID)
 		waiting.name(t)
 		e.want(t, clientID)
 		e.fetched(t, clientID, 2)
-		policy.held <- nil
+		transport.held <- nil
 		slow.name(t)
 	})
 	for name, tc := range map[string]struct {
@@ -583,9 +586,9 @@ func TestLease(t *testing.T) {
 		"record of the clients": {"https://client.example.com/other", func(c *cimd.Config) { c.MaxEntries = 1 }, clientsFull},
 	} {
 		inTime(t, "gives back its "+name, func(t *testing.T) {
-			policy := &slowPolicy{n: 1}
+			transport := &slowTransport{n: 1}
 			e := start(t, func(c *cimd.Config) {
-				policy.use(c)
+				transport.use(c)
 				tc.limit(c)
 			})
 			e.web.set(clientID, named("Client", cached...))
@@ -596,7 +599,7 @@ func TestLease(t *testing.T) {
 			time.Sleep(time.Millisecond)
 			e.want(t, tc.other)
 			e.want(t, clientID)
-			policy.held <- nil
+			transport.held <- nil
 			slow.name(t)
 			// The place is free once, not twice.
 			e.web.set("https://client.example.com/third", hanging(true))

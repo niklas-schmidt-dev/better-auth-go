@@ -31,7 +31,10 @@ type CognitoConfig struct {
 // Cognito returns the Amazon Cognito provider for one user pool.
 func Cognito(c CognitoConfig) oauth.Provider {
 	host := strings.TrimPrefix(strings.TrimPrefix(c.Domain, "https://"), "http://")
-	issuer := "https://cognito-idp." + c.Region + ".amazonaws.com/" + c.UserPoolID
+	const keys = "/.well-known/jwks.json"
+	pool := "cognito-idp." + c.Region + ".amazonaws.com/" + c.UserPoolID
+	// Pools can switch to the second issuer, which has keys of its own.
+	issuer, second := "https://"+pool, "https://issuer-"+pool
 	s := spec{
 		id:   "cognito",
 		name: "Cognito",
@@ -39,7 +42,7 @@ func Cognito(c CognitoConfig) oauth.Provider {
 			AuthorizationURL: "https://" + host + "/oauth2/authorize",
 			TokenURL:         "https://" + host + "/oauth2/token",
 			UserInfoURL:      "https://" + host + "/oauth2/userinfo",
-			KeysURL:          issuer + "/.well-known/jwks.json",
+			KeysURL:          issuer + keys,
 		},
 		scopes:   []string{"openid", "profile", "email"},
 		features: pkce | prompt,
@@ -47,10 +50,13 @@ func Cognito(c CognitoConfig) oauth.Provider {
 		subject:  id("sub"),
 		profile:  cognitoProfile,
 		idToken: &oauth.IDTokenRules{
-			Issuers:    []string{issuer},
+			Issuers:    []string{issuer, second},
 			Algorithms: []jose.Algorithm{jose.RS256},
 			MaxAge:     time.Hour,
 		},
+	}
+	if c.KeysURL == "" {
+		s.issuerKeys = map[string]string{second: second + keys}
 	}
 	if c.RequireClientSecret {
 		s.features |= needsSecret
@@ -80,7 +86,7 @@ func cognitoURL(p *provider, req oauth.AuthorizationRequest, opts *oauth.Authori
 func cognitoProfile(ctx context.Context, p *provider, t *oauth.Tokens, hint oauth.ProfileHint) (*oauth.Profile, error) {
 	mapping := func(raw claims) *oauth.Profile {
 		return &oauth.Profile{
-			Name:          raw.first("name", "given_name", "username"),
+			Name:          raw.first("name", "given_name", "username", "cognito:username"),
 			Email:         raw.str("email"),
 			EmailVerified: raw.flag("email_verified"),
 			Image:         raw.str("picture"),

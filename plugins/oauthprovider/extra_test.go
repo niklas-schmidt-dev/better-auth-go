@@ -245,5 +245,6 @@ func TestTokenOfDeletedUser(t *testing.T) {
 		return nil
 	})
 	wantError(t, e.token(t, c, refresh(tokens.RefreshToken)), 400, "invalid_request", "user not found")
-	wantError(t, e.userInfo(t, tokens.AccessToken), 400, "invalid_request", "user not found")
+	wantError(t, e.userInfo(t, tokens.AccessToken), 401, "invalid_token", "Invalid access token")
+	inactive(t, e.introspect(t, c, tokens.AccessToken))
 }

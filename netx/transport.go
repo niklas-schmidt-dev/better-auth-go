@@ -33,7 +33,9 @@ type PublicTransport struct {
 	//
 	// If somebody else makes the connection, which is so for a proxy, a
 	// DialTLSContext and everything that is no *http.Transport, the host is
-	// checked before the request, and the other side resolves it again.
+	// checked before the request, and the other side resolves it again. It can get
+	// another answer then. To observe requests, wrap the PublicTransport and not
+	// its base.
 	Base http.RoundTripper
 	// Lookup resolves names. The default is that of net.DefaultResolver.
 	Lookup LookupFunc
@@ -45,10 +47,15 @@ type PublicTransport struct {
 	// resolver of the system may block. A lookup counts until it ends, also when
 	// nobody waits for it any more. 0 is no limit.
 	MaxLookups int
+	// AllowUnresolved leaves a name that does not resolve here to whoever makes the
+	// connection, if that is not this transport. A proxy may be the only one that
+	// can resolve names, and it then has to refuse internal hosts itself.
+	AllowUnresolved bool
 
 	once    sync.Once
 	base    http.RoundTripper
 	pinned  *http.Transport // connects to checked addresses. nil if it cannot.
+	dialTLS bool            // the base makes TLS connections itself
 	proxy   func(*http.Request) (*url.URL, error)
 	connect func(ctx context.Context, network, address string) (net.Conn, error)
 	lookup  LookupFunc
@@ -79,7 +86,14 @@ func (t *PublicTransport) init() {
 		return
 	}
 	t.pinned, t.proxy, t.connect = base.Clone(), base.Proxy, base.DialContext
-	if t.connect == nil {
+	//lint:ignore SA1019 http.Transport still uses the old fields
+	dial, dialTLS := base.Dial, base.DialTLS
+	t.dialTLS = base.DialTLSContext != nil || dialTLS != nil
+	switch {
+	case t.connect != nil:
+	case dial != nil:
+		t.connect = func(_ context.Context, network, address string) (net.Conn, error) { return dial(network, address) }
+	default:
 		t.connect = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
 	t.pinned.Proxy, t.pinned.DialContext = nil, t.dial
@@ -97,12 +111,16 @@ func (t *PublicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return t.base.RoundTrip(req)
 	}
+	pins := t.pins(req)
 	addrs, err := ResolvePublic(ctx, t.lookup, req.URL.Hostname())
+	if t.AllowUnresolved && !pins && errors.Is(err, ErrUnresolved) {
+		err = nil
+	}
 	if err != nil {
 		closeBody(req)
 		return nil, err
 	}
-	if !t.pins(req) {
+	if !pins {
 		return t.base.RoundTrip(req)
 	}
 	return t.pinned.RoundTrip(req.WithContext(context.WithValue(ctx, targetKey{}, &target{ctx, addrs})))
@@ -110,7 +128,7 @@ func (t *PublicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // pins reports whether this transport makes the connection for a request.
 func (t *PublicTransport) pins(req *http.Request) bool {
-	if t.pinned == nil || t.pinned.DialTLSContext != nil && req.URL.Scheme == "https" {
+	if t.pinned == nil || t.dialTLS && req.URL.Scheme == "https" {
 		return false
 	}
 	if t.proxy == nil {

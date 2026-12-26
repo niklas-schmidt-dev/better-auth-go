@@ -343,12 +343,12 @@ func TestProtect(t *testing.T) {
 		"no token":              {nil, "", 401, "missing authorization header", none("")},
 		"no token, hint":        {func(c *oauth.AccessTokenConfig) { c.ChallengeScopes = []string{"openid", "tools:read"} }, "", 401, "missing authorization header", none(`, scope="openid tools:read"`)},
 		"no token, scopes":      {scopes("tools:read", "tools:call"), "", 401, "missing authorization header", none(`, scope="tools:read tools:call"`)},
-		"garbage":               {nil, "Bearer invalid-token", 401, "no token payload", invalid("no token payload")},
-		"session token":         {nil, "Bearer " + session, 401, "invalid access token", invalid("invalid access token")},
+		"garbage":               {nil, "Bearer invalid-token", 401, "token inactive", invalid("token inactive")},
+		"session token":         {nil, "Bearer " + session, 401, "token inactive", invalid("token inactive")},
 		"other scheme":          {nil, "Basic access-token", 401, "authorization scheme must be Bearer or DPoP", none("")},
 		"only a scheme":         {nil, "Bearer", 401, "authorization scheme must be Bearer or DPoP", none("")},
 		"scheme and a space":    {nil, "Bearer ", 401, "authorization scheme must be Bearer or DPoP", none("")},
-		"more than a token":     {nil, "Bearer " + weak + " trailing", 401, "no token payload", invalid("no token payload")},
+		"more than a token":     {nil, "Bearer " + weak + " trailing", 401, "token inactive", invalid("token inactive")},
 		"only the DPoP scheme":  {nil, "DPoP ", 401, "authorization scheme must be Bearer or DPoP", none("")},
 		"other resource":        {func(c *oauth.AccessTokenConfig) { c.Expect.Audiences = []string{"https://other.example.com/x"} }, "Bearer " + weak, 401, "invalid access token", `Bearer error="invalid_token", error_description="invalid access token", resource_metadata="https://other.example.com/.well-known/oauth-protected-resource/x"`},
 		"other issuer":          {func(c *oauth.AccessTokenConfig) { c.Expect.Issuers = []string{betterauthtest.BaseURL} }, "Bearer " + weak, 401, "invalid access token", invalid("invalid access token")},
@@ -372,7 +372,7 @@ func TestProtect(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(time.Hour)
-			wantRefused(t, call(t, h, "Authorization", "Bearer "+token), 401, "token expired", invalid("token expired"))
+			wantRefused(t, call(t, h, "Authorization", "Bearer "+token), 401, "token inactive", invalid("token inactive"))
 		})
 	})
 	t.Run("own rule for scopes", func(t *testing.T) {
@@ -536,9 +536,13 @@ func TestKeySources(t *testing.T) {
 	})
 	t.Run("none", func(t *testing.T) {
 		t.Parallel()
-		e := start(t, func(c *mcp.Config) { c.Provider.OpaqueTokens = true })
-		if _, err := e.p.Protect(echo); err == nil {
-			t.Error("opaque tokens can be checked without introspection")
+		e := start(t, func(c *mcp.Config) { withTools(c); c.Provider.OpaqueTokens = true })
+		h, err := e.p.Protect(echo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := call(t, h, "Authorization", "Bearer "+e.machine(t, "tools:read")); w.Code != 200 {
+			t.Errorf("answered with %d %s", w.Code, w.Body)
 		}
 	})
 }
@@ -599,6 +603,10 @@ func TestSeparateServer(t *testing.T) {
 	}
 	wantRefused(t, call(t, h), 401, "missing authorization header", "Bearer "+challenge+", DPoP "+challenge+`, algs="EdDSA ES256 ES512 PS256 RS256"`)
 	wantRefused(t, call(t, h, "Authorization", "Bearer "+sign(object{"scope": []string{"tools:read"}})), 401, "access token scope claim is invalid", `Bearer error="invalid_token", error_description="access token scope claim is invalid", `+challenge)
+
+	if w := call(t, h, "Authorization", "Bearer "+sign(object{"iss": issuer + "/"})); w.Code != 401 {
+		t.Errorf("another issuer: status %d", w.Code)
+	}
 
 	h = protect(func(c *oauth.AccessTokenConfig) { c.Scopes = []string{"tools:call"} })
 	w := call(t, h, "Authorization", "Bearer "+sign(nil))

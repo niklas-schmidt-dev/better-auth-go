@@ -257,7 +257,7 @@ func TestBaseURLWithSlash(t *testing.T) {
 				return e.app.Do(t, "POST", endpoint, body, backend, basic(c))
 			}
 			m := e.client(t, machine(), withKeys(t, key))
-			wantError(t, post(nil, asserted(key.assertion(t, m.ClientID, endpoint, nil), form{"grant_type": "client_credentials"})), 400, "unauthorized_client", "")
+			wantError(t, post(nil, asserted(key.assertion(t, m.ClientID, strings.TrimSuffix(issuer, "/"), nil), form{"grant_type": "client_credentials"})), 400, "unauthorized_client", "")
 
 			c := e.client(t, mayEnd)
 			issue := func() string {
@@ -268,7 +268,7 @@ func TestBaseURLWithSlash(t *testing.T) {
 			}
 			token := issue()
 			claims := claimsOf(t, token)
-			if claims["iss"] != issuer {
+			if claims["iss"] != strings.TrimSuffix(issuer, "/") {
 				t.Errorf("iss is %v", claims["iss"])
 			}
 			claims["iss"] = "https://other.example.test/api/auth/"

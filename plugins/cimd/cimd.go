@@ -15,8 +15,8 @@
 //
 // Anybody can make the server send such a request by naming a URL. That is why
 // [Transport] connects to public addresses only, [Limits] bound the number of
-// requests, and a document has 5 seconds and 5 KB. Config.AllowDocument restricts
-// the clients to those you know.
+// requests, and a document has 5 seconds and 5 KB. AllowDocument restricts the
+// clients to those you know.
 package cimd
 
 import (
@@ -25,6 +25,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"reflect"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -40,20 +41,37 @@ const ProfileMCP Profile = "mcp-2026-07-28"
 
 // Config configures the plugin. The zero value is ready to use.
 type Config struct {
-	Profile Profile
-	// Transport fetches documents and the keys at the jwks_uri of clients. The
-	// default is a [Transport] with the server's LookupHost. Another one has to take the same care: strangers
-	// choose the URLs.
-	Transport http.RoundTripper
+	ResolverConfig
+	// Resolver is one that several servers share, such as one server for each tenant.
+	// Then it has the ResolverConfig, which has to be empty here.
+	Resolver *Resolver
 
-	// AllowDocument decides whether a document may be fetched. Use it to accept
-	// only certain origins. ctx leads to the request, see betterauth.RequestFrom.
-	AllowDocument func(ctx context.Context, clientID string) (bool, error)
 	// AllowKeysURI accepts keys (jwks_uri) on another origin than that of the
 	// client id and those the server trusts, which are refused otherwise. Compare
 	// both URLs, since the limits do not apply to keys. It is asked whenever the
 	// client is stored or authenticates.
 	AllowKeysURI func(ctx context.Context, k oauthprovider.ClientKeysURI) (bool, error)
+
+	// OnCreated and OnRefreshed are called after a client was stored for the first
+	// time or brought up to date. An error is only logged.
+	OnCreated   func(ctx context.Context, e Event) error
+	OnRefreshed func(ctx context.Context, e Event) error
+}
+
+// ResolverConfig says which documents are fetched, how, and what they must look like. In
+// a literal its fields belong to [Config] itself: Config{StaleIfError: time.Hour}.
+type ResolverConfig struct {
+	Profile Profile
+	// Transport fetches documents and the keys at the jwks_uri of clients. The
+	// default is a [Transport] with the server's LookupHost. Another one has to take the
+	// same care: strangers choose the URLs.
+	Transport http.RoundTripper
+
+	// AllowDocument decides whether a document may be fetched. Use it to accept
+	// only certain origins. It is asked by every request that needs the document, also if
+	// another one is fetching it already, but not while the document is fresh. A refusal
+	// does not count for Limits. ctx leads to the request, see betterauth.RequestFrom.
+	AllowDocument func(ctx context.Context, clientID string) (bool, error)
 	// OriginBound are the members of a document whose URLs must have the origin
 	// of the client id. The default is post_logout_redirect_uris. An empty list
 	// turns the check off.
@@ -73,16 +91,11 @@ type Config struct {
 	// MaxEntries is how many documents are kept in memory, 1000 by default. With a
 	// negative value there is no limit.
 	MaxEntries int
-
-	// OnCreated and OnRefreshed are called after a client was stored for the first
-	// time or brought up to date. An error is only logged.
-	OnCreated   func(ctx context.Context, e Event) error
-	OnRefreshed func(ctx context.Context, e Event) error
 }
 
 // Limits bound the requests for documents. A request beyond them is not queued
-// but refused with 429. They hold for one server process. A negative value turns
-// one off.
+// but refused with 429. They hold for one [Resolver] in one process. A negative value
+// turns one off.
 type Limits struct {
 	// RetryInterval is the pause after a document could not be fetched, one second
 	// by default.
@@ -106,7 +119,7 @@ type Event struct {
 
 const maxStaleIfError = 24 * time.Hour
 
-func (c *Config) applyDefaults() {
+func (c *ResolverConfig) applyDefaults() {
 	limit := func(n *int, def int) {
 		if *n = cmp.Or(*n, def); *n < 0 {
 			*n = math.MaxInt
@@ -125,7 +138,7 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-func (c *Config) check() error {
+func (c *ResolverConfig) check() error {
 	if c.Profile != "" && c.Profile != ProfileMCP {
 		return errors.New("Profile " + string(c.Profile) + " does not exist")
 	}
@@ -139,14 +152,24 @@ func (c *Config) check() error {
 type Plugin struct {
 	betterauth.Base
 
-	config Config
+	config   Config
+	resolver *Resolver
+	err      error
 }
 
 // New returns the plugin. Mistakes in the configuration are reported by
 // betterauth.New.
 func New(c Config) *Plugin {
-	c.applyDefaults()
-	return &Plugin{config: c}
+	p := &Plugin{config: c, resolver: c.Resolver}
+	switch {
+	case p.resolver == nil:
+		p.resolver = newResolver(c.ResolverConfig)
+	case p.resolver.fetches == nil:
+		p.err = errors.New("Resolver has to come from NewResolver")
+	case !reflect.ValueOf(c.ResolverConfig).IsZero():
+		p.err = errors.New("Resolver has settings of its own; give the ResolverConfig to NewResolver instead")
+	}
+	return p
 }
 
 // ID implements betterauth.Plugin.
@@ -157,20 +180,21 @@ const discoveryID = "cimd"
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	if err := p.config.check(); err != nil {
+	if err := errors.Join(p.err, p.resolver.config.check()); err != nil {
 		return err
 	}
-	auth := reg.Auth()
-	if p.config.Transport == nil {
-		p.config.Transport = &Transport{Lookup: reg.Config().LookupHost}
+	if p.resolver.config.Transport == nil {
+		p.resolver.config.Transport = &Transport{Lookup: reg.Config().LookupHost}
 	}
+	auth := reg.Auth()
 	reg.OnInit(func(context.Context) error {
 		provider, ok := auth.Plugin[*oauthprovider.Plugin]()
 		if !ok {
 			return errors.New("cimd: the oauthprovider or the mcp plugin is required")
 		}
-		s := newResolver(&p.config, provider, auth.Logger())
-		return provider.Extend(&oauthprovider.Extension{Discoveries: []*oauthprovider.ClientDiscovery{s.discovery}})
+		s := newServer(p, provider)
+		reg.OnClose(func(context.Context) error { p.resolver.forget(s); return nil })
+		return provider.Extend(&oauthprovider.Extension{Name: discoveryID, Discoveries: []*oauthprovider.ClientDiscovery{s.discovery}})
 	})
 	return nil
 }

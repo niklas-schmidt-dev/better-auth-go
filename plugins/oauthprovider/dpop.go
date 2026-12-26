@@ -114,6 +114,7 @@ func (p *Plugin) VerifyProof(ctx context.Context, r *betterauth.Request, o Proof
 		return nil, p.proofRefused(err)
 	}
 	p.IssueNonce(r)
+	p.rememberProof(r, verified.Thumbprint)
 	return verified, nil
 }
 
@@ -133,21 +134,21 @@ type ConfirmationRequest struct {
 // nil. A grant calls it before it uses up a code and passes the result on to
 // [Plugin.IssueTokens], so that the client can try again with another proof.
 func (p *Plugin) ResolveConfirmation(ctx context.Context, r *betterauth.Request, in ConfirmationRequest) (*Confirmation, error) {
-	if in.Confirmation != nil {
-		if in.Thumbprint != "" && in.Confirmation.Thumbprint != in.Thumbprint {
-			return nil, badRequest(codeInvalidProof, "DPoP proof key does not match the bound token")
-		}
-		return in.Confirmation, nil
+	if err := in.Confirmation.check("ResolveConfirmation"); err != nil {
+		return nil, err
 	}
 	policy, err := p.policy(ctx, r, in.Client.ClientID, in.Resources, in.Scopes)
 	if err != nil {
 		return nil, err
 	}
-	b, err := p.bind(ctx, r, bindingRequest{client: in.Client, required: policy.dpopRequired, code: in.Thumbprint})
-	if err != nil {
-		return nil, err
+	b := bindingRequest{client: in.Client, required: policy.dpopRequired, code: in.Thumbprint}
+	if in.Confirmation != nil {
+		if err := b.accepts(in.Confirmation); err != nil {
+			return nil, err
+		}
+		return in.Confirmation, nil
 	}
-	return b.confirmation, b.claim(ctx)
+	return p.bindToProof(ctx, r, b)
 }
 
 func dpopProof(r *betterauth.Request) string {
@@ -172,63 +173,60 @@ func publicURL(r *betterauth.Request, path string) string {
 	return base + path
 }
 
-// binding is the result of the DPoP proof of a token request.
-type binding struct {
-	confirmation *Confirmation
-	// claim records the proof as used. It waits until the code is taken: of two
-	// requests with the same code the slower one shall learn that the code is
-	// spent, not that the proof was replayed.
-	claim func(ctx context.Context) error
-}
-
 type bindingRequest struct {
 	client *Client
 	// required is set if a resource demands a bound token.
 	required bool
-	// expected are thumbprints of keys the code or refresh token is bound to.
+	// The code or refresh token is bound to a key with one of these thumbprints.
 	code, refresh string
 }
 
-// bind checks the proof of a token request, if there is one or if one is needed.
-func (p *Plugin) bind(ctx context.Context, r *betterauth.Request, b bindingRequest) (*binding, error) {
-	expected := b.refresh
-	if expected == "" {
-		expected = b.code
+func (b *bindingRequest) expected() string {
+	if b.refresh != "" {
+		return b.refresh
 	}
+	return b.code
+}
+
+// needsKey reports whether the client or a resource wants tokens that are bound to a
+// DPoP key.
+func (b *bindingRequest) needsKey() bool {
 	metadata, _ := b.client.Metadata["dpop_bound_access_tokens"].(bool)
-	required := b.required || is(b.client.DPoPBound) || metadata || expected != ""
-	none := &binding{claim: func(context.Context) error { return nil }}
+	return b.required || is(b.client.DPoPBound) || metadata
+}
+
+// accepts checks a confirmation that takes the place of a proof.
+func (b *bindingRequest) accepts(c *Confirmation) error {
+	switch expected := b.expected(); {
+	case c.Thumbprint == "" && b.needsKey():
+		return badRequest(codeInvalidProof, "A DPoP-bound access token is required")
+	case expected != "" && c.Thumbprint != expected:
+		return badRequest(codeInvalidProof, "Client authentication confirmation does not match the bound token")
+	}
+	return nil
+}
+
+// bindToProof checks the proof of a token request, if there is one or if one is needed,
+// and returns its key. The proof is used then. That happens before a code or something
+// like it is used up: a proof that was used before must not cost the client its code.
+func (p *Plugin) bindToProof(ctx context.Context, r *betterauth.Request, b bindingRequest) (*Confirmation, error) {
 	proof := dpopProof(r)
 	if proof == "" {
-		if required {
+		if b.needsKey() || b.expected() != "" {
 			return nil, badRequest(codeInvalidProof, "DPoP proof header is required")
 		}
-		return none, nil
+		return nil, nil
 	}
-	var pending func(ctx context.Context) (bool, error)
-	later := oauth.ReplayStoreFunc(func(_ context.Context, key string, expiresAt time.Time) (bool, error) {
-		pending = func(ctx context.Context) (bool, error) { return p.replays().Reserve(ctx, key, expiresAt) }
-		return true, nil
-	})
 	path := r.Path
 	if path == "" {
 		path = pathToken
 	}
-	verified, err := p.dpopPolicy(later).VerifyProof(ctx, oauth.DPoPCheck{
-		Proof: proof, Method: http.MethodPost, URL: publicURL(r, path), Thumbprint: expected, Time: arrival(r),
+	verified, err := p.dpopPolicy(p.replays()).VerifyProof(ctx, oauth.DPoPCheck{
+		Proof: proof, Method: http.MethodPost, URL: publicURL(r, path), Thumbprint: b.expected(), Time: arrival(r),
 	})
 	if err != nil {
 		return nil, p.proofRefused(err)
 	}
 	p.IssueNonce(r)
-	return &binding{
-		confirmation: &Confirmation{Thumbprint: verified.Thumbprint},
-		claim: func(ctx context.Context) error {
-			unused, err := pending(ctx)
-			if err == nil && !unused {
-				err = badRequest(codeInvalidProof, "DPoP proof jti has already been used")
-			}
-			return err
-		},
-	}, nil
+	return &Confirmation{Thumbprint: verified.Thumbprint}, nil
 }

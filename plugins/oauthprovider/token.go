@@ -35,15 +35,15 @@ var tokenErrors = fieldCodes{fields: map[string]fieldCode{
 }}
 
 func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInput) (TokenResponse, error) {
-	// The decoded form holds only the last of several resources.
-	if form, ok := rawForm(r); ok {
-		given := slices.DeleteFunc(values(form, "resource"), func(s string) bool { return s == "" })
-		if len(given) > 1 {
-			in.Resource = nil
-			for _, s := range given {
-				in.Resource = append(in.Resource, ResourceURI(s))
-			}
-		}
+	if db.InTransaction(ctx) {
+		return TokenResponse{}, errRunningTx
+	}
+	if !slices.Contains(p.grantTypes(), in.GrantType) {
+		return TokenResponse{}, badRequest(codeUnsupportedGrant, "unsupported grant_type "+in.GrantType)
+	}
+	// Before anything is used up that works once.
+	if err := p.ChallengeNonce(r); err != nil {
+		return TokenResponse{}, err
 	}
 	if slices.Contains(p.config.GrantTypes, in.GrantType) {
 		switch in.GrantType {
@@ -85,16 +85,18 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	if found.grant == nil {
+		return TokenResponse{}, p.refuseCode(ctx, found.id, client.ClientID, p.reusedByOwner(ctx, found.id, client.ClientID, verifier))
+	}
 	grant, codeID := found.grant, found.id
 	resources, err := grant.check(client, text(in.RedirectURI), in.Resource.list())
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	scope := text(grant.Request.Scope)
 	if grant.Request.Scope == nil {
 		return TokenResponse{}, Error(http.StatusInternalServerError, codeInvalidScope, "verification scope unset")
 	}
-	scopes := splitScopes(scope)
+	scopes := scopeList(*grant.Request.Scope)
 	if err := client.allowScopes(scopes); err != nil {
 		return TokenResponse{}, err
 	}
@@ -108,64 +110,56 @@ func (p *Plugin) codeGrant(ctx context.Context, r *betterauth.Request, in *Token
 	} else if err != nil {
 		return TokenResponse{}, err
 	}
-	session, err := p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", grant.SessionID))
-	if errors.Is(err, db.ErrNotFound) || err == nil && session.ExpiresAt.Before(time.Now()) {
-		return TokenResponse{}, badRequest(codeInvalidRequest, "session no longer exists")
-	} else if err != nil {
+	requested := parseClaims(grant.Request.Claims).userInfoClaims(p.supportedClaims())
+	// What the code rests on besides the client. Afterwards it is checked again.
+	var session *betterauth.Session
+	valid := func(ctx context.Context) (err error) {
+		session, err = p.Auth().DB().First[betterauth.Session](ctx, db.Eq("id", grant.SessionID))
+		if errors.Is(err, db.ErrNotFound) || err == nil && session.ExpiresAt.Before(time.Now()) {
+			return badRequest(codeInvalidRequest, "session no longer exists")
+		} else if err != nil {
+			return err
+		}
+		return p.checkConsent(ctx, client, approved{
+			userID: user.ID, reference: grant.ReferenceID, scopes: scopes, resources: grant.Resources, claims: requested,
+		})
+	}
+	if err := valid(ctx); err != nil {
 		return TokenResponse{}, err
 	}
-
 	issue := &Issue{
 		Client: client, User: user, Scopes: scopes, Resources: resources, GrantedResources: grant.Resources,
-		ReferenceID: grant.ReferenceID, SessionID: session.ID, AuthTime: millis(float64(grant.AuthTime)),
-		UserInfoClaims: parseClaims(grant.Request.Claims).userInfoClaims(p.supportedClaims()),
-		grantType:      oauth.GrantAuthorizationCode, code: grant, codeID: codeID,
+		ReferenceID: grant.ReferenceID, SessionID: session.ID, AuthTime: millis(float64(grant.AuthTime)), AuthContext: grant.AuthContext,
+		UserInfoClaims: requested, Recheck: valid,
+		grantType: oauth.GrantAuthorizationCode, code: grant, codeID: codeID,
 	}
 	if issue.AuthTime.IsZero() {
 		issue.AuthTime = session.CreatedAt
 	}
-	policy, err := p.policy(ctx, r, client.ClientID, resources, scopes)
-	if err != nil {
+	if issue.policy, err = p.policy(ctx, r, client.ClientID, resources, scopes); err != nil {
 		return TokenResponse{}, err
 	}
-	proof, err := p.bind(ctx, r, bindingRequest{client: client, required: policy.dpopRequired, code: text(grant.Request.DPoPThumbprint)})
-	if err != nil {
+	b := bindingRequest{client: client, required: issue.policy.dpopRequired, code: text(grant.Request.DPoPThumbprint)}
+	if issue.Confirmation, err = p.bindToProof(ctx, r, b); err != nil {
 		return TokenResponse{}, err
 	}
-	take := func(ctx context.Context) error {
-		v, err := p.Auth().Verifications.Take(ctx, codeID)
-		if errors.Is(err, db.ErrNotFound) || err == nil && v.ID != found.rowID {
-			return errCodeTaken
-		}
-		return err
-	}
-	if proof.confirmation != nil {
-		// The record of the proof cannot be part of the transaction.
-		issue.Confirmation = proof.confirmation
-		if err = take(ctx); err == nil {
-			if err := proof.claim(ctx); err != nil {
-				return TokenResponse{}, err
-			}
-		}
-	} else {
-		issue.claim = take
-	}
-	var res TokenResponse
-	if err == nil {
-		res, err = p.issue(ctx, r, issue)
-	}
-	if errors.Is(err, errCodeTaken) {
-		return TokenResponse{}, p.refuseCode(ctx, codeID)
-	}
-	return res, err
-}
 
-var errCodeTaken = errors.New("oauthprovider: another request has used the authorization code")
+	p.rememberCode(ctx, codeID, &grant.Request)
+	issue.started = time.Now()
+	taken, err := p.Auth().Verifications.Take(ctx, codeID)
+	if errors.Is(err, db.ErrNotFound) || err == nil && taken.ID != found.rowID {
+		// Another request was faster, and this one has shown that it is from the client.
+		return TokenResponse{}, p.refuseCode(ctx, codeID, client.ClientID, true)
+	} else if err != nil {
+		return TokenResponse{}, err
+	}
+	return p.issue(ctx, r, issue)
+}
 
 type foundCode struct {
 	id    string // the stored form of the code
 	rowID string
-	grant *CodeGrant
+	grant *CodeGrant // nil for a code that is unknown, expired or used
 }
 
 func (p *Plugin) findCode(ctx context.Context, code string) (*foundCode, error) {
@@ -175,7 +169,7 @@ func (p *Plugin) findCode(ctx context.Context, code string) (*foundCode, error) 
 	}
 	v, err := p.Auth().Verifications.Get(ctx, id)
 	if errors.Is(err, db.ErrNotFound) || err == nil && v.ExpiresAt.Before(time.Now()) {
-		return nil, p.refuseCode(ctx, id)
+		return &foundCode{id: id}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -187,22 +181,15 @@ func (p *Plugin) findCode(ctx context.Context, code string) (*foundCode, error) 
 	return &foundCode{id: id, rowID: v.ID, grant: grant}, nil
 }
 
-// refuseCode refuses a code that is unknown, expired or used. Tokens issued for
-// it are revoked, since somebody else may have got them (RFC 6749 §4.1.2).
-func (p *Plugin) refuseCode(ctx context.Context, codeID string) error {
-	conn, of := p.Auth().DB(), db.Eq("authorizationCodeId", codeID)
-	report := func(err error) {
-		if err != nil {
-			p.Auth().Logger().ErrorContext(ctx, "failed to revoke the tokens of a replayed authorization code", "error", err)
+// refuseCode refuses a code that is unknown, expired or used. If the client has used it
+// before, the tokens from then are revoked, since somebody else may have got them
+// (RFC 6749 §4.1.2).
+func (p *Plugin) refuseCode(ctx context.Context, codeID, clientID string, reused bool) error {
+	if reused {
+		if err := p.endCode(ctx, codeID, clientID); err != nil {
+			return err
 		}
 	}
-	_, err := conn.Delete[AccessToken](ctx, of)
-	report(err)
-	_, err = conn.Delete[RefreshToken](ctx, of)
-	report(err)
-	// See storeAccessToken: a slower redemption may have added one.
-	_, err = conn.Delete[AccessToken](ctx, of)
-	report(err)
 	return badRequest(codeInvalidGrant, "invalid code")
 }
 
@@ -295,7 +282,9 @@ func (p *Plugin) machineGrant(ctx context.Context, r *betterauth.Request, in *To
 			return TokenResponse{}, badRequest(codeInvalidScope, "The following scopes are invalid: "+strings.Join(invalid, ", "))
 		}
 	}
-	return p.issue(ctx, r, &Issue{Client: client, Scopes: scopes, Resources: in.Resource.list(), grantType: oauth.GrantClientCredentials})
+	return p.issue(ctx, r, &Issue{
+		Client: client, Scopes: scopes, Resources: in.Resource.list(), Confirmation: c.confirmation, grantType: oauth.GrantClientCredentials,
+	})
 }
 
 // isUserScope reports whether a scope makes sense only with a user.
@@ -319,13 +308,6 @@ func (g *Grant) AuthenticateClient(ctx context.Context, o ClientAuthOptions) (*A
 // Issue issues the tokens.
 func (g *Grant) Issue(ctx context.Context, in Issue) (TokenResponse, error) {
 	return g.p.IssueTokens(ctx, g.r, g.Type, in)
-}
-
-// Policy checks what issuing tokens for the resources would check, before a
-// grant is used up. The error is an answer for the client.
-func (g *Grant) Policy(ctx context.Context, clientID string, resources, scopes []string) error {
-	_, err := g.p.policy(ctx, g.r, clientID, resources, scopes)
-	return err
 }
 
 // ClientAuthOptions configure [Plugin.AuthenticateClient].
@@ -353,7 +335,8 @@ type AuthenticatedClient struct {
 }
 
 // AuthenticateClient checks the client credentials of a request to an endpoint of
-// an extension. Assertions have to be made for the URL of that endpoint.
+// an extension. Assertions have to be made for the issuer or, with
+// Config.Assertions.AcceptEndpoint, for the URL of that endpoint.
 func (p *Plugin) AuthenticateClient(ctx context.Context, r *betterauth.Request, in ClientCredentials, o ClientAuthOptions) (*AuthenticatedClient, error) {
 	path := r.Path
 	if path == "" {
@@ -385,18 +368,17 @@ func (p *Plugin) AuthenticateClient(ctx context.Context, r *betterauth.Request, 
 	if o.GrantType != "" && !client.Allows(o.GrantType) {
 		return nil, badRequest(codeUnauthorizedClient, "client is not authorized to use grant type "+o.GrantType)
 	}
+	p.rememberClient(r, client.ClientID, c.method)
 	return &AuthenticatedClient{Client: client, Method: c.method, Confirmation: c.confirmation}, nil
 }
 
 // IssueTokens creates tokens and stores them. It is the last step of a grant,
 // after everything has been checked: client, user, scopes and resources are taken
-// as they are, except that the policy of the resources applies.
+// as they are, except that the policy of the resources applies. It must not be called
+// inside a transaction.
 func (p *Plugin) IssueTokens(ctx context.Context, r *betterauth.Request, grantType string, in Issue) (TokenResponse, error) {
 	if grantType == "" || in.Client == nil {
 		return TokenResponse{}, errors.New("oauthprovider: IssueTokens needs a grant type and a client")
-	}
-	if err := in.pending(); err != nil {
-		return TokenResponse{}, err
 	}
 	in.grantType = grantType
 	return p.issue(ctx, r, &in)

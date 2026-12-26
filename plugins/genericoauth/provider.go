@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -22,7 +23,10 @@ import (
 type provider struct {
 	cfg  ProviderConfig
 	http *http.Client
-	log  *slog.Logger
+	// proofs is nil without a DPoPKey. bound is http with proofs then.
+	proofs *proofSigner
+	bound  *http.Client
+	log    *slog.Logger
 	// state is nil until the discovery document is loaded.
 	state atomic.Pointer[endpoints]
 }
@@ -56,6 +60,34 @@ func (p *provider) UseHTTPClient(client *http.Client) {
 	if p.http = p.cfg.HTTPClient; p.http == nil {
 		p.http = client
 	}
+	if p.proofs != nil {
+		bound := http.Client{}
+		if p.http != nil {
+			bound = *p.http
+		}
+		bound.Transport = &oauth.DPoPTransport{Key: p.proofs.key, Base: bound.Transport, Nonces: &p.proofs.nonces}
+		p.bound = &bound
+	}
+}
+
+// proofSigner is a DPoPKey with the nonces that servers have sent for it.
+type proofSigner struct {
+	key        *jose.Key
+	thumbprint string
+	nonces     oauth.MemoryNonceCache
+}
+
+func newProofSigner(key *jose.Key) (*proofSigner, error) {
+	// Mistakes should not wait for the first sign-in.
+	if _, err := oauth.NewDPoPProof(key, oauth.DPoPProofRequest{Method: http.MethodPost, URL: "https://example.com/"}); err != nil {
+		return nil, err
+	}
+	jwk, err := key.PublicJWK()
+	if err != nil {
+		return nil, err
+	}
+	thumbprint, err := jwk.Thumbprint()
+	return &proofSigner{key: key, thumbprint: thumbprint}, err
 }
 
 func (p *provider) Policy() oauth.Policy {
@@ -76,11 +108,13 @@ func (p *provider) Policy() oauth.Policy {
 // client returns the registration, for requests with the client of the provider.
 func (p *provider) client(s *endpoints) *oauth.Client {
 	client := s.client
-	client.HTTPClient = p.http
+	if client.HTTPClient = p.http; p.bound != nil {
+		client.HTTPClient = p.bound
+	}
 	return &client
 }
 
-func (p *provider) AuthorizationURL(_ context.Context, req oauth.AuthorizationRequest) (*url.URL, error) {
+func (p *provider) AuthorizationURL(ctx context.Context, req oauth.AuthorizationRequest) (*url.URL, error) {
 	s := p.state.Load()
 	if s == nil {
 		return nil, errNotAvailable
@@ -105,7 +139,20 @@ func (p *provider) AuthorizationURL(_ context.Context, req oauth.AuthorizationRe
 			opts.Defaults.Set(p.Name, p.Value)
 		}
 	}
-	return p.client(s).AuthorizationURL(req, &opts)
+	if p.proofs != nil {
+		// Binds the code as well (RFC 9449 §10).
+		opts.Fixed.Set("dpop_jkt", p.proofs.thumbprint)
+	}
+	client := p.client(s)
+	target, err := client.AuthorizationURL(req, &opts)
+	if err != nil || !s.push {
+		return target, err
+	}
+	if target, err = client.Push(ctx, target, &oauth.TokenOptions{Header: c.TokenHeader}); err != nil {
+		p.log.ErrorContext(ctx, "the pushed authorization request failed", "error", err)
+		return nil, ErrPushFailed.WithStatus(http.StatusBadGateway)
+	}
+	return target, nil
 }
 
 func (p *provider) Exchange(ctx context.Context, req oauth.CodeExchange) (*oauth.Tokens, error) {
@@ -289,7 +336,7 @@ func (p *provider) userInfo(ctx context.Context, s *endpoints, t *oauth.Tokens, 
 	if s.client.Endpoints.UserInfoURL == "" || t.AccessToken == "" {
 		return nil, noProfile(errors.New("there is no user info endpoint or access token"))
 	}
-	raw, err := fetchUser(ctx, p.http, s.client.Endpoints.UserInfoURL, t.AccessToken)
+	raw, err := p.fetchUserInfo(ctx, s.client.Endpoints.UserInfoURL, t)
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +344,24 @@ func (p *provider) userInfo(ctx context.Context, s *endpoints, t *oauth.Tokens, 
 	delete(raw, "image")
 	setPresent(raw, "image", raw["picture"])
 	return raw, nil
+}
+
+// fetchUserInfo sends a proof if the access token is bound to the key. A provider
+// may still issue bearer tokens to a client with a key, and stored tokens have
+// lost their type, so for these a refusal tells.
+func (p *provider) fetchUserInfo(ctx context.Context, endpoint string, t *oauth.Tokens) (map[string]any, error) {
+	if p.bound != nil && (t.TokenType == "" || strings.EqualFold(t.TokenType, oauth.SchemeDPoP)) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", oauth.SchemeDPoP+" "+t.AccessToken)
+		raw, err := fetch(p.bound, req)
+		if e, ok := errors.AsType[*oauth.ResponseError](err); !ok || t.TokenType != "" || e.StatusCode != http.StatusUnauthorized {
+			return raw, err
+		}
+	}
+	return fetchUser(ctx, p.http, endpoint, t.AccessToken)
 }
 
 // EndSessionURL implements oauth.EndSessionURLer.

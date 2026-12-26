@@ -24,9 +24,10 @@ type ResourceUpdate struct {
 	Name                  *string                   `json:"name,omitzero"`
 	AccessTokenExpiresIn  opt.Value[int64]          `json:"accessTokenTtl,omitzero" check:"int,positive"`
 	RefreshTokenExpiresIn opt.Value[int64]          `json:"refreshTokenTtl,omitzero" check:"int,positive"`
+	AccessTokenFormat     opt.Value[TokenFormat]    `json:"accessTokenFormat,omitzero" check:"oneof=jwt opaque"`
 	Algorithm             opt.Value[jose.Algorithm] `json:"signingAlgorithm,omitzero" check:"oneof=EdDSA ES256 ES512 PS256 RS256"`
 	KeyID                 opt.Value[string]         `json:"signingKeyId,omitzero"`
-	AllowedScopes         opt.Value[[]string]       `json:"allowedScopes,omitzero"`
+	AllowedScopes         opt.Value[[]string]       `json:"allowedScopes,omitzero" check:"min=1" msg.min:"\x60allowedScopes\x60 cannot be empty. Omit it (or pass null) to allow every requested scope, or set \x60disabled: true\x60 to stop issuing tokens for this resource."`
 	Claims                opt.Value[map[string]any] `json:"customClaims,omitzero"`
 	DPoPRequired          *bool                     `json:"dpopBoundAccessTokensRequired,omitzero"`
 	Disabled              *bool                     `json:"disabled,omitzero"`
@@ -90,8 +91,9 @@ func (p *Plugin) createResource(ctx context.Context, r *betterauth.Request, in *
 	c := ResourceConfig{Identifier: in.Identifier, Name: text(in.Name), DPoPRequired: is(in.DPoPRequired), Disabled: is(in.Disabled)}
 	row := c.row()
 	row.AccessTokenExpiresIn, row.RefreshTokenExpiresIn = in.AccessTokenExpiresIn.Ptr(), in.RefreshTokenExpiresIn.Ptr()
-	row.Algorithm, row.KeyID = in.Algorithm.Ptr(), in.KeyID.Ptr()
-	row.AllowedScopes, row.Claims, row.Metadata = in.AllowedScopes.Or(nil), in.Claims.Or(nil), in.Metadata.Or(nil)
+	row.Algorithm, row.KeyID, row.AccessTokenFormat = in.Algorithm.Ptr(), in.KeyID.Ptr(), in.AccessTokenFormat.Ptr()
+	row.AllowedScopes = unlimited(in.AllowedScopes.Or(nil))
+	row.Claims, row.Metadata = in.Claims.Or(nil), in.Metadata.Or(nil)
 	if in.Name != nil {
 		row.Name = *in.Name
 	}
@@ -103,14 +105,27 @@ func (p *Plugin) createResource(ctx context.Context, r *betterauth.Request, in *
 		return Resource{}, err
 	}
 	p.resources.forget(row.Identifier)
-	return *row, nil
+	return row.shown(), nil
+}
+
+// shown returns a resource as clients of the API see it.
+func (res *Resource) shown() Resource {
+	c := *res
+	if len(c.AllowedScopes) == 0 {
+		c.AllowedScopes = nil
+	}
+	return c
 }
 
 func (p *Plugin) listResources(ctx context.Context, r *betterauth.Request, _ *betterauth.None) ([]Resource, error) {
 	if err := p.adminSession(ctx, r, ActionList, ""); err != nil {
 		return nil, err
 	}
-	return p.Auth().DB().Find[Resource](ctx)
+	list, err := p.Auth().DB().Find[Resource](ctx)
+	for i := range list {
+		list[i] = list[i].shown()
+	}
+	return list, err
 }
 
 func (p *Plugin) getResource(ctx context.Context, r *betterauth.Request, in *ResourcePath) (Resource, error) {
@@ -121,7 +136,7 @@ func (p *Plugin) getResource(ctx context.Context, r *betterauth.Request, in *Res
 	if err != nil {
 		return Resource{}, err
 	}
-	return *res, nil
+	return res.shown(), nil
 }
 
 func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *UpdateResourceInput) (Resource, error) {
@@ -135,11 +150,14 @@ func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *
 		Any() any
 	}{
 		"accessTokenTtl": in.AccessTokenExpiresIn, "refreshTokenTtl": in.RefreshTokenExpiresIn, "signingAlgorithm": in.Algorithm,
-		"signingKeyId": in.KeyID, "allowedScopes": in.AllowedScopes, "customClaims": in.Claims, "metadata": in.Metadata,
+		"signingKeyId": in.KeyID, "accessTokenFormat": in.AccessTokenFormat, "customClaims": in.Claims, "metadata": in.Metadata,
 	} {
 		if v.Present() {
 			set[name] = v.Any()
 		}
+	}
+	if in.AllowedScopes.Present() {
+		set["allowedScopes"] = unlimited(in.AllowedScopes.Or(nil))
 	}
 	if in.Name != nil {
 		set["name"] = *in.Name
@@ -158,7 +176,7 @@ func (p *Plugin) updateResource(ctx context.Context, r *betterauth.Request, in *
 		return Resource{}, err
 	}
 	p.resources.forget(identifier)
-	return *res, nil
+	return res.shown(), nil
 }
 
 // DeleteResourceResult confirms that a resource is gone.

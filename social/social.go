@@ -49,7 +49,9 @@ type Config struct {
 	// RedirectURI replaces the callback URL of the auth server.
 	RedirectURI string
 	// Endpoints replaces URLs of the provider, for sandboxes and tests. Empty ones
-	// keep their default. EndSessionURL has no effect.
+	// keep their default. What the provider has next to the replaced URL moves with
+	// it, such as the email addresses of GitHub. EndSessionURL and
+	// PushedAuthorizationURL have no effect.
 	oauth.Endpoints
 
 	// MapProfile changes the profile before it becomes a user. Profile.Raw is

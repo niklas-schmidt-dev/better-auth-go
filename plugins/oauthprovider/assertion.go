@@ -1,6 +1,7 @@
 package oauthprovider
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -27,7 +28,7 @@ var assertionAlgorithms = []jose.Algorithm{
 type assertionCheck struct {
 	token, kind string
 	clientID    string // of the request, if it names one
-	audience    string // the URL of the endpoint
+	endpoint    string // its URL
 	// endpointOnly refuses assertions made for the issuer, so that one that was
 	// meant for the token endpoint cannot change the credentials of the client.
 	endpointOnly bool
@@ -35,8 +36,40 @@ type assertionCheck struct {
 	accept func(c *Client) error
 }
 
-func assertionFailed() error {
-	return challenged(Error(http.StatusUnauthorized, codeInvalidClient, "client assertion signature verification failed"), basicChallenge)
+func assertionFailed(description string) error {
+	return challenged(Error(http.StatusUnauthorized, codeInvalidClient, description), basicChallenge)
+}
+
+// assertionAudiences are the aud claims that an assertion for an endpoint may have. An
+// assertion that names the issuer alone cannot be used by one server at another (RFC
+// 10070 §4).
+func (p *Plugin) assertionAudiences(r *betterauth.Request, endpoint string) []string {
+	issuer := p.issuer(r)
+	if !p.config.Assertions.AcceptEndpoint {
+		return []string{issuer}
+	}
+	accepted := []string{endpoint, issuer}
+	if endpoint == endpointURL(r, pathPush) {
+		accepted = append(accepted, endpointURL(r, pathToken)) // RFC 9126 §2
+	}
+	return unique(accepted)
+}
+
+// checkAudience returns what is wrong with an aud claim, or "".
+func (p *Plugin) checkAudience(aud any, accepted []string, sole bool) string {
+	is := func(s string) bool { return s != "" && slices.Contains(accepted, s) }
+	list := audienceOf(aud)
+	if sole {
+		if len(list) > 0 && !slices.ContainsFunc(list, func(s string) bool { return !is(s) }) {
+			return ""
+		}
+	} else if slices.ContainsFunc(list, is) {
+		return ""
+	}
+	if !p.config.Assertions.AcceptEndpoint && len(accepted) == 1 && sole {
+		return "client assertion aud must be the issuer " + accepted[0]
+	}
+	return "client assertion aud is not an accepted audience"
 }
 
 // verifyAssertion returns the client that has signed the assertion, as it was
@@ -69,7 +102,7 @@ func (p *Plugin) verifyAssertion(ctx context.Context, r *betterauth.Request, c a
 		return nil, badRequest(codeInvalidClient, "client assertion must contain sub or iss claim identifying the client")
 	}
 	if c.clientID != "" && c.clientID != clientID {
-		return nil, badRequest(codeInvalidClient, "client_id in body does not match assertion sub/iss")
+		return nil, badRequest(codeInvalidClient, "client_id does not match assertion sub/iss")
 	}
 
 	client, err := p.Client(ctx, clientID)
@@ -93,9 +126,9 @@ func (p *Plugin) verifyAssertion(ctx context.Context, r *betterauth.Request, c a
 	if err != nil {
 		return nil, err
 	}
-	audiences := []string{c.audience}
+	audiences, sole := []string{c.endpoint}, false
 	if !c.endpointOnly {
-		audiences = append(audiences, p.issuer(r))
+		audiences, sole = p.assertionAudiences(r, c.endpoint), !p.config.Assertions.AcceptEndpoint
 	}
 	want := jose.Expect{
 		Algorithms: assertionAlgorithms, Issuers: []string{clientID}, Subject: clientID, Audiences: audiences,
@@ -104,37 +137,38 @@ func (p *Plugin) verifyAssertion(ctx context.Context, r *betterauth.Request, c a
 	verified, err := jose.Verify[map[string]any](ctx, c.token, keys, want)
 	if errors.Is(err, jose.ErrNoKey) && text(client.KeysURI) != "" {
 		// The client may have published a new key.
-		if keys = p.refreshClientKeys(ctx, client, arrived); keys != nil {
+		if keys = p.refreshClientKeys(ctx, client, arrived, keys); keys != nil {
 			verified, err = jose.Verify[map[string]any](ctx, c.token, keys, want)
 		}
+	}
+	if wrong, ok := errors.AsType[*jose.ClaimError](err); ok && wrong.Claim == "aud" {
+		return nil, assertionFailed(cmp.Or(p.checkAudience(unverified.Claims["aud"], audiences, sole), "client assertion aud is not an accepted audience"))
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)
 		}
-		return nil, assertionFailed()
+		return nil, assertionFailed("client assertion signature verification failed")
 	}
-	audience := ""
-	for _, a := range audienceOf(verified.Claims["aud"]) {
-		if slices.Contains(audiences, a) {
-			audience = a
-			break
-		}
+	if problem := p.checkAudience(verified.Claims["aud"], audiences, sole); problem != "" {
+		return nil, assertionFailed(problem)
 	}
-	return client, p.ConsumeAssertion(ctx, authPrivateKeyJWT+":"+clientID, verified.Claims, audience)
+	return client, p.consumeAssertion(ctx, authPrivateKeyJWT+":"+clientID, verified.Claims)
 }
 
-// audienceOf returns the values of an aud claim.
+// audienceOf returns the values of an aud claim. One that is no string becomes "", which
+// is no audience.
 func audienceOf(v any) []string {
 	switch v := v.(type) {
 	case string:
 		return []string{v}
+	case []string:
+		return v
 	case []any:
 		var out []string
 		for _, v := range v {
-			if s, ok := v.(string); ok {
-				out = append(out, s)
-			}
+			s, _ := v.(string)
+			out = append(out, s)
 		}
 		return out
 	}
@@ -142,14 +176,18 @@ func audienceOf(v any) []string {
 }
 
 // ConsumeAssertion checks the claims of a client assertion whose signature has
-// been verified: it has to be made for one of the audiences, see
-// Assertion.Audiences, expire soon, and be used for the first time (RFC 7523 §3).
-// The namespace separates the ids of assertions, such as "method:clientID".
+// been verified: it has to be made for the audiences, which are Assertion.Audiences and
+// nobody else unless Config.Assertions.AcceptEndpoint is set, expire soon, and be used
+// for the first time (RFC 7523 §3). The namespace separates the ids of assertions, such
+// as "method:clientID".
 func (p *Plugin) ConsumeAssertion(ctx context.Context, namespace string, claims map[string]any, audiences ...string) error {
-	accepted := func(aud string) bool { return aud != "" && slices.Contains(audiences, aud) }
-	if !slices.ContainsFunc(audienceOf(claims["aud"]), accepted) {
-		return badRequest(codeInvalidClient, "client assertion aud does not match the endpoint")
+	if problem := p.checkAudience(claims["aud"], audiences, !p.config.Assertions.AcceptEndpoint); problem != "" {
+		return badRequest(codeInvalidClient, problem)
 	}
+	return p.consumeAssertion(ctx, namespace, claims)
+}
+
+func (p *Plugin) consumeAssertion(ctx context.Context, namespace string, claims map[string]any) error {
 	lifetime, tolerance := p.config.Assertions.MaxLifetime.Seconds(), p.config.Assertions.Leeway.Seconds()
 	now := float64(time.Now().Unix())
 	exp, ok := claims["exp"].(float64)
@@ -234,16 +272,12 @@ func (p *Plugin) clientKeys(ctx context.Context, r *betterauth.Request, c *Clien
 	return set, nil
 }
 
-func (p *Plugin) refreshClientKeys(ctx context.Context, c *Client, arrived int) *jose.KeySet {
+func (p *Plugin) refreshClientKeys(ctx context.Context, c *Client, arrived int, known *jose.KeySet) *jose.KeySet {
 	d := p.discovery(text(c.DiscoveryID))
 	if text(c.DiscoveryID) != "" && (d == nil || d.Transport == nil) {
 		return nil
 	}
-	set, err := p.keys.refresh(ctx, p.keyRequest(c, d), arrived)
-	if err != nil {
-		return nil
-	}
-	return set
+	return p.keys.refresh(ctx, p.keyRequest(c, d), arrived, known)
 }
 
 func (p *Plugin) keyRequest(c *Client, d *ClientDiscovery) keyRequest {
@@ -274,7 +308,7 @@ func (p *Plugin) checkKeysURI(ctx context.Context, r *betterauth.Request, uri, c
 		return "jwks_uri must not include a fragment component"
 	case !netx.IsPublicHost(u.Hostname):
 		return "jwks_uri must not point to a private or reserved address"
-	case r != nil && r.TrustsURL(u.String()):
+	case r != nil && r.TrustsTarget(u.String()):
 		return ""
 	}
 	if d == nil {

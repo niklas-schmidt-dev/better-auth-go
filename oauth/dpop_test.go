@@ -92,7 +92,7 @@ func TestDPoPProof(t *testing.T) {
 	})
 	t.Run("token endpoint", func(t *testing.T) {
 		t.Parallel()
-		proof, err := oauth.NewDPoPProof(ecKey(), oauth.DPoPProofRequest{Method: "POST", URL: "https://IDP.example:443/a/../token?x=1", Nonce: "n"})
+		proof, err := oauth.NewDPoPProof(ecKey(), oauth.DPoPProofRequest{Method: "POST", URL: "https://IDP.example:443/a/../token?x=1#top", Nonce: "n"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,9 +102,6 @@ func TestDPoPProof(t *testing.T) {
 		}
 		if got.URL != testTokenEndpoint || got.Nonce != "n" || got.Thumbprint != thumbprint(t, ecKey()) {
 			t.Errorf("proof = %+v", got)
-		}
-		if _, err := oauth.NewDPoPProof(ecKey(), oauth.DPoPProofRequest{Method: "GET", URL: resourceURL + "#x"}); err == nil {
-			t.Error("a URL with a fragment was accepted")
 		}
 	})
 

@@ -208,6 +208,9 @@ func TestSchema(t *testing.T) {
 func TestMalformedMetadata(t *testing.T) {
 	t.Parallel()
 	a := start(t, organization.Config{})
+	if a.DB().Driver().Name() == "memory" {
+		t.Skip("no other program writes into the memory of this one")
+	}
 	o := a.create(t, a.owner, "acme")
 	table := a.Schema().Table("organization")
 	metadata := *table.Column("metadata")

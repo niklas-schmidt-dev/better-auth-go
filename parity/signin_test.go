@@ -34,7 +34,7 @@ var (
 	}
 	electronPaths = []string{
 		"/sign-in", "/sign-up", "/callback", "/magic-link/verify", "/email-otp/verify-email", "/verify-email", "/one-tap/callback",
-		"/passkey/verify-authentication", "/phone-number/verify",
+		"/passkey/verify-authentication", "/phone-number/verify", "/two-factor/verify-",
 	}
 	passwordPaths = []string{"/sign-in/email", "/sign-in/username", "/sign-in/phone-number"}
 )
@@ -191,8 +191,8 @@ func TestSignInMethods(t *testing.T) {
 			update(t, s, db.Patch{"emailVerified": true, "phoneNumber": phone, "phoneNumberVerified": true})
 			browser := s.Client()
 			browser.Post(t, "/sign-in/anonymous", object{}).Want(t, 200)
-			// The request of the app stays in a cookie although this sign-in fails.
-			browser.Post(t, "/sign-in/email?client_id=electron&state=s&code_challenge=c", object{"email": ada.Email, "password": "wrong"}).Want(t, 401)
+			// The request of the app stays in a cookie, since this sign-in ends elsewhere.
+			browser.Post(t, "/sign-in/social?client_id=electron&state=s&code_challenge=c", object{"provider": "google"}).Want(t, 200)
 			const request = "better-auth.transfer_token"
 			if browser.Cookie(request) == "" {
 				t.Fatal("no request of an app")

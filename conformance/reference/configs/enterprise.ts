@@ -27,7 +27,7 @@ const subscriptionHooks = (env: Environment) => ({
 
 /** An MCP server in the same process, which answers with what it knows about the
  * token. /mcp/tools needs a scope, and /mcp/admin finds out later that it does. */
-const mcpServer = (resource: string) => ({
+export const mcpServer = (resource: string, more: Record<string, unknown> = {}) => ({
 	id: "mcp-server",
 	async onRequest(request: Request, context: any) {
 		const { pathname } = new URL(request.url);
@@ -38,7 +38,7 @@ const mcpServer = (resource: string) => ({
 				if (pathname === "/mcp/admin") throw createInsufficientScopeError(["tools:admin"], "this tool is for administrators");
 				return Response.json({ client: claims.azp, scope: claims.scope, user: typeof claims.sub });
 			},
-			{ resource, challengeScopes: ["tools:call"], requiredScopes: pathname === "/mcp/tools" ? ["tools:call"] : undefined },
+			{ resource, challengeScopes: ["tools:call"], requiredScopes: pathname === "/mcp/tools" ? ["tools:call"] : undefined, ...more },
 		);
 		return { response: await protect(request) };
 	},

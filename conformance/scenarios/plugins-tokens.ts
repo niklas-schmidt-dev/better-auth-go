@@ -276,6 +276,22 @@ scenario("device-authorization", "deny, expiry and validation", async (t) => {
 	await device.request("/device/token", { form: { grant_type: grant, device_code: "x", client_id: "tv" } });
 });
 
+scenario("device-authorization", "polls that come too soon", async (t) => {
+	const device = t.browser();
+	const code = t.data(await device.client.device.code({ client_id: "tv" }));
+	const poll = (label: string) => device.request("/device/token", { json: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: code.device_code, client_id: "tv" }, label });
+	await poll("pending");
+	await t.advance("1s");
+	await poll("too fast");
+	await t.advance("1s");
+	await poll("the wait did not start again");
+	await t.advance("297s");
+	await poll("just before the end");
+	await t.advance("1s");
+	await poll("expired, which counts more than too fast");
+	await poll("gone");
+});
+
 const passkeyRequest = async (t: Context, browser: Browser, path: string) => t.status(await browser.request(path), 200).body;
 
 scenario("passkey", "register and sign in", async (t) => {

@@ -7,6 +7,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/admin"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/anonymous"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/apikey"
+	"github.com/niklas-schmidt-dev/better-auth-go/plugins/ciba"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/deviceauthorization"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/jwt"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
@@ -28,9 +29,12 @@ func newProvider() betterauth.Plugin {
 
 // plugins are those that change the schema, with their default options.
 var plugins = map[string]func() betterauth.Plugin{
-	"admin":                func() betterauth.Plugin { return admin.New(admin.Config{}) },
-	"anonymous":            func() betterauth.Plugin { return anonymous.New(anonymous.Config{}) },
-	"api-key":              func() betterauth.Plugin { return apikey.New(apikey.Config{}) },
+	"admin":     func() betterauth.Plugin { return admin.New(admin.Config{}) },
+	"anonymous": func() betterauth.Plugin { return anonymous.New(anonymous.Config{}) },
+	"api-key":   func() betterauth.Plugin { return apikey.New(apikey.Config{}) },
+	"ciba": func() betterauth.Plugin {
+		return ciba.New(ciba.Config{DisableApprovalLink: true, Notify: func(context.Context, ciba.Notification) error { return nil }})
+	},
 	"device-authorization": func() betterauth.Plugin { return deviceauthorization.New(deviceauthorization.Config{}) },
 	"jwt":                  func() betterauth.Plugin { return jwt.New(jwt.Config{}) },
 	// The tables are those of the provider. The plugin itself would also store its

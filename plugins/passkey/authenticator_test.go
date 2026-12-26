@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -45,6 +46,12 @@ func newKey(a passkey.Algorithm) (key crypto.Signer) {
 		key, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	case passkey.ES512:
 		key, err = ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	case passkey.MLDSA44:
+		key, err = mldsa.GenerateKey(mldsa.MLDSA44())
+	case passkey.MLDSA65:
+		key, err = mldsa.GenerateKey(mldsa.MLDSA65())
+	case passkey.MLDSA87:
+		key, err = mldsa.GenerateKey(mldsa.MLDSA87())
 	case passkey.EdDSA:
 		_, key, err = ed25519.GenerateKey(rand.Reader)
 	default:
@@ -68,6 +75,8 @@ func (d *authenticator) cose() map[int]any {
 		key[1], key[-1], key[-2], key[-3] = 2, curve, point[1:1+size], point[1+size:]
 	case ed25519.PublicKey:
 		key[1], key[-1], key[-2] = 1, 6, []byte(k)
+	case *mldsa.PublicKey:
+		key[1], key[-1] = 7, k.Bytes()
 	case *rsa.PublicKey:
 		key[1], key[-1], key[-2] = 3, k.N.Bytes(), big.NewInt(int64(k.E)).Bytes()
 	}
@@ -76,7 +85,7 @@ func (d *authenticator) cose() map[int]any {
 
 func (d *authenticator) hash() crypto.Hash {
 	switch d.algorithm {
-	case passkey.EdDSA:
+	case passkey.EdDSA, passkey.MLDSA44, passkey.MLDSA65, passkey.MLDSA87:
 		return 0
 	case passkey.ES384, passkey.RS384, passkey.PS384:
 		return crypto.SHA384

@@ -29,6 +29,9 @@ const (
 	keysMaxBytes     = 64 << 10
 	// With keysRetryEvery a server that is down is not asked for every assertion.
 	keysRetryEvery = time.Minute
+	// keysRefetchEvery is how often an unknown key id may cause a request, since anybody
+	// can invent one.
+	keysRefetchEvery = time.Minute
 	// keysRefusalWindow is how long after a failure of their server keys are
 	// used while this process cannot fetch at all.
 	keysRefusalWindow = 5 * time.Minute
@@ -55,6 +58,8 @@ type cachedKeys struct {
 	fetchedAt time.Time
 	sequence  int
 	used      int // the smallest is evicted first
+	// refetchedAt is when an unknown key has caused the last request.
+	refetchedAt time.Time
 }
 
 type keyFetch struct {
@@ -169,14 +174,46 @@ func (k *keyCache) get(ctx context.Context, q keyRequest) (set *jose.KeySet, sta
 	return nil, "", failed
 }
 
-// refresh fetches the keys for an assertion that names an unknown one. Only a
-// fetch that has started after the assertion arrived can answer for it.
-func (k *keyCache) refresh(ctx context.Context, q keyRequest, arrived int) (*jose.KeySet, error) {
-	set, failed := k.load(ctx, q, arrived)
-	if failed != nil {
-		return nil, failed
+// refresh fetches the keys for an assertion that names one which is not in known. Only a
+// fetch that has started after the assertion arrived can answer for it. It returns nil
+// if there is nothing newer, or if the last request for this reason was less than a
+// minute ago.
+func (k *keyCache) refresh(ctx context.Context, q keyRequest, arrived int, known *jose.KeySet) *jose.KeySet {
+	set, f := k.refetch(ctx, q, arrived, known)
+	if f == nil {
+		return set
 	}
-	return set, nil
+	set, err := k.finish(ctx, q, f)
+	if err != nil {
+		return nil
+	}
+	return set
+}
+
+// refetch returns newer keys, or a fetch that may have some, or neither.
+func (k *keyCache) refetch(ctx context.Context, q keyRequest, arrived int, known *jose.KeySet) (*jose.KeySet, *keyFetch) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if c := k.sets[q.key()]; c != nil {
+		if c.set != known {
+			return c.set, nil
+		}
+		if !k.fetches[q.key()].joinable(arrived) {
+			now := time.Now()
+			if now.Sub(c.refetchedAt) < keysRefetchEvery {
+				return nil, nil
+			}
+			c.refetchedAt = now
+		}
+	}
+	f, _ := k.startLocked(ctx, q, arrived, nil)
+	return nil, f
+}
+
+// joinable reports whether the fetch can answer for a request that came before the
+// fetch with the number from.
+func (f *keyFetch) joinable(from int) bool {
+	return f != nil && f.sequence >= from && time.Since(f.startedAt) < keysFetchTimeout
 }
 
 // load fetches a set or waits for a fetch that is under way, if its number is at
@@ -184,11 +221,15 @@ func (k *keyCache) refresh(ctx context.Context, q keyRequest, arrived int) (*jos
 // that nobody fails because of others.
 func (k *keyCache) load(ctx context.Context, q keyRequest, from int) (*jose.KeySet, *fetchError) {
 	f, joined := k.start(ctx, q, from, nil)
-	set, err := f.wait(ctx)
-	if joined && err != nil && err.kind != failedByCanceled {
+	if _, err := f.wait(ctx); joined && err != nil && err.kind != failedByCanceled {
 		f, _ = k.start(ctx, q, from, f)
-		set, err = f.wait(ctx)
 	}
+	return k.finish(ctx, q, f)
+}
+
+// finish waits for a fetch and remembers how it has failed.
+func (k *keyCache) finish(ctx context.Context, q keyRequest, f *keyFetch) (*jose.KeySet, *fetchError) {
+	set, err := f.wait(ctx)
 	if err != nil && q.staleIfError > 0 {
 		k.record(q.key(), err, f.sequence)
 	}
@@ -198,8 +239,12 @@ func (k *keyCache) load(ctx context.Context, q keyRequest, from int) (*jose.KeyS
 func (k *keyCache) start(ctx context.Context, q keyRequest, from int, not *keyFetch) (f *keyFetch, joined bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	return k.startLocked(ctx, q, from, not)
+}
+
+func (k *keyCache) startLocked(ctx context.Context, q keyRequest, from int, not *keyFetch) (f *keyFetch, joined bool) {
 	key, now := q.key(), time.Now()
-	if f := k.fetches[key]; f != nil && f != not && f.sequence >= from && now.Sub(f.startedAt) < keysFetchTimeout {
+	if f := k.fetches[key]; f != not && f.joinable(from) {
 		return f, true
 	}
 	f = &keyFetch{startedAt: now, sequence: k.sequence, done: make(chan struct{})}
@@ -240,7 +285,11 @@ func (k *keyCache) store(key string, set *jose.KeySet, f *keyFetch) *jose.KeySet
 		k.sets = map[string]*cachedKeys{}
 	}
 	k.uses++
-	k.sets[key] = &cachedKeys{set: set, fetchedAt: f.startedAt, sequence: f.sequence, used: k.uses}
+	var refetchedAt time.Time
+	if c := k.sets[key]; c != nil {
+		refetchedAt = c.refetchedAt
+	}
+	k.sets[key] = &cachedKeys{set: set, fetchedAt: f.startedAt, sequence: f.sequence, used: k.uses, refetchedAt: refetchedAt}
 	if len(k.sets) > keysMaxEntries {
 		oldest := ""
 		for key, c := range k.sets {

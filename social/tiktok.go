@@ -28,7 +28,7 @@ func TikTok(c TikTokConfig) oauth.Provider {
 		endpoints: oauth.Endpoints{
 			AuthorizationURL: "https://www.tiktok.com/v2/auth/authorize",
 			TokenURL:         "https://open.tiktokapis.com/v2/oauth/token/",
-			UserInfoURL:      "https://open.tiktokapis.com/v2/user/info/?fields=open_id%2Cavatar_large_url%2Cdisplay_name%2Cusername",
+			UserInfoURL:      "https://open.tiktokapis.com/v2/user/info/",
 		},
 		scopes:   []string{"user.info.profile"},
 		features: pkce,
@@ -38,7 +38,8 @@ func TikTok(c TikTokConfig) oauth.Provider {
 			r.Body.Set("client_secret", r.ClientSecret)
 			return nil
 		}),
-		subject: id("data", "user", "open_id"),
+		subject:        id("data", "user", "open_id"),
+		userInfoParams: netx.Params("fields", "open_id,avatar_large_url,display_name,username"),
 		profile: fromUserInfo(nil, func(raw claims) *oauth.Profile {
 			user := raw.object("data").object("user")
 			return &oauth.Profile{

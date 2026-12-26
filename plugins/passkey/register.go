@@ -57,11 +57,7 @@ func (p *Plugin) verifyRegistration(ctx context.Context, r *betterauth.Request, 
 		return RegistrationResult{}, ErrNotAllowed.WithStatus(http.StatusUnauthorized)
 	}
 
-	algorithms := p.config.Registration.Algorithms
-	if algorithms == nil {
-		algorithms = accepted
-	}
-	reg, err := checkRegistration(response, p.expectation(r, c, origins), algorithms)
+	reg, err := checkRegistration(response, p.expectation(r, c, origins), p.config.Registration.Algorithms)
 	if err != nil {
 		p.Auth().Logger().ErrorContext(ctx, "failed to verify the registration of a passkey", "error", err)
 		return RegistrationResult{}, failed

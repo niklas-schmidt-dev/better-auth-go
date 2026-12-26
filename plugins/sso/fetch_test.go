@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -22,73 +24,67 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func never(string) bool  { return false }
 func always(string) bool { return true }
 
-// TestDialGuard covers names that point to an internal address. The server
-// listens on loopback, so reaching it is the attack.
-func TestDialGuard(t *testing.T) {
+// TestGuard covers names that point to an internal address. What the transport
+// does about them is tested in package netx.
+func TestGuard(t *testing.T) {
 	t.Parallel()
 	hits := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; _, _ = w.Write([]byte("{}")) }))
 	t.Cleanup(server.Close)
-	address := server.Listener.Addr().String()
 	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, network, address)
+		return new(net.Dialer).DialContext(ctx, network, server.Listener.Addr().String())
 	}
-	get := func(c *http.Client) error {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://idp.internal.example/token", nil)
-		if err != nil {
-			t.Fatal(err)
+	resolve := func(address string) netx.LookupFunc {
+		return func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(address)}, nil
 		}
-		res, err := c.Do(req)
+	}
+	unresolved := func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("no such host") }
+	proxy, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := &http.Transport{DialContext: dial, DisableKeepAlives: true}
+	proxied := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true} // which has an internal address
+	const internal, address = "resolves to a non-publicly-routable address (127.0.0.1)", "93.184.216.34"
+	for name, c := range map[string]struct {
+		transport *http.Transport
+		lookup    netx.LookupFunc
+		trusts    func(string) bool
+		refusal   string // "" if the request is sent
+	}{
+		"internal address":                         {direct, resolve("127.0.0.1"), never, internal},
+		"public address":                           {direct, resolve(address), never, ""},
+		"trusted":                                  {direct, resolve("127.0.0.1"), always, ""},
+		"does not resolve":                         {direct, unresolved, never, "could not be resolved"},
+		"internal address and a proxy":             {proxied, resolve("127.0.0.1"), never, internal},
+		"public address and a proxy":               {proxied, resolve(address), never, ""},
+		"only the proxy may be able to resolve it": {proxied, unresolved, never, ""},
+	} {
+		f, before := newFetcher(&http.Client{Transport: c.transport}, c.lookup), hits
+		res, err := f.clientFor(tokenEndpoint, c.trusts).Get("http://idp.internal.example/token")
 		if err == nil {
 			_ = res.Body.Close()
 		}
-		return err
-	}
-	refused := func(err error) bool {
-		e, ok := errors.AsType[*DiscoveryError](err)
-		return ok && e.Code == DiscoveryPrivateHost && strings.Contains(e.Message, "tokenEndpoint") && strings.Contains(e.Message, "idp.internal.example") && strings.Contains(e.Message, "(127.0.0.1)")
-	}
-
-	f := newFetcher(&http.Client{Transport: &http.Transport{DialContext: dial}}, nil)
-	defer f.close()
-	if err := get(f.clientFor(tokenEndpoint, never)); !refused(err) || hits != 0 {
-		t.Errorf("%d requests, error %v", hits, err)
-	}
-	if err := get(f.clientFor(tokenEndpoint, always)); err != nil || hits != 1 {
-		t.Errorf("trusted: %d requests, error %v", hits, err)
-	}
-	// A connection of a trusted request must not be reused for one that is not.
-	if err := get(f.clientFor(tokenEndpoint, never)); !refused(err) || hits != 1 {
-		t.Errorf("after a trusted one: %d requests, error %v", hits, err)
-	}
-
-	// The dialer of the standard library checks before it connects.
-	for _, c := range []*http.Client{{}, {Transport: &http.Transport{}}} {
-		f := newFetcher(c, nil)
-		ctx := context.WithValue(t.Context(), targetKey{}, target{tokenEndpoint, "http://idp.internal.example/token", "idp.internal.example"})
-		if conn, err := f.guarded.DialContext(ctx, "tcp", address); !refused(err) {
-			t.Errorf("connected to %v, error %v", conn, err)
-		}
 		f.close()
+		if c.refusal == "" {
+			if err != nil || hits != before+1 {
+				t.Errorf("%s: %d requests, error %v", name, hits-before, err)
+			}
+			continue
+		}
+		e, ok := errors.AsType[*DiscoveryError](err)
+		if err == nil || !strings.Contains(err.Error(), c.refusal) || hits != before || ok != (c.refusal == internal) {
+			t.Errorf("%s: %d requests, error %v", name, hits-before, err)
+		}
+		if want := `The tokenEndpoint host "idp.internal.example" ` + internal + ". If this is an internal IdP, add its origin to trustedOrigins."; ok && (e.Code != DiscoveryPrivateHost || e.Message != want) {
+			t.Errorf("%s: %s: %s", name, e.Code, e.Message)
+		}
 	}
-
-	// A proxy may have an internal address, so the target is looked up instead.
-	proxy, _ := url.Parse(server.URL)
-	proxied := func(lookup string) *fetcher {
-		return newFetcher(&http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}, func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr(lookup)}, nil
-		})
+	// A name can be private as written, and then has no address to speak of.
+	if err := notPublic(jwksEndpoint, &netx.NotPublicError{Host: "idp.internal"}).Error(); !strings.HasSuffix(err, `The jwksEndpoint host "idp.internal" is not publicly routable. If this is an internal IdP, add its origin to trustedOrigins.`) {
+		t.Error(err)
 	}
-	f = proxied("127.0.0.1")
-	if err := get(f.clientFor(tokenEndpoint, never)); !refused(err) || hits != 1 {
-		t.Errorf("proxy: %d requests, error %v", hits, err)
-	}
-	f.close()
-	f = proxied("93.184.216.34")
-	if err := get(f.clientFor(tokenEndpoint, never)); err != nil || hits != 2 {
-		t.Errorf("proxy: %d requests, error %v", hits, err)
-	}
-	f.close()
 }
 
 // TestLookupGuard covers transports whose connections are out of reach.

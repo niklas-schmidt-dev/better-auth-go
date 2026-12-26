@@ -408,8 +408,8 @@ func AccessTokenFrom(ctx context.Context) (*AccessToken, bool) {
 
 // RequireToken lets only requests with a valid access token reach next and
 // answers all others with a WWW-Authenticate challenge. With DPoP.Nonces the
-// answers to requests with a proof carry the next nonce, so next must not allow
-// anybody to cache them.
+// answers to requests with a proof carry the next nonce, and nobody may cache them,
+// whatever next says.
 func (v *AccessTokenVerifier) RequireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, err := v.VerifyRequest(r.Context(), v.ResourceRequest(r))
@@ -417,12 +417,60 @@ func (v *AccessTokenVerifier) RequireToken(next http.Handler) http.Handler {
 			v.WriteError(w, r, err)
 			return
 		}
-		if v.cfg.DPoP.Nonces != nil && ConfirmationThumbprint(token.Claims["cnf"]) != "" {
-			v.cfg.DPoP.Nonces.SetHeader(w.Header())
+		r = r.WithContext(context.WithValue(r.Context(), accessTokenKey{}, token))
+		if v.cfg.DPoP.Nonces == nil || ConfirmationThumbprint(token.Claims["cnf"]) == "" {
+			next.ServeHTTP(w, r)
+			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accessTokenKey{}, token)))
+		n := &nonceWriter{ResponseWriter: w, nonces: v.cfg.DPoP.Nonces}
+		next.ServeHTTP(n, r)
+		n.begin()
 	})
 }
+
+// nonceWriter adds the next nonce when the answer begins, after the handler has set its
+// headers.
+type nonceWriter struct {
+	http.ResponseWriter
+	nonces *DPoPNonces
+	begun  bool
+}
+
+func (w *nonceWriter) begin() {
+	if w.begun {
+		return
+	}
+	w.begun = true
+	h := w.Header()
+	pragma := h["Pragma"]
+	w.nonces.SetHeader(h)
+	if h["Pragma"] = pragma; pragma == nil { // which the handler decides about, as in Better Auth
+		delete(h, "Pragma")
+	}
+}
+
+func (w *nonceWriter) WriteHeader(status int) {
+	if status >= http.StatusOK || status == http.StatusSwitchingProtocols {
+		w.begin()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *nonceWriter) Write(b []byte) (int, error) {
+	w.begin()
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush implements http.Flusher, for handlers that stream.
+func (w *nonceWriter) Flush() { _ = w.FlushError() }
+
+// FlushError is for http.ResponseController, as Unwrap is for all that is not here.
+func (w *nonceWriter) FlushError() error {
+	w.begin()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *nonceWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // ResourceRequest reads the parts of r that matter for access tokens.
 func (v *AccessTokenVerifier) ResourceRequest(r *http.Request) ResourceRequest {

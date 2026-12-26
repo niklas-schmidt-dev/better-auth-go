@@ -92,15 +92,16 @@ type ProviderInfo struct {
 
 // OIDCInfo is an OIDCConfig without secrets.
 type OIDCInfo struct {
-	DiscoveryURL      *string           `json:"discoveryEndpoint,omitzero"`
-	ClientIDLastFour  string            `json:"clientIdLastFour"`
-	PKCE              *bool             `json:"pkce,omitzero"`
-	AuthorizationURL  *string           `json:"authorizationEndpoint,omitzero"`
-	TokenURL          *string           `json:"tokenEndpoint,omitzero"`
-	UserInfoURL       *string           `json:"userInfoEndpoint,omitzero"`
-	KeysURL           *string           `json:"jwksEndpoint,omitzero"`
-	Scopes            []string          `json:"scopes,omitzero"`
-	TokenEndpointAuth *oauth.AuthMethod `json:"tokenEndpointAuthentication,omitzero"`
+	DiscoveryURL      *string                  `json:"discoveryEndpoint,omitzero"`
+	ClientIDLastFour  string                   `json:"clientIdLastFour"`
+	PKCE              *bool                    `json:"pkce,omitzero"`
+	AuthorizationURL  *string                  `json:"authorizationEndpoint,omitzero"`
+	TokenURL          *string                  `json:"tokenEndpoint,omitzero"`
+	UserInfoURL       *string                  `json:"userInfoEndpoint,omitzero"`
+	KeysURL           *string                  `json:"jwksEndpoint,omitzero"`
+	Scopes            []string                 `json:"scopes,omitzero"`
+	TokenEndpointAuth *oauth.AuthMethod        `json:"tokenEndpointAuthentication,omitzero"`
+	AssertionAudience *oauth.AssertionAudience `json:"clientAssertionAudience,omitzero"`
 }
 
 // SAMLInfo is a SAMLConfig without secrets.
@@ -189,6 +190,7 @@ func (p *Plugin) info(r *betterauth.Request, provider *Provider) ProviderInfo {
 			AuthorizationURL: memberOf[string](raw, "authorizationEndpoint"), TokenURL: memberOf[string](raw, "tokenEndpoint"),
 			UserInfoURL: memberOf[string](raw, "userInfoEndpoint"), KeysURL: memberOf[string](raw, "jwksEndpoint"),
 			Scopes: c.Scopes, TokenEndpointAuth: memberOf[oauth.AuthMethod](raw, "tokenEndpointAuthentication"),
+			AssertionAudience: memberOf[oauth.AssertionAudience](raw, "clientAssertionAudience"),
 		}
 	}
 	if raw, err := rawConfig(provider.SAMLConfig); err == nil && raw != nil {
@@ -503,7 +505,7 @@ func (s *OIDCSettings) endpoints() *OIDCConfig {
 // returns the configuration to store.
 func (p *Plugin) registeredOIDC(ctx context.Context, r *betterauth.Request, in *RegisterInput) (*string, error) {
 	c := in.OIDC.endpoints()
-	if err := c.checkEndpoints(r.TrustsURL); err != nil {
+	if err := c.checkEndpoints(r.TrustsTarget); err != nil {
 		return nil, discoveryResponse(err)
 	}
 	m, err := members(in.OIDC)
@@ -513,7 +515,7 @@ func (p *Plugin) registeredOIDC(ctx context.Context, r *betterauth.Request, in *
 	if in.OIDC.SkipDiscovery != nil && *in.OIDC.SkipDiscovery {
 		c.TokenEndpointAuth = cmp.Or(c.TokenEndpointAuth, oauth.AuthBasic)
 		c.DiscoveryURL = cmp.Or(c.DiscoveryURL, in.Issuer+"/.well-known/openid-configuration")
-	} else if c, err = p.discover(ctx, in.Issuer, c, r.TrustsURL); err != nil {
+	} else if c, err = p.discover(ctx, in.Issuer, c, r.TrustsTarget); err != nil {
 		return nil, discoveryResponse(err)
 	}
 	delete(m, "skipDiscovery")
@@ -802,7 +804,7 @@ func notConfigured(kind string) error {
 // updatedOIDC returns the merged configuration, and whether users are now
 // authenticated by somebody else.
 func (p *Plugin) updatedOIDC(r *betterauth.Request, provider *Provider, in *UpdateInput) (text string, identity bool, err error) {
-	if err := in.OIDC.endpoints().checkEndpoints(r.TrustsURL); err != nil {
+	if err := in.OIDC.endpoints().checkEndpoints(r.TrustsTarget); err != nil {
 		return "", false, discoveryResponse(err)
 	}
 	current, err := rawConfig(provider.OIDCConfig)

@@ -5,9 +5,12 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -18,15 +21,53 @@ type Identity struct {
 	// Account identifies the user for good, unlike an address.
 	Account IdentityKey
 	// Profile is what the provider says about the user, after the mapping. It is as
-	// trustworthy as the provider.
+	// trustworthy as the provider. For Config.ResolveUser it is the result of
+	// Config.MapProfile.
 	Profile oauth.Profile
 	// Claims are those of the userinfo endpoint, or of the ID token if there is
 	// none, and IDTokenClaims those of the verified ID token.
 	Claims        map[string]any
 	IDTokenClaims map[string]any
-	// Attributes are those of a SAML assertion.
-	Attributes map[string][]string
-	Reference  Reference
+	// Attributes are those of a SAML assertion, and NameIDFormat says what kind of
+	// name Account.AccountID is. It may be empty.
+	Attributes   map[string][]string
+	NameIDFormat string
+	Reference    Reference
+}
+
+// clone returns a copy for a callback, which may keep or change it.
+func (id Identity) clone() Identity {
+	id.Claims, id.IDTokenClaims = cloneJSON(id.Claims), cloneJSON(id.IDTokenClaims)
+	id.Profile.Raw, id.Profile.Extra = cloneJSON(id.Profile.Raw), cloneJSON(id.Profile.Extra)
+	id.Attributes = maps.Clone(id.Attributes)
+	for name, values := range id.Attributes {
+		id.Attributes[name] = slices.Clone(values)
+	}
+	return id
+}
+
+func cloneJSON(m map[string]any) map[string]any {
+	out := maps.Clone(m)
+	for name, v := range out {
+		out[name] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		return cloneJSON(v)
+	case []any:
+		out := slices.Clone(v)
+		for i := range out {
+			out[i] = cloneValue(out[i])
+		}
+		return out
+	case []string:
+		return slices.Clone(v)
+	}
+	return v
 }
 
 // IdentityKey is the name of a user at an identity provider.
@@ -55,9 +96,34 @@ type Refusal struct {
 	Message string
 }
 
+// mapProfile returns the profile of an identity after Config.MapProfile.
+func (p *Plugin) mapProfile(ctx context.Context, id Identity) (oauth.Profile, error) {
+	profile := id.Profile
+	if p.config.MapProfile == nil {
+		return profile, nil
+	}
+	log := p.Auth().Logger().With("provider", id.ProviderID, "protocol", string(id.Protocol))
+	mapped := id.clone()
+	if err := p.config.MapProfile(ctx, &mapped); err != nil {
+		log.ErrorContext(ctx, "SSO profile mapping failed", "error", err)
+		return profile, ErrMappingFailed
+	}
+	sent := profile.Email
+	profile.Email, profile.Name, profile.Image = mapped.Profile.Email, mapped.Profile.Name, mapped.Profile.Image
+	if js.ToLower(profile.Email) == js.ToLower(sent) {
+		return profile, nil
+	}
+	if profile.Email != "" && !netx.IsEmail(profile.Email) {
+		log.ErrorContext(ctx, "Config.MapProfile returned an invalid address")
+		return profile, ErrMappingFailed
+	}
+	// The provider has only verified the address it sent.
+	profile.EmailVerified = false
+	return profile, nil
+}
+
 // authentication is a verified identity on its way to a session.
 type authentication struct {
-	protocol  Protocol
 	provider  *Provider
 	reference *Reference
 	signIn    betterauth.ExternalSignIn
@@ -74,8 +140,7 @@ func (p *Plugin) authenticate(ctx context.Context, r *betterauth.Request, a *aut
 	// Users choose the ids of their providers, so the list of trusted ones in the
 	// configuration does not mean them.
 	a.signIn.IgnoreTrustedProviders = true
-	a.identity.ProviderID, a.identity.Profile, a.identity.Reference = provider.ProviderID, *profile, *a.reference
-	a.identity.Protocol = a.protocol
+	a.identity.Profile = *profile
 	resolve := p.config.ResolveUser
 	if c := p.Auth().Config(); resolve != nil && c.SecondaryStorage != nil && (!c.Session.StoreInDatabase || c.Session.PreserveInDatabase) {
 		return nil, ErrResolutionNeedsSessions
@@ -159,9 +224,7 @@ func (p *Plugin) lock(ctx context.Context, id, providerID string) (*Provider, er
 // callback is neither shown nor logged, since its errors may contain the data of
 // the user.
 func (p *Plugin) resolve(ctx context.Context, a *authentication, in *betterauth.ExternalSignIn) error {
-	id := a.identity
-	id.Claims, id.IDTokenClaims = maps.Clone(id.Claims), maps.Clone(id.IDTokenClaims)
-	decision, err := p.config.ResolveUser(ctx, id)
+	decision, err := p.config.ResolveUser(ctx, a.identity.clone())
 	log := p.Auth().Logger()
 	if err != nil {
 		log.ErrorContext(ctx, "SSO user resolution failed")

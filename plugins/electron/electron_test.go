@@ -127,8 +127,8 @@ func TestForeignTransferCookie(t *testing.T) {
 	if got.Token == "" || got.Code != "" {
 		t.Errorf("%s", r.Body)
 	}
-	if browser.Cookie("better-auth.transfer_token") != "" {
-		t.Error("the cookie was kept")
+	if _, ok := r.Cookie("better-auth.electron"); ok {
+		t.Error("a code for nobody")
 	}
 }
 
@@ -141,7 +141,7 @@ func TestSocialSignIn(t *testing.T) {
 	if r.Status != http.StatusFound || !strings.HasPrefix(r.Location(), "https://accounts.google.com/") {
 		t.Fatalf("%d %s %s", r.Status, r.Location(), r.Body)
 	}
-	if n := len(r.Header.Values("Set-Cookie")); n != 2 {
+	if n := len(r.Header.Values("Set-Cookie")); n != 3 {
 		t.Errorf("%d cookies: %q", n, r.Header.Values("Set-Cookie"))
 	}
 	if value, err := url.QueryUnescape(browser.Cookie("better-auth.transfer_token")); err != nil || !strings.Contains(value, `"code_challenge":"`+challenge+`"`) || strings.Contains(value, "method") {
@@ -178,7 +178,7 @@ func TestExchange(t *testing.T) {
 	app := s.Client()
 	r := app.Post(t, "/electron/token", exchange(code), betterauthtest.WithHeader("Origin", "myapp:/")).Want(t, 200)
 	got := r.Decode[exchanged](t)
-	if got.User.Email != betterauthtest.TestUser().Email || got.Token == "" {
+	if got.User.Email != betterauthtest.TestUser().Email || got.Token == "" || r.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("%s", r.Body)
 	}
 	if strings.Contains(browser.Cookie("better-auth.session_token"), got.Token) {
@@ -271,6 +271,11 @@ func TestRevokedSession(t *testing.T) {
 	if len(r.Cookies()) != 0 {
 		t.Errorf("%v", r.Cookies())
 	}
+
+	browser = s.SignIn(t)
+	code = browser.Post(t, "/electron/transfer-user"+asked(), body{}).Want(t, 200).Decode[transferred](t).Code
+	browser.Post(t, "/sign-out", body{}).Want(t, 200)
+	s.Client().Post(t, "/electron/token", exchange(code)).WantError(t, 404, betterauth.ErrInvalidToken)
 }
 
 // put stores a code with another value than the server would.
@@ -331,7 +336,7 @@ func TestRefusedCodes(t *testing.T) {
 		})
 	}
 	s.put(t, "broken", "{")
-	s.Client().Post(t, "/electron/token", exchange("broken")).WantError(t, 500, betterauth.ErrInvalidToken)
+	s.Client().Post(t, "/electron/token", exchange("broken")).WantError(t, 404, betterauth.ErrInvalidToken)
 }
 
 func TestDeletedUser(t *testing.T) {
@@ -378,7 +383,7 @@ func TestTransferUser(t *testing.T) {
 	browser := s.SignIn(t)
 	r := browser.Post(t, "/electron/transfer-user"+asked(), body{"callbackURL": "https://app.example.com/callback"}).Want(t, 200)
 	got := r.Decode[transferred](t)
-	if got.URL == nil || *got.URL != "https://app.example.com/callback" || !got.Redirect || got.Code == "" {
+	if got.URL == nil || *got.URL != "https://app.example.com/callback" || !got.Redirect || got.Code == "" || r.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("%s", r.Body)
 	}
 	if _, ok := r.Cookie("better-auth.electron"); !ok {

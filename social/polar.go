@@ -2,7 +2,8 @@ package social
 
 import "github.com/niklas-schmidt-dev/better-auth-go/oauth"
 
-// Polar returns the Polar provider.
+// Polar returns the Polar provider. The user can also be an organization, which
+// may have no email address.
 func Polar(c Config) oauth.Provider {
 	return build(c, spec{
 		id:   "polar",
@@ -14,13 +15,12 @@ func Polar(c Config) oauth.Provider {
 		},
 		scopes:   []string{"openid", "profile", "email"},
 		features: pkce | prompt,
-		subject:  id("id"),
+		subject:  id("sub"),
 		profile: fromUserInfo(nil, func(raw claims) *oauth.Profile {
 			return &oauth.Profile{
-				Name:          raw.first("public_name", "username"),
+				Name:          raw.str("name"),
 				Email:         raw.str("email"),
 				EmailVerified: raw.flag("email_verified"),
-				Image:         raw.str("avatar_url"),
 			}
 		}),
 	})

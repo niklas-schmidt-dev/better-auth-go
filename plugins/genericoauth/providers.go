@@ -67,7 +67,21 @@ func Keycloak(issuer string, c ProviderConfig) ProviderConfig {
 // Okta completes the configuration of an Okta authorization server, such as
 // "https://dev-1.okta.com/oauth2/default".
 func Okta(issuer string, c ProviderConfig) ProviderConfig {
+	c.Auth = forTokenEndpoint(c.Auth)
 	return c.complete(ProviderConfig{ID: "okta", DiscoveryURL: discoveryURL(issuer), Scopes: openID()})
+}
+
+// forTokenEndpoint keeps the issuer from client assertions, so that they are made
+// for the token endpoint. Some providers document no other audience.
+func forTokenEndpoint(auth oauth.ClientAuth) oauth.ClientAuth {
+	sign, ok := auth.(oauth.PrivateKeyJWT)
+	if !ok {
+		return auth
+	}
+	return oauth.PrivateKeyJWT(func(ctx context.Context, r oauth.AssertionRequest) (string, error) {
+		r.Issuer = ""
+		return sign(ctx, r)
+	})
 }
 
 func discoveryURL(issuer string) string {
@@ -172,9 +186,17 @@ func Slack(c ProviderConfig) ProviderConfig {
 		ID: "slack", AuthorizationURL: "https://slack.com/openid/connect/authorize", TokenURL: "https://slack.com/api/openid.connect.token",
 		UserInfoURL: userInfo, Scopes: openID(), AccountSubject: bySub,
 		load: func(ctx context.Context, client *http.Client, t *oauth.Tokens) (map[string]any, error) {
-			res, err := fetchUser(ctx, client, userInfo, t.AccessToken)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, userInfo, nil)
 			if err != nil {
 				return nil, err
+			}
+			req.Header.Set("Authorization", oauth.SchemeBearer+" "+t.AccessToken)
+			res, err := fetch(client, req)
+			if err != nil {
+				return nil, err
+			}
+			if !js.Bool(res["ok"]) { // errors have status 200 here
+				return nil, noProfile(errors.New("Slack reported no success"))
 			}
 			if res["picture"] == nil {
 				res["picture"] = res["https://slack.com/user_image_512"]
@@ -235,6 +257,7 @@ func MicrosoftEntraID(tenantID string, c ProviderConfig) ProviderConfig {
 			err: errors.New("MicrosoftEntraID requires a concrete Microsoft Entra tenant GUID; use social.Microsoft for common, organizations or consumers"),
 		})
 	}
+	c.Auth = forTokenEndpoint(c.Auth)
 	authority := "https://login.microsoftonline.com/" + tenant
 	return c.complete(ProviderConfig{
 		ID:                     "microsoft-entra-id",

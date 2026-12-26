@@ -3,6 +3,7 @@ package oauthprovider
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -10,21 +11,18 @@ import (
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
-	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
-// source is how a client comes to the server. It decides what the client may
-// choose itself.
-type source uint8
+// managed is the source of clients that an administrator creates. It decides, with the
+// others, what a client may choose itself.
+const managed ClientSource = ""
 
-const (
-	managed    source = iota // created by a user or an administrator
-	dynamic                  // POST /oauth2/register
-	discovered               // see ClientDiscovery
-)
+// registers reports whether the client describes itself, so that it gets what the
+// configuration provides for registered clients.
+func (s ClientSource) registers() bool { return s == SourceRegistration || s == SourceDocument }
 
 var registerErrors = fieldCodes{other: codeInvalidMetadata, fields: map[string]fieldCode{
 	"redirect_uris":             {any: codeInvalidRedirectURI},
@@ -55,7 +53,10 @@ func (p *Plugin) register(ctx context.Context, r *betterauth.Request, in *Regist
 		}
 	}
 
-	spec := &clientSpec{ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata, subjectType: in.SubjectType}
+	spec := &clientSpec{
+		ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata, subjectType: in.SubjectType,
+		idTokenAlgorithm: in.IDTokenAlgorithm, metadata: p.extensionMetadata(in.Extra),
+	}
 	if spec.GrantTypes != nil {
 		// Clients send the same list to every server, so grants this one does not
 		// have are left out (RFC 7591 §3.2.1).
@@ -69,7 +70,7 @@ func (p *Plugin) register(ctx context.Context, r *betterauth.Request, in *Regist
 	if s == nil && grant == nil && slices.Contains(spec.GrantTypes, oauth.GrantClientCredentials) {
 		return ClientInfo{}, badRequest(codeInvalidMetadata, "client_credentials grant requires authenticated registration")
 	}
-	n := newClient{source: dynamic, spec: spec, resources: Resources(in.Resources).list()}
+	n := newClient{source: SourceRegistration, spec: spec, resources: Resources(in.Resources).list()}
 	if s != nil {
 		if err := p.authorizeClient(ctx, r, s, ActionCreate, ""); err != nil {
 			return ClientInfo{}, err
@@ -78,7 +79,14 @@ func (p *Plugin) register(ctx context.Context, r *betterauth.Request, in *Regist
 			return ClientInfo{}, err
 		}
 	} else if grant != nil {
-		n.referenceID = grant.ReferenceID
+		n.referenceID, n.machineScopes = grant.ReferenceID, normalScopes(grant.MachineScopes)
+		grants := spec.GrantTypes
+		if grants == nil {
+			grants = []string{oauth.GrantAuthorizationCode}
+		}
+		if err := p.checkMachineScopes(n.machineScopes, grants, text(spec.AuthMethod)); err != nil {
+			return ClientInfo{}, err
+		}
 	}
 	return p.create(ctx, r, n)
 }
@@ -111,7 +119,7 @@ func (p *Plugin) initialGrant(ctx context.Context, r *betterauth.Request, in *Re
 	if grant == nil {
 		return nil, invalid
 	}
-	return grant, grant.pending()
+	return grant, nil
 }
 
 func (p *Plugin) setOwner(ctx context.Context, n *newClient, s *betterauth.SessionUser) error {
@@ -137,7 +145,7 @@ func (p *Plugin) commonGrants(requested []string) ([]string, error) {
 
 // newClient is a client to be stored.
 type newClient struct {
-	source        source
+	source        ClientSource
 	spec          *clientSpec
 	userID        string
 	referenceID   string
@@ -160,9 +168,6 @@ func (p *Plugin) create(ctx context.Context, r *betterauth.Request, n newClient)
 	}
 	if stored.secret != "" {
 		i.Secret = p.config.Prefix.ClientSecret + stored.secret
-		if d := p.config.Registration.SecretExpiresIn; d > 0 && n.source == dynamic {
-			i.SecretExpiresAt = ptr(stored.client.CreatedAt.Add(d).Unix())
-		}
 	}
 	i.Resources = stored.resources
 	r.SetStatus(http.StatusCreated)
@@ -178,7 +183,7 @@ type storedClient struct {
 
 func (p *Plugin) persist(ctx context.Context, r *betterauth.Request, n *newClient) (*storedClient, error) {
 	s, reg := n.spec, &p.config.Registration
-	if n.source == dynamic && text(s.Scope) == "" {
+	if n.source == SourceRegistration && text(s.Scope) == "" {
 		scopes := reg.Scopes
 		if scopes == nil {
 			scopes = p.config.Scopes
@@ -189,15 +194,26 @@ func (p *Plugin) persist(ctx context.Context, r *betterauth.Request, n *newClien
 	if err := s.complete(p.defaultApplicationType(n.source, s)); err != nil {
 		return nil, err
 	}
+	if err := s.checkLinks(); err != nil {
+		return nil, err
+	}
 	if err := p.checkClient(ctx, r, s, n.source, n.discovery); err != nil {
 		return nil, err
+	}
+	if n.existing == nil { // else once the current metadata is known
+		if err := p.checkExtensionMetadata(ctx, s, s.metadata); err != nil {
+			return nil, err
+		}
 	}
 	out := &storedClient{}
 	row, err := p.row(ctx, n, out)
 	if err != nil {
 		return nil, err
 	}
-	if n.source == dynamic {
+	if err := p.allowEndSession(ctx, n, row); err != nil {
+		return nil, err
+	}
+	if n.source == SourceRegistration {
 		allowed := slices.Concat(reg.Resources, reg.AdditionalResources)
 		for _, id := range n.resources {
 			if !slices.Contains(allowed, id) {
@@ -227,23 +243,27 @@ func (p *Plugin) row(ctx context.Context, n *newClient, out *storedClient) (*Cli
 	row.CreatedAt, row.UpdatedAt = &now, &now
 	row.MachineScopes = append(Strings{}, n.machineScopes...)
 	row.ReferenceID, row.UserID = ptr(n.referenceID), ptr(n.userID)
-	if n.source != managed {
+	if n.source.registers() {
 		// What the client may do is decided by the operator, not by what it has
 		// asked for.
 		row.Scopes = p.config.registrationScopes()
 	}
-	if n.source == dynamic && !row.Public() && p.config.Registration.OptionalPKCE && row.RequirePKCE == nil {
+	if n.source == SourceRegistration && !row.Public() && p.config.Registration.OptionalPKCE && row.RequirePKCE == nil {
 		row.RequirePKCE = new(bool)
 	}
 	if n.discovery != nil {
 		row.DiscoveryID = &n.discovery.ID
 	}
-	var err error
+	err := s.secretExpiresAt.check()
+	if err != nil {
+		return nil, err
+	}
 	if row.ClientID = n.clientID; row.ClientID == "" {
 		if row.ClientID, err = generated(ctx, p.config.GenerateClientID); err != nil {
 			return nil, err
 		}
 	}
+	row.Sector = ptr(sectorOf(row.ClientID, row.RedirectURIs))
 	if s.Keys != nil {
 		keys, err := s.Keys.encode()
 		if err != nil {
@@ -260,7 +280,123 @@ func (p *Plugin) row(ctx context.Context, n *newClient, out *storedClient) (*Cli
 	}
 	stored, err := p.storeSecret(ctx, out.secret)
 	row.Secret = &stored
+	if row.SecretExpiresAt = s.secretExpiresAt.column(); n.source == SourceRegistration {
+		if d := p.config.Registration.SecretExpiresIn; d > 0 {
+			row.SecretExpiresAt = ptr(now.Add(d).Truncate(time.Second))
+		}
+	}
 	return row, err
+}
+
+// sectorOf returns what the pairwise subjects of a client are derived from (OpenID
+// Connect Core §8.1). Only an https host says whose client it is. Any app can take a
+// custom scheme, and any program a port of the loopback interface, so other clients
+// share their subjects with nobody. No host contains a slash.
+func sectorOf(clientID string, redirectURIs []string) string {
+	sector := ""
+	for _, uri := range redirectURIs {
+		u, err := netx.ParseURL(uri)
+		if err != nil || u.Scheme != "https" {
+			return "client/" + clientID
+		}
+		if sector == "" {
+			sector = u.Host()
+		}
+	}
+	if sector == "" {
+		return "client/" + clientID
+	}
+	return sector
+}
+
+// allowEndSession asks whether a client that nobody has checked may end sessions. It
+// is asked only once. A client that is found again keeps what is stored.
+func (p *Plugin) allowEndSession(ctx context.Context, n *newClient, row *Client) error {
+	policy := p.config.Registration.AllowEndSession
+	if n.source == managed || n.existing != nil || policy == nil {
+		return nil
+	}
+	doc := n.spec.document()
+	doc.ClientID = row.ClientID
+	allowed, err := policy(ctx, NewClient{Source: n.source, Document: doc})
+	if err != nil || !allowed {
+		return err
+	}
+	row.EnableEndSession = &allowed
+	return row.checkLogoutOrigins()
+}
+
+// checkLogoutOrigins holds the post-logout redirect URIs of a client to the origins
+// of its redirect URIs. Otherwise a client that ends sessions could send users
+// anywhere.
+func (c *Client) checkLogoutOrigins() error {
+	if text(c.DiscoveryID) != "" { // which is a URL of the same owner
+		return checkLogoutOrigins(c.PostLogoutRedirectURIs, append(slices.Clip(c.RedirectURIs), c.ClientID), "its redirect_uris or client_id")
+	}
+	return checkLogoutOrigins(c.PostLogoutRedirectURIs, c.RedirectURIs, "its redirect_uris")
+}
+
+func checkLogoutOrigins(uris, owned []string, description string) error {
+	allowed := map[string]bool{}
+	for _, uri := range owned {
+		allowed[redirectOrigin(uri)] = true
+	}
+	delete(allowed, "")
+	for _, uri := range uris {
+		if !allowed[redirectOrigin(uri)] {
+			return badRequest(codeInvalidMetadata, "post_logout_redirect_uri "+uri+" must share an origin with "+description)
+		}
+	}
+	return nil
+}
+
+// redirectOrigin is the origin of a redirect URI. Those on the loopback interface have
+// none with a port, since apps choose it when they start (RFC 8252 §7.3).
+func redirectOrigin(uri string) string {
+	u, err := netx.ParseURL(uri)
+	if err != nil {
+		return ""
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") && (u.Hostname == "localhost" || netx.IsLoopbackIP(u.Hostname)) {
+		return u.Scheme + "://" + u.Hostname
+	}
+	return u.Scheme + "://" + u.Host()
+}
+
+// extensionMetadata returns the members that extensions define.
+func (p *Plugin) extensionMetadata(given map[string]any) map[string]any {
+	var out map[string]any
+	for _, e := range p.extensions {
+		if e.ClientMetadata == nil {
+			continue
+		}
+		for _, name := range e.ClientMetadata.Fields {
+			if v, ok := given[name]; ok {
+				if out == nil {
+					out = map[string]any{}
+				}
+				out[name] = v
+			}
+		}
+	}
+	return out
+}
+
+// checkExtensionMetadata asks the extensions about a client as it will be stored.
+func (p *Plugin) checkExtensionMetadata(ctx context.Context, s *clientSpec, metadata map[string]any) error {
+	for _, e := range p.extensions {
+		if e.ClientMetadata == nil || e.ClientMetadata.Check == nil {
+			continue
+		}
+		stored := map[string]any(withoutReservedMetadata(metadata))
+		if stored == nil {
+			stored = map[string]any{}
+		}
+		if err := e.ClientMetadata.Check(ctx, ClientMetadataInput{Client: s.document(), Metadata: stored}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // client converts the metadata to a row, except for keys and what the server
@@ -271,9 +407,11 @@ func (s *clientSpec) client() *Client {
 		Name: s.Name, URI: s.URI, Icon: s.LogoURI, Contacts: s.Contacts, Terms: s.TermsURI, Policy: s.PolicyURI,
 		SoftwareID: s.SoftwareID, SoftwareVersion: s.SoftwareVersion, SoftwareStatement: s.SoftwareStatement,
 		RedirectURIs: s.RedirectURIs, PostLogoutRedirectURIs: s.PostLogoutRedirectURIs, BackchannelLogoutURI: s.BackchannelLogoutURI,
-		BackchannelLogoutSessionRequired: s.BackchannelLogoutSessionRequired, AuthMethod: s.AuthMethod,
+		BackchannelLogoutSessionRequired: s.BackchannelLogoutSessionRequired, FrontchannelLogoutURI: s.FrontchannelLogoutURI,
+		FrontchannelLogoutSessionRequired: s.FrontchannelLogoutSessionRequired, AuthMethod: s.AuthMethod,
 		ApplicationType: s.ApplicationType, KeysURI: s.KeysURI, GrantTypes: s.GrantTypes, ResponseTypes: s.ResponseTypes,
-		RequirePKCE: s.requirePKCE, DPoPBound: s.DPoPBound, Metadata: withoutReservedMetadata(s.metadata),
+		RequirePKCE: s.requirePKCE, DPoPBound: s.DPoPBound, RequirePushedRequests: s.RequirePushedRequests,
+		IDTokenAlgorithm: s.idTokenAlgorithm, Metadata: withoutReservedMetadata(s.metadata),
 	}
 	if c.RedirectURIs == nil {
 		c.RedirectURIs = []string{}
@@ -292,7 +430,11 @@ func (p *Plugin) storeClient(ctx context.Context, n *newClient, row *Client, out
 			return err
 		}
 	} else {
-		updated, err := conn.Update[Client](ctx, row.documentPatch(), db.Eq("clientId", row.ClientID), db.Eq("clientDiscoveryId", *row.DiscoveryID))
+		set, err := p.refreshPatch(ctx, n, row)
+		if err != nil {
+			return err
+		}
+		updated, err := conn.Update[Client](ctx, set, db.Eq("clientId", row.ClientID), db.Eq("clientDiscoveryId", *row.DiscoveryID))
 		if errors.Is(err, db.ErrNotFound) {
 			return badRequest(codeInvalidClient, "client no longer exists")
 		}
@@ -320,6 +462,53 @@ func (p *Plugin) storeClient(ctx context.Context, n *newClient, row *Client, out
 	return nil
 }
 
+// refreshPatch brings a client up to date with its document. It looks at the row as it
+// is now: an administrator may have changed it while the document was fetched.
+func (p *Plugin) refreshPatch(ctx context.Context, n *newClient, row *Client) (db.Patch, error) {
+	set := row.documentPatch()
+	if n.existing.Sector == nil { // a client of an older version keeps its subjects
+		set["sectorIdentifier"] = nil
+	}
+	current, err := p.Auth().DB().First[Client](ctx, db.Eq("clientId", row.ClientID))
+	if errors.Is(err, db.ErrNotFound) {
+		return set, nil // the update will notice
+	}
+	if err != nil {
+		return nil, err
+	}
+	if is(current.EnableEndSession) {
+		if err := row.checkLogoutOrigins(); err != nil {
+			return nil, err
+		}
+	}
+	defines, fields := false, map[string]bool{}
+	for _, e := range p.extensions {
+		if e.ClientMetadata != nil {
+			defines = true
+			for _, name := range e.ClientMetadata.Fields {
+				fields[name] = true
+			}
+		}
+	}
+	if !defines {
+		return set, nil
+	}
+	// The document owns the members of extensions, and an administrator the others.
+	merged := maps.Clone(map[string]any(current.Metadata))
+	maps.DeleteFunc(merged, func(name string, _ any) bool { return fields[name] })
+	if merged == nil {
+		merged = map[string]any{}
+	}
+	maps.Copy(merged, n.spec.metadata)
+	if err := p.checkExtensionMetadata(ctx, n.spec, merged); err != nil {
+		return nil, err
+	}
+	if len(fields) > 0 {
+		set["metadata"] = nullableObject(withoutReservedMetadata(merged))
+	}
+	return set, nil
+}
+
 // documentPatch replaces what a client document says. Members that are gone from
 // the document are cleared, except the subject type, on which the identifiers of
 // users depend. What the operator has set stays.
@@ -329,15 +518,14 @@ func (c *Client) documentPatch() db.Patch {
 		"name": c.Name, "uri": c.URI, "icon": c.Icon, "tos": c.Terms, "policy": c.Policy, "contacts": list(c.Contacts),
 		"jwks": c.Keys, "jwksUri": c.KeysURI, "softwareId": c.SoftwareID, "softwareVersion": c.SoftwareVersion,
 		"softwareStatement": c.SoftwareStatement, "postLogoutRedirectUris": list(c.PostLogoutRedirectURIs),
-		"responseTypes": list(c.ResponseTypes), "dpopBoundAccessTokens": c.DPoPBound, "redirectUris": c.RedirectURIs,
+		"frontchannelLogoutUri": c.FrontchannelLogoutURI, "frontchannelLogoutSessionRequired": c.FrontchannelLogoutSessionRequired,
+		"requirePushedAuthorizationRequests": c.RequirePushedRequests, "idTokenSignedResponseAlg": c.IDTokenAlgorithm,
+		"sectorIdentifier": c.Sector, "responseTypes": list(c.ResponseTypes), "dpopBoundAccessTokens": c.DPoPBound, "redirectUris": c.RedirectURIs,
 		"scopes": nullable(c.Scopes), "tokenEndpointAuthMethod": c.AuthMethod, "applicationType": c.ApplicationType,
 		"grantTypes": nullable(c.GrantTypes), "updatedAt": *c.UpdatedAt,
 	}
 	if c.SubjectType != nil {
 		set["subjectType"] = c.SubjectType
-	}
-	if c.Metadata != nil {
-		set["metadata"] = nullableObject(c.Metadata)
 	}
 	return set
 }
@@ -369,9 +557,12 @@ func (p *Plugin) RegisterDiscovered(ctx context.Context, d DiscoveredClient) (c 
 		}
 	}
 	for try := range 2 {
-		spec := &clientSpec{ClientMetadata: doc.ClientMetadata, ClientAuthMetadata: doc.ClientAuthMetadata, clientID: doc.ClientID, subjectType: doc.SubjectType}
+		spec := &clientSpec{
+			ClientMetadata: doc.ClientMetadata, ClientAuthMetadata: doc.ClientAuthMetadata, clientID: doc.ClientID,
+			subjectType: doc.SubjectType, idTokenAlgorithm: doc.IDTokenAlgorithm, metadata: p.extensionMetadata(doc.Extra),
+		}
 		spec.AuthMethod = &method
-		n := &newClient{source: discovered, spec: spec, clientID: doc.ClientID, discovery: d.Discovery, existing: d.Existing}
+		n := &newClient{source: SourceDocument, spec: spec, clientID: doc.ClientID, discovery: d.Discovery, existing: d.Existing}
 		stored, err := p.persist(ctx, r, n)
 		if err == nil {
 			return stored.client, stored.created, nil
@@ -394,12 +585,12 @@ func (p *Plugin) RegisterDiscovered(ctx context.Context, d DiscoveredClient) (c 
 
 // defaultApplicationType is what a client is that does not say so. A discovered
 // one stays without.
-func (p *Plugin) defaultApplicationType(src source, s *clientSpec) ApplicationType {
+func (p *Plugin) defaultApplicationType(src ClientSource, s *clientSpec) ApplicationType {
 	configured := p.config.Registration.ApplicationType
 	switch {
-	case src == discovered:
+	case src == SourceDocument:
 		return ""
-	case src == managed:
+	case src != SourceRegistration:
 		return ApplicationWeb
 	case configured != ApplicationInferred:
 		return configured
@@ -470,20 +661,27 @@ func safeLink(name, uri string) bool {
 	return name == "logo_uri" && strings.HasPrefix(strings.ToLower(uri), "data:image/")
 }
 
-// checkClient validates complete metadata.
-func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clientSpec, src source, d *ClientDiscovery) error {
+func (m *MetadataOf[LogoutURI]) checkLinks() error {
+	for _, link := range []struct {
+		name string
+		uri  *string
+	}{{"client_uri", m.URI}, {"logo_uri", m.LogoURI}, {"tos_uri", m.TermsURI}, {"policy_uri", m.PolicyURI}} {
+		if !safeLink(link.name, text(link.uri)) {
+			return badRequest(codeInvalidMetadata, link.name+" cannot use a scheme that runs code")
+		}
+	}
+	return nil
+}
+
+// checkClient validates complete metadata, except for what extensions define.
+func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clientSpec, src ClientSource, d *ClientDiscovery) error {
 	refuse := func(description string) error { return badRequest(codeInvalidMetadata, description) }
 	method, appType := *s.AuthMethod, text(s.ApplicationType)
 	if method != authNone && !slices.Contains(p.authMethods(), method) {
 		return refuse("unsupported token_endpoint_auth_method " + method)
 	}
-	for _, link := range []struct {
-		name string
-		uri  *string
-	}{{"client_uri", s.URI}, {"logo_uri", s.LogoURI}, {"tos_uri", s.TermsURI}, {"policy_uri", s.PolicyURI}} {
-		if !safeLink(link.name, text(link.uri)) {
-			return refuse(link.name + " cannot use a scheme that runs code")
-		}
+	if is(s.RequirePushedRequests) && !p.pushes() && p.config.ResolveRequestURI == nil {
+		return refuse("require_pushed_authorization_requests needs pushed authorization requests to be enabled")
 	}
 	usesCode := slices.Contains(s.GrantTypes, oauth.GrantAuthorizationCode)
 	if usesCode && len(s.RedirectURIs) == 0 {
@@ -505,7 +703,7 @@ func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clie
 			return badRequest(codeInvalidRedirectURI, netx.ErrInsecureRedirect.Error()+": "+uri)
 		}
 	}
-	if src == discovered {
+	if src == SourceDocument {
 		if _, err := p.commonGrants(s.GrantTypes); err != nil {
 			return err
 		}
@@ -526,8 +724,11 @@ func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clie
 	if err := p.checkSubjectType(s); err != nil {
 		return err
 	}
+	if algorithms := p.idTokenAlgorithms(); s.idTokenAlgorithm != nil && !slices.Contains(algorithms, *s.idTokenAlgorithm) {
+		return refuse("id_token_signed_response_alg must be one of " + joined(algorithms))
+	}
 	allowed := p.config.Scopes
-	if src != managed {
+	if src.registers() {
 		allowed = p.config.registrationScopes()
 	}
 	for scope := range strings.SplitSeq(text(s.Scope), " ") {
@@ -535,13 +736,54 @@ func (p *Plugin) checkClient(ctx context.Context, r *betterauth.Request, s *clie
 			return badRequest(codeInvalidScope, "cannot request scope "+scope)
 		}
 	}
-	if src != managed && s.requirePKCE != nil && !*s.requirePKCE {
+	if src.registers() && s.requirePKCE != nil && !*s.requirePKCE {
 		return refuse("pkce is required for registered clients.")
 	}
 	if err := p.checkKeys(ctx, r, s, d); err != nil {
 		return err
 	}
-	return p.checkBackchannel(text(s.BackchannelLogoutURI), s.BackchannelLogoutURI != nil)
+	if err := p.checkBackchannel(text(s.BackchannelLogoutURI), s.BackchannelLogoutURI != nil); err != nil {
+		return err
+	}
+	return s.checkFrontchannel()
+}
+
+func joined[S ~string](list []S) string {
+	out := make([]string, len(list))
+	for i, s := range list {
+		out[i] = string(s)
+	}
+	return strings.Join(out, ", ")
+}
+
+// checkFrontchannel accepts only the origins of the redirect URIs (OpenID Connect
+// Front-Channel Logout 1.0 §2). The browser requests the URI, so it may be on a private
+// network.
+func (s *clientSpec) checkFrontchannel() error {
+	if s.FrontchannelLogoutURI == nil {
+		return nil
+	}
+	refuse := func(description string) error {
+		return badRequest(codeInvalidMetadata, "frontchannel_logout_uri "+description)
+	}
+	uri := *s.FrontchannelLogoutURI
+	u, err := netx.ParseURL(uri)
+	switch {
+	case err != nil:
+		return refuse("must be an absolute URL")
+	case strings.Contains(uri, "#"):
+		return refuse("must not include a fragment component")
+	case u.Username != "" || u.Password != "":
+		return refuse("must not contain credentials")
+	}
+	sameOrigin := slices.ContainsFunc(s.RedirectURIs, func(redirect string) bool {
+		r, err := netx.ParseURL(redirect)
+		return err == nil && r.Scheme == u.Scheme && r.Host() == u.Host()
+	})
+	if u.Scheme != "http" && u.Scheme != "https" || !sameOrigin {
+		return refuse("must use the scheme, host, and port of a registered redirect_uri")
+	}
+	return nil
 }
 
 func (p *Plugin) checkSubjectType(s *clientSpec) error {
@@ -591,32 +833,12 @@ func (p *Plugin) checkKeys(ctx context.Context, r *betterauth.Request, s *client
 // checkBackchannel protects the network of the server: it sends a request to this
 // URL whenever a session ends.
 func (p *Plugin) checkBackchannel(uri string, given bool) error {
-	if !given {
-		return nil
-	}
-	refuse := func(description string) error {
-		return badRequest(codeInvalidMetadata, "backchannel_logout_uri "+description)
-	}
-	u, err := netx.ParseURL(uri)
+	const name = "backchannel_logout_uri"
 	switch {
+	case !given:
+		return nil
 	case p.config.OpaqueTokens:
-		return refuse("requires the jwt plugin (disableJwtPlugin must be false)")
-	case err != nil:
-		return refuse("must be an absolute URL")
-	case strings.Contains(uri, "#"):
-		return refuse("must not include a fragment component")
-	case u.Scheme != "https":
-		return refuse("must use https")
-	case u.Username != "" || u.Password != "":
-		return refuse("must not contain credentials")
-	case !netx.IsPublicHost(u.Hostname):
-		return refuse("must not point to a private or reserved address")
+		return badRequest(codeInvalidMetadata, name+" requires the jwt plugin (disableJwtPlugin must be false)")
 	}
-	return nil
-}
-
-// invalidRegistration hides what is wrong with a request while registration is
-// off.
-func (p *Plugin) invalidRegistration(ctx context.Context, r *betterauth.Request, invalid *bind.Error) error {
-	return registerErrors.answer(ctx, r, invalid)
+	return CheckDeliveryURI(name, uri)
 }

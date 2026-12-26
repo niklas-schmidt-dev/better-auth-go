@@ -273,5 +273,40 @@
     "scenario": "oauth-provider/authorization request errors",
     "where": "step 7 authorize: no redirect_uri header.location<url>.error_description",
     "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older."
+  },
+  {
+    "scenario": "oauth-*/discovery documents",
+    "where": "* body.revocation_endpoint_auth_methods_supported",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older. Public clients may revoke their tokens."
+  },
+  {
+    "scenario": "ciba*/discovery documents",
+    "where": "* body.revocation_endpoint_auth_methods_supported",
+    "reason": "As above."
+  },
+  {
+    "scenario": "oauth-par/refused pushes",
+    "where": "step 13 no redirect body.error_description",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older."
+  },
+  {
+    "scenario": "oauth-frontchannel/logout pages",
+    "where": "* /api/auth/oauth2/end-session* header.content-security-policy",
+    "reason": "Fixed in 1.7.31. 1.8.0-beta.13 is older. Browsers apply form-action to the redirects after the form as well."
+  },
+  {
+    "scenario": "oauth-frontchannel/clients that may end sessions",
+    "where": "table oauthClient.metadata",
+    "reason": "Metadata that an update empties is stored as SQL NULL, and as the JSON value null by Better Auth. Both read both as nothing."
+  },
+  {
+    "scenario": "ciba-documents/clients with documents",
+    "where": "*.metadata",
+    "reason": "As above."
+  },
+  {
+    "scenario": "ciba*",
+    "where": "table cibaRequest.actor",
+    "reason": "A request without an actor has SQL NULL here, and the JSON value null in Better Auth. Both read both as nobody."
   }
 ]

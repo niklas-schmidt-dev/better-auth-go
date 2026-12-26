@@ -330,6 +330,7 @@ func TestUpdateNumber(t *testing.T) {
 			t.Error("a revoked session has set the number")
 		}
 	})
+	// An API key must not change how its owner signs in.
 	t.Run("session that is not stored", func(t *testing.T) {
 		var user *betterauth.User
 		s := newServer(t, phonenumber.Config{}, func(c *betterauth.Config) {
@@ -342,9 +343,9 @@ func TestUpdateNumber(t *testing.T) {
 		})
 		user = s.give(t, "+1")
 		s.Client().Post(t, "/phone-number/verify", object{"phoneNumber": number, "code": s.send(t, number), "updatePhoneNumber": true},
-			betterauthtest.WithHeader("X-Key", "1")).Want(t, 200)
-		if s.count(t, number) != 1 {
-			t.Error("the number was not set")
+			betterauthtest.WithHeader("X-Key", "1")).WantError(t, 401, betterauth.ErrUserNotFound)
+		if s.count(t, number) != 0 {
+			t.Error("the number was set")
 		}
 	})
 	t.Run("release and claim", func(t *testing.T) {
@@ -613,7 +614,7 @@ func TestRequireVerification(t *testing.T) {
 		t.Errorf("account %+v, %v", acc, err)
 	}
 
-	s.register(t, number)
+	s.give(t, number, db.Patch{"phoneNumberVerified": true})
 	s.reset(t, number, s.requestReset(t, number), "new-password").Want(t, 200)
 	s.signIn(t, number, "new-password").Want(t, 200)
 }
@@ -735,7 +736,7 @@ func TestResetPassword(t *testing.T) {
 		if err := s.Users.Create(t.Context(), u, betterauth.ProvisioningSource{Method: "test"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Users.Update(t.Context(), u.ID, db.Patch{"phoneNumber": other}); err != nil {
+		if _, err := s.Users.Update(t.Context(), u.ID, db.Patch{"phoneNumber": other, "phoneNumberVerified": true}); err != nil {
 			t.Fatal(err)
 		}
 		s.reset(t, other, s.requestReset(t, other), "password").Want(t, 200)

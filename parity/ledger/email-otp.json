@@ -118,5 +118,6 @@
   {"file": "packages/better-auth/src/plugins/email-otp/email-otp.test.ts", "title": "refuses to send a replacement code that was not stored after a colliding send", "go": "plugins/emailotp:TestVeto/a_replacement_after_a_concurrent_send"},
   {"file": "packages/better-auth/src/plugins/email-otp/email-otp.test.ts", "title": "sends a new code when the code being reused is consumed before its expiry is extended", "go": "plugins/emailotp:TestReuse/used_while_its_life_is_extended"},
   {"file": "packages/better-auth/src/plugins/email-otp/email-otp.test.ts", "title": "completes sign-up without sending a sign-up code that was not stored", "go": "plugins/emailotp:TestSendAfterSignUp/code_refused_by_a_hook"},
-  {"file": "packages/better-auth/src/plugins/email-otp/email-otp.test.ts", "title": "does not send a change-email code that was not stored, and does not reveal the address", "go": "plugins/emailotp:TestVeto"}
+  {"file": "packages/better-auth/src/plugins/email-otp/email-otp.test.ts", "title": "does not send a change-email code that was not stored, and does not reveal the address", "go": "plugins/emailotp:TestVeto"},
+  {"file": "packages/better-auth/src/plugins/email-otp/email-otp.test.ts", "title": "email-otp > runs each plugin's onPasswordReset once the password is reset", "go": "plugins/emailotp:TestPluginsAfterReset"}
 ]

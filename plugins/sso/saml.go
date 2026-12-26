@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -396,6 +398,33 @@ func (s *response) reserve(ctx context.Context, res *saml.Response, now time.Tim
 	return nil
 }
 
+// emailAttributes are where an address often is without a mapping: the claim that
+// Microsoft products send, and the LDAP attribute mail by its name and its OID.
+var emailAttributes = []string{
+	"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
+	"mail",
+	"urn:oid:0.9.2342.19200300.100.1.3",
+}
+
+// samlEmail returns the address in a response, or "". See SAMLMapping.Email.
+func samlEmail(res *saml.Response, mapped string, attribute func(name string) string) string {
+	if address := attribute(cmp.Or(mapped, "email")); address != "" {
+		return address
+	}
+	if res.NameIDFormat == saml.NameIDEmail && res.NameID != "" {
+		return res.NameID
+	}
+	if mapped != "" {
+		return ""
+	}
+	for _, name := range emailAttributes {
+		if address := attribute(name); address != "" {
+			return address
+		}
+	}
+	return ""
+}
+
 // signIn signs in the user of a response that has passed all checks.
 func (s *response) signIn(ctx context.Context, res *saml.Response, st *betterauth.OAuthState, ref *Reference, hasTarget bool) error {
 	p := s.p
@@ -418,37 +447,60 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 		m = &SAMLMapping{}
 	}
 	profile := oauth.Profile{
-		Subject: res.NameID, Email: js.ToLower(cmp.Or(first(cmp.Or(m.Email, "email")), res.NameID)),
+		Subject: res.NameID, Email: samlEmail(res, m.Email, first),
+		// Not the NameID, which may be a random string.
+		Name: cmp.Or(
+			strings.TrimSpace(first(cmp.Or(m.FirstName, "givenName"))+" "+first(cmp.Or(m.LastName, "surname"))),
+			first(cmp.Or(m.Name, "displayName")),
+		),
 		Raw: attributes, Extra: map[string]any{},
 	}
-	name := strings.TrimSpace(first(cmp.Or(m.FirstName, "givenName")) + " " + first(cmp.Or(m.LastName, "surname")))
-	name = cmp.Or(name, first(cmp.Or(m.Name, "displayName")), res.NameID)
 	if p.config.TrustEmailVerified && m.EmailVerified != "" {
 		profile.EmailVerified, _ = oauth.ParseBool(first(m.EmailVerified))
 	}
-	if profile.Subject == "" || profile.Email == "" {
-		p.Auth().Logger().ErrorContext(ctx, "the SAML assertion names no user", "provider", s.providerID)
-		return badRequest("Unable to extract user ID or email from SAML response")
-	}
-	profile.Name = cmp.Or(name, profile.Email)
 	info := map[string]any{}
 	for field, attribute := range m.ExtraFields {
 		if v, ok := attributes[attribute]; ok {
 			info[field], profile.Extra[field] = v, v
 		}
 	}
-	if image, ok := profile.Extra["image"].(string); ok {
-		profile.Image = image
-	}
+	profile.Image, _ = profile.Extra["image"].(string)
 	delete(profile.Extra, "image")
-	info["id"], info["email"], info["name"], info["emailVerified"] = profile.Subject, profile.Email, name, profile.EmailVerified
+	log := p.Auth().Logger().With("provider", s.providerID, "nameIDFormat", res.NameIDFormat, "attributes", slices.Sorted(maps.Keys(values)))
+	if profile.Subject == "" {
+		log.ErrorContext(ctx, "the SAML assertion has no NameID")
+		return ErrMissingUserInfo
+	}
+	id := Identity{
+		Protocol: ProtocolSAML, ProviderID: s.providerID, Profile: profile, Reference: *ref,
+		Account:    IdentityKey{Issuer: res.Issuer, AccountID: res.NameID},
+		Attributes: values, NameIDFormat: res.NameIDFormat,
+	}
+	sent := profile.Email
+	profile, err := p.mapProfile(ctx, id)
+	if err != nil {
+		return s.refuse(string(ErrMappingFailed.Code), ErrMappingFailed.Message)
+	}
+	if profile.Email = js.ToLower(profile.Email); profile.Email == "" {
+		if sent != "" {
+			log.ErrorContext(ctx, "Config.MapProfile refused the address that the SAML provider sent")
+		} else {
+			log.ErrorContext(ctx, "the SAML assertion has no address: let the provider send it in an attribute or in a NameID with the format "+saml.NameIDEmail+", set SAMLMapping.Email, or set the address in Config.MapProfile")
+		}
+		return ErrMissingUserInfo
+	}
+	profile.Name = cmp.Or(profile.Name, profile.Email)
+	info["id"], info["email"], info["name"], info["emailVerified"] = profile.Subject, profile.Email, profile.Name, profile.EmailVerified
+	if delete(info, "image"); profile.Image != "" {
+		info["image"] = profile.Image
+	}
 
 	callback := s.success
 	if !hasTarget {
 		callback = s.r.BaseURL()
 	}
 	session, err := p.authenticate(ctx, s.r, &authentication{
-		protocol: ProtocolSAML, provider: s.provider, reference: ref,
+		provider: s.provider, reference: ref, identity: id,
 		signIn: betterauth.ExternalSignIn{
 			Identity: &betterauth.ExternalIdentity{Profile: profile, Account: betterauth.Account{
 				ProviderID: s.providerID, AccountID: res.NameID, AccessToken: new(""), RefreshToken: new(""),
@@ -457,7 +509,6 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 			DisableSignUp: p.config.DisableImplicitSignUp && !st.RequestSignUp,
 			Source:        betterauth.ProvisioningSource{Method: betterauth.MethodSAML},
 		},
-		identity: Identity{Account: IdentityKey{Issuer: res.Issuer, AccountID: res.NameID}, Attributes: values},
 	})
 	if e, ok := errors.AsType[*betterauth.OAuthError](err); ok {
 		return betterauth.Redirect(withParams(callback, "error", string(e.Code)))

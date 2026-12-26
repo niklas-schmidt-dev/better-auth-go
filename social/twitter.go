@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -30,7 +31,7 @@ func Twitter(c Config) oauth.Provider {
 // access to it get an error for the whole request.
 func twitterProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
 	load := func(field string) (raw claims, err error) {
-		req, err := bearer(ctx, p.endpoints.UserInfoURL+"?user.fields="+field, t)
+		req, err := p.userInfoRequest(ctx, t, netx.Params("user.fields", field))
 		if err != nil {
 			return nil, err
 		}

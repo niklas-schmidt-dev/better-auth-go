@@ -207,7 +207,7 @@ func TestAccessTokenVerifier(t *testing.T) {
 			t.Errorf("error %v", err)
 		}
 		opaque := start(t, func(c *config) { c.OpaqueTokens = true }, options{noUser: true})
-		if _, err := opaque.p.AccessTokenVerifier(oauth.AccessTokenConfig{Expect: jose.Expect{Audiences: []string{resource}}}); err == nil || !strings.Contains(err.Error(), "Introspection") {
+		if _, err := opaque.p.AccessTokenVerifier(oauth.AccessTokenConfig{Expect: jose.Expect{Audiences: []string{resource}}}); err != nil {
 			t.Errorf("error %v", err)
 		}
 	})

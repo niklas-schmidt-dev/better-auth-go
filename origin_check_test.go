@@ -2,6 +2,7 @@ package betterauth_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -246,6 +247,34 @@ func TestOriginWithoutBaseURL(t *testing.T) {
 	other := betterauthtest.NewClient(srv.Auth, "http://other.example/api/auth", nil)
 	other.Post(t, "/act", nil).Want(t, 200)
 	c.Post(t, "/act", nil, originHeaders("Cookie", "a=b", "Origin", "http://other.example")).Want(t, 403)
+}
+
+// TestTrustsTarget covers where the server itself may send requests.
+func TestTrustsTarget(t *testing.T) {
+	t.Parallel()
+	const own = "http://auth.internal:3000"
+	for base, wantOwn := range map[string]bool{"": false, own: true} {
+		srv := originServer(t, func(c *betterauth.Config) {
+			c.BaseURL = base
+			c.TrustedOriginsFunc = func(context.Context) ([]string, error) { return []string{"https://idp.internal"}, nil }
+			c.Hooks.After = func(_ context.Context, r *betterauth.Request) error {
+				got := map[string]bool{}
+				for _, u := range []string{own + "/x", "https://trusted.com/x", "https://idp.internal/x", "https://evil.com/x"} {
+					got[u] = r.TrustsTarget(u)
+				}
+				if !r.TrustsURL(own + "/x") {
+					t.Error("the own origin is not trusted")
+				}
+				r.SetResult(got)
+				return nil
+			}
+		})
+		got := betterauthtest.NewClient(srv.Auth, own+"/api/auth", nil).Post(t, "/act", nil).Want(t, 200).Decode[map[string]bool](t)
+		want := map[string]bool{own + "/x": wantOwn, "https://trusted.com/x": true, "https://idp.internal/x": true, "https://evil.com/x": false}
+		if !maps.Equal(got, want) {
+			t.Errorf("base URL %q: got %v, want %v", base, got, want)
+		}
+	}
 }
 
 func TestTrustsProvider(t *testing.T) {

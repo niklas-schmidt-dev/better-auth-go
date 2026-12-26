@@ -86,7 +86,9 @@ func (l *logout) navigation() bool { return isNavigation(l.r.Header) }
 // refuse answers with a page or an error, depending on who asks.
 func (l *logout) refuse(status int, code, description string) (any, error) {
 	if l.navigation() {
-		return logoutPage(status, "Logout error", `<h1>Logout error</h1><p data-oidc-logout-state="error">`+escape(description)+`</p>`, strictPolicy), nil
+		return logoutPage(status, "Logout error", page{
+			main: `<h1>Logout error</h1><p data-oidc-logout-state="error">` + escape(description) + `</p>`, policy: strictPolicy,
+		}), nil
 	}
 	return nil, Error(status, code, description)
 }
@@ -245,12 +247,17 @@ func (l *logout) end(ctx context.Context, s *betterauth.Session, isCurrent bool)
 	return l.r.ExpireCookie(l.cookie())
 }
 
-const redirectNotRegistered = "The requested post-logout redirect was not registered."
-
 // done sends the user back to the client, or shows that the logout worked. A
 // redirect URI that is not registered does not prevent the logout.
 func (l *logout) done(uri string, ok, nothingToDo bool) (any, error) {
+	message := "Logged out."
+	if !ok {
+		message += " The requested post-logout redirect was not registered."
+	}
+	frames, _ := l.r.Value(frontchannelKey{}).([]string)
 	switch {
+	case len(frames) > 0 && l.navigation():
+		return frontchannelPage(frames, uri, message), nil
 	case uri != "":
 		res, err := redirectTo(l.r, uri)
 		if err != nil {
@@ -258,11 +265,9 @@ func (l *logout) done(uri string, ok, nothingToDo bool) (any, error) {
 		}
 		return res, nil
 	case l.navigation():
-		note := ""
-		if !ok {
-			note = " " + redirectNotRegistered
-		}
-		return logoutPage(http.StatusOK, "Logged out", `<p data-oidc-logout-state="logged-out">Logged out.`+escape(note)+`</p>`, strictPolicy), nil
+		return logoutPage(http.StatusOK, "Logged out", page{
+			main: `<p data-oidc-logout-state="logged-out">` + escape(message) + `</p>`, policy: strictPolicy,
+		}), nil
 	case nothingToDo:
 		return l.noSession()
 	}
@@ -351,9 +356,12 @@ func (l *logout) askUser(state confirmation) (any, error) {
 	if err := l.r.SetSignedCookie(c); err != nil {
 		return nil, err
 	}
-	return logoutPage(http.StatusOK, "Confirm logout", `<h1>Confirm logout</h1><p>Do you want to log out of this account?</p>`+
-		`<form method="post" data-oidc-logout-confirmation action="`+escape(l.confirmURL())+`">`+
-		`<button type="submit" name="action" value="confirm">Confirm logout</button></form>`, formPolicy), nil
+	return logoutPage(http.StatusOK, "Confirm logout", page{
+		main: `<h1>Confirm logout</h1><p>Do you want to log out of this account?</p>` +
+			`<form method="post" data-oidc-logout-confirmation action="` + escape(l.confirmURL()) + `">` +
+			`<button type="submit" name="action" value="confirm">Confirm logout</button></form>`,
+		policy: formPolicy,
+	}), nil
 }
 
 // readConfirmation returns nil if the cookie is missing, forged or too old.
@@ -433,11 +441,16 @@ var apostrophes = strings.NewReplacer("&#34;", "&quot;")
 
 func escape(s string) string { return apostrophes.Replace(html.EscapeString(s)) }
 
-func logoutPage(status int, title, body, policy string) *betterauth.Response {
-	res := betterauth.HTML(status, `<!doctype html><html><head><meta charset="utf-8"><title>`+escape(title)+`</title></head><body><main>`+body+`</main></body></html>`)
+// page holds the parts of a page of the logout, as HTML.
+type page struct{ head, main, end, policy string }
+
+func logoutPage(status int, title string, p page) *betterauth.Response {
+	res := betterauth.HTML(status, `<!doctype html><html><head><meta charset="utf-8"><title>`+escape(title)+`</title>`+p.head+
+		`</head><body><main>`+p.main+`</main>`+p.end+`</body></html>`)
 	res.Header = http.Header{
-		"Cache-Control": {"no-store"}, "Content-Security-Policy": {policy}, "Content-Type": {"text/html; charset=utf-8"},
+		"Cache-Control": {"no-store"}, "Content-Security-Policy": {p.policy}, "Content-Type": {"text/html; charset=utf-8"},
 		"Pragma": {"no-cache"}, "X-Content-Type-Options": {"nosniff"},
+		"Referrer-Policy": {"no-referrer"}, // the URL may have an ID token
 	}
 	return res
 }

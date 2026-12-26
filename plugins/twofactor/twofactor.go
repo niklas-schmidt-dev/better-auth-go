@@ -309,6 +309,8 @@ type PasswordInput struct {
 func (p *Plugin) addEndpoints() {
 	post := []string{http.MethodPost}
 	signedIn := []betterauth.Middleware{betterauth.NeedSession}
+	// Without the cookie cache, so that a stolen copy of it is not enough.
+	inStore := []betterauth.Middleware{betterauth.NeedStoredSession}
 	passwordless := func(allowed betterauth.Switch) []string {
 		if allowed.Or(p.config.AllowPasswordless) {
 			return []string{"password"}
@@ -316,13 +318,11 @@ func (p *Plugin) addEndpoints() {
 		return nil
 	}
 	p.API.Enable = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "enableTwoFactor", Methods: post, Path: "/two-factor/enable", Use: signedIn, Optional: passwordless(betterauth.Auto),
+		Name: "enableTwoFactor", Methods: post, Path: "/two-factor/enable", Use: inStore, Optional: passwordless(betterauth.Auto),
 		Doc: betterauth.Doc{Description: "Enable two factor authentication. Pass method 'totp' (default) to set up an authenticator app (returns TOTP URI and backup codes), or 'otp' to enable email/SMS-based codes immediately."},
 	}, p.enable)
 	p.API.Disable = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "disableTwoFactor", Methods: post, Path: "/two-factor/disable", Optional: passwordless(betterauth.Auto),
-		// Without the cookie cache, so that a stolen copy of it is not enough.
-		Use: []betterauth.Middleware{betterauth.NeedStoredSession},
+		Name: "disableTwoFactor", Methods: post, Path: "/two-factor/disable", Use: inStore, Optional: passwordless(betterauth.Auto),
 		Doc: betterauth.Doc{Description: "Use this endpoint to disable two factor authentication."},
 	}, p.disable)
 	p.API.TOTPURI = betterauth.NewEndpoint(betterauth.Spec{
@@ -395,28 +395,4 @@ func (p *Plugin) forgetFactor(ctx context.Context, u *betterauth.Update[betterau
 		return err
 	}
 	return p.forgetUser(ctx, user)
-}
-
-// storedSession returns the current session as it is in the store, since a copy
-// in the cookie cache may be older than the user's settings. A session without a
-// row, such as that of an API key, is what the request carries.
-func storedSession(ctx context.Context, r *betterauth.Request) (*betterauth.SessionUser, error) {
-	if s := r.Session(); s != nil && r.IsTransient(&s.Session) {
-		return s, nil
-	}
-	return r.AuthenticateStored(ctx)
-}
-
-var errUnauthorized = &betterauth.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "Unauthorized"}
-
-// requireStoredSession is storedSession behind betterauth.NeedSession.
-func requireStoredSession(ctx context.Context, r *betterauth.Request) (*betterauth.SessionUser, error) {
-	s, err := storedSession(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if s == nil {
-		return nil, errUnauthorized
-	}
-	return s, nil
 }

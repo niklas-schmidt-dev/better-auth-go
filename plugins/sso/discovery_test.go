@@ -1,10 +1,12 @@
 package sso_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 
+	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso"
 )
@@ -178,9 +180,9 @@ func TestInternalEndpoints(t *testing.T) {
 
 	t.Run("resolved address", func(t *testing.T) {
 		t.Parallel()
-		s := start(t, sso.Config{LookupHost: resolveTo("169.254.169.254"), Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
+		s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
 			p.OIDC.AuthorizationURL, p.OIDC.KeysURL, p.OIDC.TokenURL = issuer+"/authorize", issuer+"/jwks", "https://rebound.example.net/token"
-		})}})
+		})}}, func(b *betterauth.Config) { b.LookupHost = resolveTo("169.254.169.254") })
 		_, target := s.complete(t, object{"providerId": "corp"})
 		if _, d := failure(t, target); !strings.Contains(d, `"rebound.example.net" resolves to a non-publicly-routable address (169.254.169.254)`) {
 			t.Errorf("ended at %s", target)
@@ -232,11 +234,11 @@ func TestCompleteEndpoints(t *testing.T) {
 	}
 	// Of all endpoints that the server itself calls, the address is checked.
 	for _, name := range []string{"token", "userinfo", "jwks"} {
-		s := start(t, sso.Config{LookupHost: resolveTo("10.1.2.3"), Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
+		s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(func(p *sso.ConfiguredProvider) {
 			c := p.OIDC
 			c.AuthorizationURL, c.TokenURL, c.UserInfoURL, c.KeysURL = issuer+"/authorize", issuer+"/token", issuer+"/userinfo", issuer+"/jwks"
 			*map[string]*string{"token": &c.TokenURL, "userinfo": &c.UserInfoURL, "jwks": &c.KeysURL}[name] = "https://rebound.example.net/" + name
-		})}})
+		})}}, func(b *betterauth.Config) { b.LookupHost = resolveTo("10.1.2.3") })
 		s.Network.Handle("rebound.example.net", s.idp)
 		_, target := s.complete(t, object{"providerId": "corp"})
 		if _, d := failure(t, target); !strings.Contains(d, "non-publicly-routable address (10.1.2.3)") || len(s.Network.Requests("rebound.example.net")) != 0 {
@@ -259,4 +261,38 @@ func TestCustomDiscoveryEndpoint(t *testing.T) {
 	if got["discoveryEndpoint"] != issuer+"/custom" || got["tokenEndpoint"] != issuer+"/token" {
 		t.Errorf("stored %v", got)
 	}
+}
+
+// TestHostOfRequest covers a server without a base URL, which takes its own origin from
+// each request. Whoever sends the request chooses the header Host, so that origin does
+// not open the network of the server.
+func TestHostOfRequest(t *testing.T) {
+	t.Parallel()
+	const internal = "https://169.254.169.254"
+	s := start(t, sso.Config{}, func(c *betterauth.Config) { c.BaseURL = "" })
+	metadata := betterauthtest.NewIdentityProvider(internal)
+	s.Network.Add(metadata)
+	browser := betterauthtest.NewClient(s.Auth, internal+"/api/auth", nil)
+	browser.SignUp(t, betterauthtest.Credentials{Name: "User", Email: "someone@example.com", Password: "password1234"})
+	for name, config := range map[string]object{
+		"discovery":     nil,
+		"own endpoints": {"skipDiscovery": true, "authorizationEndpoint": internal + "/authorize", "tokenEndpoint": internal + "/token", "jwksEndpoint": internal + "/jwks"},
+	} {
+		r := browser.Post(t, "/sso/register", oidc(config, object{"providerId": "internal", "issuer": internal}))
+		if r.Status != http.StatusBadRequest {
+			t.Errorf("%s: answered with %d %s", name, r.Status, r.Body)
+		}
+	}
+	if sent := s.Network.Requests("169.254.169.254"); len(sent) > 0 {
+		t.Errorf("%d requests to an internal host", len(sent))
+	}
+	// An origin that the operator has configured is another matter.
+	s = start(t, sso.Config{}, func(c *betterauth.Config) {
+		c.BaseURL = ""
+		c.TrustedOriginsFunc = func(context.Context) ([]string, error) { return []string{internal}, nil }
+	})
+	s.Network.Add(metadata)
+	browser = betterauthtest.NewClient(s.Auth, "https://auth.example.com/api/auth", nil)
+	browser.SignUp(t, betterauthtest.Credentials{Name: "User", Email: "someone@example.com", Password: "password1234"})
+	browser.Post(t, "/sso/register", oidc(nil, object{"providerId": "internal", "issuer": internal})).Want(t, http.StatusOK)
 }

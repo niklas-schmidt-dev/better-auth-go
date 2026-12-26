@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
@@ -92,18 +93,18 @@ func authorization(r *betterauth.Request) string {
 	return r.HTTP.Header.Get("Authorization")
 }
 
-// credentials verifies assertions and extracts everything else. The audience is
-// the URL of the endpoint.
-func (p *Plugin) credentials(ctx context.Context, r *betterauth.Request, in ClientCredentials, audience string) (*credentials, error) {
+// credentials verifies assertions and extracts everything else. endpoint is the URL that
+// the request was sent to.
+func (p *Plugin) credentials(ctx context.Context, r *betterauth.Request, in ClientCredentials, endpoint string) (*credentials, error) {
 	if _, err := in.normalize(r); err != nil {
 		return nil, err
 	}
-	return p.readCredentials(ctx, r, in, audience)
+	return p.readCredentials(ctx, r, in, endpoint)
 }
 
 // credentialsOf is credentials for a request that belongs to a certain client,
 // whether it names the client or not.
-func (p *Plugin) credentialsOf(ctx context.Context, r *betterauth.Request, in ClientCredentials, audience, clientID string) (*credentials, error) {
+func (p *Plugin) credentialsOf(ctx context.Context, r *betterauth.Request, in ClientCredentials, endpoint, clientID string) (*credentials, error) {
 	if _, err := in.normalize(r); err != nil {
 		return nil, err
 	}
@@ -117,21 +118,21 @@ func (p *Plugin) credentialsOf(ctx context.Context, r *betterauth.Request, in Cl
 		return nil, invalidClient(description, "", scheme)
 	}
 	in.ClientID = &clientID
-	c, err := p.readCredentials(ctx, r, in, audience)
+	c, err := p.readCredentials(ctx, r, in, endpoint)
 	if err == nil && c.clientID != clientID { // in the header or an assertion
 		err = invalidClient(description, c.method, "")
 	}
 	return c, err
 }
 
-func (p *Plugin) readCredentials(ctx context.Context, r *betterauth.Request, in ClientCredentials, audience string) (*credentials, error) {
+func (p *Plugin) readCredentials(ctx context.Context, r *betterauth.Request, in ClientCredentials, endpoint string) (*credentials, error) {
 	header := authorization(r)
 	switch {
 	case in.ClientAssertion != nil || in.ClientAssertionType != nil:
 		if in.ClientAssertion == nil || in.ClientAssertionType == nil {
 			return nil, badRequest(codeInvalidClient, "client_assertion and client_assertion_type must both be provided")
 		}
-		return p.assertedCredentials(ctx, r, &in, audience)
+		return p.assertedCredentials(ctx, r, &in, endpoint)
 	case header != "" && !basicScheme.MatchString(header):
 		scheme := authScheme.FindStringSubmatch(header)
 		if scheme == nil {
@@ -152,11 +153,11 @@ func (p *Plugin) readCredentials(ctx context.Context, r *betterauth.Request, in 
 	return &credentials{}, nil
 }
 
-func (p *Plugin) assertedCredentials(ctx context.Context, r *betterauth.Request, in *ClientCredentials, audience string) (*credentials, error) {
+func (p *Plugin) assertedCredentials(ctx context.Context, r *betterauth.Request, in *ClientCredentials, endpoint string) (*credentials, error) {
 	method, a, ok := p.authenticator(*in.ClientAssertionType)
 	if !ok {
 		client, err := p.verifyAssertion(ctx, r, assertionCheck{
-			token: *in.ClientAssertion, kind: *in.ClientAssertionType, clientID: text(in.ClientID), audience: audience,
+			token: *in.ClientAssertion, kind: *in.ClientAssertionType, clientID: text(in.ClientID), endpoint: endpoint,
 		})
 		if err != nil {
 			return nil, err
@@ -164,9 +165,12 @@ func (p *Plugin) assertedCredentials(ctx context.Context, r *betterauth.Request,
 		return &credentials{method: authPrivateKeyJWT, clientID: client.ClientID, proven: true}, nil
 	}
 	who, err := a.Authenticate(ctx, Assertion{
-		Token: *in.ClientAssertion, Type: *in.ClientAssertionType, ClientID: text(in.ClientID), Audiences: []string{audience},
+		Token: *in.ClientAssertion, Type: *in.ClientAssertionType, ClientID: text(in.ClientID), Audiences: p.assertionAudiences(r, endpoint),
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := who.Confirmation.check("ClientAuth." + method); err != nil {
 		return nil, err
 	}
 	return &credentials{method: method, clientID: who.ClientID, proven: true, confirmation: who.Confirmation}, nil
@@ -229,10 +233,15 @@ func (p *Plugin) checkClientSecret(ctx context.Context, client *Client, secret s
 		return refuse("public client, client secret should not be received")
 	}
 	ok, err := p.checkSecret(ctx, *client.Secret, secret)
-	if err == nil && !ok {
-		err = refuse("invalid client_secret")
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return refuse("invalid client_secret")
+	case client.SecretExpiresAt != nil && !client.SecretExpiresAt.After(time.Now()):
+		return refuse("client secret has expired")
 	}
-	return err
+	return nil
 }
 
 // allowScopes refuses scopes the client is not registered for.

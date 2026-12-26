@@ -6,6 +6,7 @@ const plugins: Record<string, string> = {
 	admin: "admin",
 	anonymous: "anonymous",
 	"api-key": "api-key",
+	ciba: "ciba",
 	"device-authorization": "device-authorization",
 	"email-otp": "email-otp",
 	"generic-oauth": "generic-oauth",

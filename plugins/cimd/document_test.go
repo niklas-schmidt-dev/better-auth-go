@@ -223,7 +223,8 @@ func TestParseDocument(t *testing.T) {
 		"bound member with no URL":  {cimd.Config{OriginBound: []string{"client_name"}}, nil, `client_name contains an invalid URL: "Example Client"`},
 		"bound member with objects": {cimd.Config{OriginBound: []string{"jwks"}}, object{"jwks": keySet(publicKey(nil))}, "jwks must be a string or an array of strings"},
 		"bound custom scheme":       {cimd.Config{OriginBound: []string{"software_id"}}, object{"software_id": "urn:x"}, "all values for software_id must use HTTP(S) or a private-use scheme"},
-		"bound unknown member":      {config: cimd.Config{OriginBound: []string{"help_uri"}}, change: object{"help_uri": "https://other.com"}},
+		"bound further member":      {cimd.Config{OriginBound: []string{"help_uri"}}, object{"help_uri": "https://other.com"}, "~must have the same origin"},
+		"further member":            {change: object{"help_uri": "https://other.com"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			doc, _, err := parse(t, tc.config, documentURL, tc.change)
@@ -273,7 +274,7 @@ func TestParseDocumentResult(t *testing.T) {
 	if err != nil || len(warnings) != 0 {
 		t.Fatalf("error %v, warnings %q", err, warnings)
 	}
-	if *doc.Name != "  Display Name  " || *doc.AuthMethod != "none" || doc.Extra != nil {
+	if *doc.Name != "  Display Name  " || *doc.AuthMethod != "none" || doc.URI != nil || doc.Extra["uri"] != "https://ignored.example.com" {
 		t.Errorf("document %+v", doc)
 	}
 	for id, want := range map[string][]string{

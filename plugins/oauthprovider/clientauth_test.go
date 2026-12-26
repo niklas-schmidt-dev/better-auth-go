@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -23,7 +24,10 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
-const wrongSignature = "client assertion signature verification failed"
+const (
+	wrongSignature = "client assertion signature verification failed"
+	wrongAudience  = "client assertion aud must be the issuer https://issuer.example.com"
+)
 
 // withKeys registers a client for private_key_jwt.
 func withKeys(tb testing.TB, s signer) func(in *clientInput) {
@@ -55,29 +59,31 @@ func TestClientAssertion(t *testing.T) {
 		status      int
 		description string
 	}{
-		"endpoint as audience":     {assertion: key.assertion(t, c.ClientID, endpoint, nil)},
 		"issuer as audience":       {assertion: key.assertion(t, c.ClientID, issuer, nil)},
-		"several audiences":        {assertion: key.assertion(t, c.ClientID, "", map[string]any{"aud": []string{"https://other.example.com", endpoint}})},
-		"no iat":                   {assertion: key.assertion(t, c.ClientID, endpoint, map[string]any{"iat": nil})},
-		"foreign key":              {foreign.assertion(t, c.ClientID, endpoint, nil), 401, wrongSignature},
-		"not yet valid":            {key.assertion(t, c.ClientID, endpoint, map[string]any{"nbf": now + 250}), 401, wrongSignature},
-		"expired":                  {key.assertion(t, c.ClientID, endpoint, map[string]any{"iat": now - 60, "exp": now - 30}), 401, wrongSignature},
-		"lives too long":           {key.assertion(t, c.ClientID, endpoint, map[string]any{"exp": now + 600}), 400, "client assertion exp is too far in the future (max 300s)"},
-		"no exp":                   {key.assertion(t, c.ClientID, endpoint, map[string]any{"exp": nil}), 400, "client assertion must include exp claim"},
-		"no jti":                   {key.assertion(t, c.ClientID, endpoint, map[string]any{"jti": nil}), 400, "client assertion must include jti claim"},
-		"old":                      {key.assertion(t, c.ClientID, endpoint, map[string]any{"iat": now - 600}), 400, "client assertion iat is too far in the past (max 300s)"},
-		"other audience":           {key.assertion(t, c.ClientID, "https://other.example.com", nil), 401, wrongSignature},
-		"audience almost the same": {key.assertion(t, c.ClientID, endpoint+"/", nil), 401, wrongSignature},
-		"no audience":              {key.assertion(t, c.ClientID, endpoint, map[string]any{"aud": nil}), 401, wrongSignature},
-		"other issuer":             {key.assertion(t, c.ClientID, endpoint, map[string]any{"iss": "other"}), 401, wrongSignature},
-		"no subject":               {key.assertion(t, c.ClientID, endpoint, map[string]any{"sub": nil}), 401, wrongSignature},
-		"no client":                {key.assertion(t, c.ClientID, endpoint, map[string]any{"sub": nil, "iss": nil}), 400, "client assertion must contain sub or iss claim identifying the client"},
-		"unknown client":           {key.assertion(t, "nobody", endpoint, nil), 400, "client not found"},
+		"issuer in a list":         {assertion: key.assertion(t, c.ClientID, "", map[string]any{"aud": []string{issuer}})},
+		"typed as JWT":             {assertion: key.signed(t, jose.Header{Type: "JWT"}, c.ClientID, issuer, nil)},
+		"endpoint as audience":     {key.assertion(t, c.ClientID, endpoint, nil), 401, wrongAudience},
+		"several audiences":        {key.assertion(t, c.ClientID, "", map[string]any{"aud": []string{issuer, endpoint}}), 401, wrongAudience},
+		"no iat":                   {assertion: key.assertion(t, c.ClientID, issuer, map[string]any{"iat": nil})},
+		"foreign key":              {foreign.assertion(t, c.ClientID, issuer, nil), 401, wrongSignature},
+		"not yet valid":            {key.assertion(t, c.ClientID, issuer, map[string]any{"nbf": now + 250}), 401, wrongSignature},
+		"expired":                  {key.assertion(t, c.ClientID, issuer, map[string]any{"iat": now - 60, "exp": now - 30}), 401, wrongSignature},
+		"lives too long":           {key.assertion(t, c.ClientID, issuer, map[string]any{"exp": now + 600}), 400, "client assertion exp is too far in the future (max 300s)"},
+		"no exp":                   {key.assertion(t, c.ClientID, issuer, map[string]any{"exp": nil}), 400, "client assertion must include exp claim"},
+		"no jti":                   {key.assertion(t, c.ClientID, issuer, map[string]any{"jti": nil}), 400, "client assertion must include jti claim"},
+		"old":                      {key.assertion(t, c.ClientID, issuer, map[string]any{"iat": now - 600}), 400, "client assertion iat is too far in the past (max 300s)"},
+		"other audience":           {key.assertion(t, c.ClientID, "https://other.example.com", nil), 401, wrongAudience},
+		"audience almost the same": {key.assertion(t, c.ClientID, issuer+"/", nil), 401, wrongAudience},
+		"no audience":              {key.assertion(t, c.ClientID, issuer, map[string]any{"aud": nil}), 401, wrongAudience},
+		"other issuer":             {key.assertion(t, c.ClientID, issuer, map[string]any{"iss": "other"}), 401, wrongSignature},
+		"no subject":               {key.assertion(t, c.ClientID, issuer, map[string]any{"sub": nil}), 401, wrongSignature},
+		"no client":                {key.assertion(t, c.ClientID, issuer, map[string]any{"sub": nil, "iss": nil}), 400, "client assertion must contain sub or iss claim identifying the client"},
+		"unknown client":           {key.assertion(t, "nobody", issuer, nil), 400, "client not found"},
 		"HS256":                    {hs, 400, "unsupported assertion signing algorithm: HS256"},
 		"no JWT":                   {"garbage", 400, "malformed client assertion: invalid JWT header"},
 	} {
+		// Not in parallel: on a busy machine the assertion would expire before its turn.
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			r := e.token(t, nil, exchange(e.code(t, c, nil), asserted(tc.assertion)))
 			if tc.status == 0 {
 				if got := decodeTokens(t, r); got.TokenType != "Bearer" {
@@ -99,19 +105,19 @@ func TestClientAssertion(t *testing.T) {
 	}
 	t.Run("client_id has to agree", func(t *testing.T) {
 		t.Parallel()
-		a := key.assertion(t, c.ClientID, endpoint, nil)
-		wantError(t, e.token(t, nil, exchange("x", asserted(a, form{"client_id": "other"}))), 400, "invalid_client", "client_id in body does not match assertion sub/iss")
+		a := key.assertion(t, c.ClientID, issuer, nil)
+		wantError(t, e.token(t, nil, exchange("x", asserted(a, form{"client_id": "other"}))), 400, "invalid_client", "client_id does not match assertion sub/iss")
 	})
 	t.Run("type", func(t *testing.T) {
 		t.Parallel()
-		a := key.assertion(t, c.ClientID, endpoint, nil)
+		a := key.assertion(t, c.ClientID, issuer, nil)
 		wantError(t, e.token(t, nil, exchange("x", asserted(a, form{"client_assertion_type": "urn:other"}))), 400, "invalid_client", "unsupported client_assertion_type")
 		wantError(t, e.token(t, nil, exchange("x", asserted(a, form{"client_assertion_type": "-"}))), 400, "invalid_client", "client_assertion and client_assertion_type must both be provided")
 	})
 	t.Run("client registered for a secret", func(t *testing.T) {
 		t.Parallel()
 		other := e.client(t)
-		a := key.assertion(t, other.ClientID, endpoint, nil)
+		a := key.assertion(t, other.ClientID, issuer, nil)
 		wantError(t, e.token(t, nil, exchange("x", asserted(a))), 400, "invalid_client", "client is not registered for private_key_jwt authentication")
 	})
 	t.Run("secret instead of assertion", func(t *testing.T) {
@@ -121,20 +127,19 @@ func TestClientAssertion(t *testing.T) {
 	})
 	t.Run("introspection and revocation", func(t *testing.T) {
 		t.Parallel()
-		tokens := decodeTokens(t, e.token(t, nil, exchange(e.code(t, c, params{"scope": "openid offline_access"}), asserted(key.assertion(t, c.ClientID, endpoint, nil)))))
-		for _, audience := range []any{[]string{issuer}, e.BaseURL + "/oauth2/introspect"} {
+		tokens := decodeTokens(t, e.token(t, nil, exchange(e.code(t, c, params{"scope": "openid offline_access"}), asserted(key.assertion(t, c.ClientID, issuer, nil)))))
+		for _, audience := range []any{[]string{issuer}, issuer} {
 			a := key.assertion(t, c.ClientID, "", map[string]any{"aud": audience})
 			in := e.post(t, "/oauth2/introspect", nil, asserted(a, form{"token": tokens.AccessToken})).Want(t, 200).Decode[map[string]any](t)
 			if in["active"] != true || in["client_id"] != c.ClientID {
 				t.Errorf("introspection is %v", in)
 			}
 		}
-		wantError(t, e.post(t, "/oauth2/introspect", nil, asserted(key.assertion(t, c.ClientID, endpoint, nil), form{"token": "x"})), 401, "invalid_client", wrongSignature)
-		for _, audience := range []string{issuer, e.BaseURL + "/oauth2/revoke"} {
-			tokens := decodeTokens(t, e.token(t, nil, exchange(e.code(t, c, params{"scope": "openid offline_access"}), asserted(key.assertion(t, c.ClientID, endpoint, nil)))))
-			e.post(t, "/oauth2/revoke", nil, asserted(key.assertion(t, c.ClientID, audience, nil), form{"token": tokens.RefreshToken})).Want(t, 200)
-			wantError(t, e.token(t, nil, refresh(tokens.RefreshToken, asserted(key.assertion(t, c.ClientID, endpoint, nil)))), 400, "invalid_grant", "")
+		for _, path := range []string{"/oauth2/introspect", "/oauth2/revoke"} {
+			wantError(t, e.post(t, path, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL+path, nil), form{"token": "x"})), 401, "invalid_client", wrongAudience)
 		}
+		e.post(t, "/oauth2/revoke", nil, asserted(key.assertion(t, c.ClientID, issuer, nil), form{"token": tokens.RefreshToken})).Want(t, 200)
+		wantError(t, e.token(t, nil, refresh(tokens.RefreshToken, asserted(key.assertion(t, c.ClientID, issuer, nil)))), 400, "invalid_grant", "")
 	})
 }
 
@@ -146,19 +151,19 @@ func TestAssertionReplay(t *testing.T) {
 			t.Parallel()
 			e := start(t, withScopes("read"), options{server: func(c *betterauth.Config) { c.Advanced.IDs = ids }})
 			c := e.client(t, machine("read"), withKeys(t, key))
-			request := asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", nil), form{"grant_type": "client_credentials"})
+			request := asserted(key.assertion(t, c.ClientID, e.BaseURL, nil), form{"grant_type": "client_credentials"})
 			decodeTokens(t, e.token(t, nil, request))
 			if ids.Serial() {
 				// The database assigns the ids, so the assertion cannot be reserved.
 				// It still expires within minutes.
-				decodeTokens(t, e.token(t, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", nil), form{"grant_type": "client_credentials"})))
+				decodeTokens(t, e.token(t, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL, nil), form{"grant_type": "client_credentials"})))
 				return
 			}
 			r := wantError(t, e.token(t, nil, request), 400, "invalid_client", "client assertion jti has already been used")
 			if r.Header.Get("WWW-Authenticate") != "" {
 				t.Error("unexpected challenge")
 			}
-			request = asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", nil), form{"grant_type": "client_credentials"})
+			request = asserted(key.assertion(t, c.ClientID, e.BaseURL, nil), form{"grant_type": "client_credentials"})
 			won := 0
 			for _, r := range parallel(8, func(int) reply { return e.token(t, nil, request) }) {
 				if r.Status == 200 {
@@ -177,9 +182,69 @@ func TestAssertionReplay(t *testing.T) {
 		e := start(t, withScopes("read"))
 		for range 2 {
 			c := e.client(t, machine("read"), withKeys(t, key))
-			decodeTokens(t, e.token(t, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", map[string]any{"jti": "1"}), form{"grant_type": "client_credentials"})))
+			decodeTokens(t, e.token(t, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL, map[string]any{"jti": "1"}), form{"grant_type": "client_credentials"})))
 		}
 	})
+}
+
+// TestAssertionForEndpoint is the older rule, for clients that have not changed yet.
+func TestAssertionForEndpoint(t *testing.T) {
+	t.Parallel()
+	key := newSigner(t, "k")
+	var offered []string
+	e := start(t, func(c *config) {
+		withScopes("read")(c)
+		c.Assertions.AcceptEndpoint, c.PushedRequests.Enabled = true, true
+		c.Extensions = []*oauthprovider.Extension{{ClientAuth: map[string]oauthprovider.ClientAuthenticator{"example_jwt": {
+			AssertionTypes: []string{"urn:example:jwt"},
+			Authenticate: func(_ context.Context, a oauthprovider.Assertion) (*oauthprovider.AssertedClient, error) {
+				offered = a.Audiences
+				return nil, oauthprovider.Error(400, "invalid_client", "no")
+			},
+		}}}}
+	})
+	c := e.client(t, machine("read"), withKeys(t, key))
+	code := e.client(t, withKeys(t, key))
+	token := e.BaseURL + "/oauth2/token"
+	push := e.BaseURL + "/oauth2/par"
+	for _, tc := range []struct {
+		path     string
+		audience any
+		ok       bool
+	}{
+		{"/oauth2/token", token, true},
+		{"/oauth2/token", e.BaseURL, true},
+		{"/oauth2/token", []string{"https://other.example.com", token}, true},
+		{"/oauth2/token", push, false},
+		{"/oauth2/token", []string{}, false},
+		{"/oauth2/par", push, true},
+		{"/oauth2/par", token, true},
+		{"/oauth2/par", e.BaseURL, true},
+		{"/oauth2/par", e.BaseURL + "/oauth2/revoke", false},
+	} {
+		for _, typ := range []string{"", "JWT"} {
+			a := key.signed(t, jose.Header{Type: typ}, c.ClientID, token, nil)
+			decodeTokens(t, e.token(t, nil, asserted(a, form{"grant_type": "client_credentials"})))
+		}
+		client, f := c, form{"grant_type": "client_credentials"}
+		if tc.path == "/oauth2/par" {
+			client = code
+			f = form{"response_type": "code", "redirect_uri": callback, "code_challenge": oauth.CodeChallenge(verifier), "code_challenge_method": "S256"}
+		}
+		r := e.post(t, tc.path, nil, asserted(key.assertion(t, client.ClientID, "", map[string]any{"aud": tc.audience}), f))
+		if tc.ok && r.Status >= 300 {
+			t.Errorf("%s with %v: %d %s", tc.path, tc.audience, r.Status, r.Body)
+		} else if !tc.ok {
+			wantError(t, r, 401, "invalid_client", "client assertion aud is not an accepted audience")
+		}
+	}
+	// Extensions get the same list.
+	for path, want := range map[string][]string{"/oauth2/token": {token, e.BaseURL}, "/oauth2/par": {push, e.BaseURL, token}} {
+		e.post(t, path, nil, form{"grant_type": "client_credentials", "client_assertion": "x", "client_assertion_type": "urn:example:jwt"}).Want(t, 400)
+		if !slices.Equal(offered, want) {
+			t.Errorf("%s offers %q, want %q", path, offered, want)
+		}
+	}
 }
 
 func TestAssertionClock(t *testing.T) {
@@ -212,7 +277,7 @@ func TestAssertionClock(t *testing.T) {
 				for name, d := range tc.claims {
 					claims[name] = time.Now().Unix() + d
 				}
-				r := e.token(t, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", claims), form{"grant_type": "client_credentials"}))
+				r := e.token(t, nil, asserted(key.assertion(t, c.ClientID, e.BaseURL, claims), form{"grant_type": "client_credentials"}))
 				if tc.problem == "" {
 					decodeTokens(t, r)
 				} else {
@@ -227,7 +292,7 @@ func TestAssertionClock(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := start(t, func(c *config) { withScopes("read")(c); c.Assertions.Leeway = 30 * time.Second })
 			c := e.client(t, machine("read"), withKeys(t, key))
-			f := asserted(key.assertion(t, c.ClientID, e.BaseURL+"/oauth2/token", map[string]any{"exp": time.Now().Unix() + 60}), form{"grant_type": "client_credentials"})
+			f := asserted(key.assertion(t, c.ClientID, e.BaseURL, map[string]any{"exp": time.Now().Unix() + 60}), form{"grant_type": "client_credentials"})
 			decodeTokens(t, e.token(t, nil, f))
 			time.Sleep(89 * time.Second)
 			wantError(t, e.token(t, nil, f), 400, "invalid_client", "client assertion jti has already been used")
@@ -245,11 +310,16 @@ func TestAssertionClock(t *testing.T) {
 				t.Errorf("error %v", err)
 			}
 			err = e.p.ConsumeAssertion(t.Context(), "ns", map[string]any{"aud": "b", "exp": now + 60, "jti": "1"}, "a")
-			if err == nil || !strings.Contains(err.Error(), "client assertion aud does not match the endpoint") {
+			if err == nil || !strings.Contains(err.Error(), "client assertion aud must be the issuer a") {
+				t.Errorf("error %v", err)
+			}
+			// Nobody else may be named, who could use the assertion here.
+			err = e.p.ConsumeAssertion(t.Context(), "ns", map[string]any{"aud": []any{"x", "a"}, "exp": now + 60, "jti": "1"}, "a")
+			if err == nil || !strings.Contains(err.Error(), "client assertion aud must be the issuer a") {
 				t.Errorf("error %v", err)
 			}
 			for i, want := range []string{"", "client assertion jti has already been used"} {
-				err := e.p.ConsumeAssertion(t.Context(), "ns", map[string]any{"aud": []any{"x", "a"}, "exp": now + 60, "jti": "1"}, "a")
+				err := e.p.ConsumeAssertion(t.Context(), "ns", map[string]any{"aud": []any{"a"}, "exp": now + 60, "jti": "1"}, "a", "b")
 				if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 					t.Errorf("call %d: %v", i, err)
 				}

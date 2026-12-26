@@ -357,32 +357,48 @@ func TestTokenRequestHeaders(t *testing.T) {
 			_, err := c.Refresh(t.Context(), "refresh", opts)
 			return err
 		},
+		"push": func(c *oauth.Client, opts *oauth.TokenOptions) error {
+			_, err := c.Push(t.Context(), authorization(t), opts)
+			return err
+		},
 	}
+	endpoints := oauth.Endpoints{TokenURL: testTokenEndpoint, AuthorizationURL: testAuthorizeEndpoint, PushedAuthorizationURL: testPushEndpoint}
+	answer := map[string]any{"access_token": "access", "request_uri": "urn:example:1"}
 	for name, send := range send {
-		t.Run(name+" keeps client authentication on top", func(t *testing.T) {
-			s := respond(http.StatusOK, map[string]any{"access_token": "access"})
-			c := &oauth.Client{ID: "id", Secret: "secret", Auth: oauth.AuthBasic, Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, HTTPClient: s.client()}
-			opts := &oauth.TokenOptions{Header: http.Header{"x-custom-header": {"value"}, "authorization": {"spoofed"}}}
-			if err := send(c, opts); err != nil {
+		t.Run(name+" sends them next to client authentication", func(t *testing.T) {
+			s := respond(http.StatusOK, answer)
+			c := &oauth.Client{ID: "id", Secret: "secret", Auth: oauth.AuthBasic, Endpoints: endpoints, HTTPClient: s.client()}
+			if err := send(c, &oauth.TokenOptions{Header: http.Header{"x-custom-header": {"value"}, "accept": {"text/plain"}}}); err != nil {
 				t.Fatal(err)
 			}
 			r, _ := s.last(t)
-			if r.Header.Get("X-Custom-Header") != "value" ||
+			if r.Header.Get("X-Custom-Header") != "value" || !slices.Equal(r.Header.Values("Accept"), []string{"text/plain"}) ||
 				!slices.Equal(r.Header.Values("Authorization"), []string{oauth.EncodeBasicCredentials("id", "secret")}) {
 				t.Errorf("header = %v", r.Header)
 			}
 		})
-		t.Run(name+" lets custom authentication replace a header", func(t *testing.T) {
-			s := respond(http.StatusOK, map[string]any{"access_token": "access"})
-			auth := oauth.ClientAuthFunc(func(_ context.Context, r *oauth.TokenRequest) error {
-				if got := r.Header.Get("Authorization"); got != "Bearer caller" {
-					t.Errorf("hook sees Authorization %q", got)
+		t.Run(name+" refuses Authorization", func(t *testing.T) {
+			for _, header := range []string{"Authorization", "authorization", "AUTHORIZATION"} {
+				s := respond(http.StatusOK, answer)
+				c := &oauth.Client{ID: "id", Auth: oauth.AuthNone, Endpoints: endpoints, HTTPClient: s.client()}
+				err := send(c, &oauth.TokenOptions{Header: http.Header{header: {"Bearer caller"}}})
+				if wantError(t, err, "only a ClientAuthFunc can"); s.count() != 0 {
+					t.Errorf("%s: a request was sent", header)
 				}
+			}
+		})
+		t.Run(name+" lets custom authentication change them", func(t *testing.T) {
+			s := respond(http.StatusOK, answer)
+			auth := oauth.ClientAuthFunc(func(_ context.Context, r *oauth.TokenRequest) error {
+				if got := r.Header.Get("X-Custom-Header"); got != "caller" || r.Pushed != (name == "push") {
+					t.Errorf("hook sees X-Custom-Header %q, pushed %t", got, r.Pushed)
+				}
+				r.Header.Set("Authorization", "first")
 				r.Header.Set("authorization", "Custom hook")
 				return nil
 			})
-			c := &oauth.Client{ID: "id", Auth: auth, Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, HTTPClient: s.client()}
-			if err := send(c, &oauth.TokenOptions{Header: http.Header{"Authorization": {"Bearer caller"}}}); err != nil {
+			c := &oauth.Client{ID: "id", Auth: auth, Endpoints: endpoints, HTTPClient: s.client()}
+			if err := send(c, &oauth.TokenOptions{Header: http.Header{"x-custom-header": {"caller"}}}); err != nil {
 				t.Fatal(err)
 			}
 			r, _ := s.last(t)
@@ -391,6 +407,114 @@ func TestTokenRequestHeaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+const (
+	testAuthorizeEndpoint = "https://idp.example/authorize"
+	testPushEndpoint      = "https://idp.example/par"
+)
+
+// authorization is a URL as [oauth.Client.AuthorizationURL] returns it.
+func authorization(t *testing.T) *url.URL {
+	t.Helper()
+	u, err := url.Parse(testAuthorizeEndpoint + "?response_type=code&client_id=id&state=abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestPush(t *testing.T) {
+	t.Parallel()
+	client := func(s *server, edit ...func(*oauth.Client)) *oauth.Client {
+		c := &oauth.Client{ID: "id", HTTPClient: s.client(), Issuer: testIssuer, Endpoints: oauth.Endpoints{
+			AuthorizationURL: testAuthorizeEndpoint, TokenURL: testTokenEndpoint, PushedAuthorizationURL: testPushEndpoint,
+		}}
+		for _, f := range edit {
+			f(c)
+		}
+		return c
+	}
+	pushed := map[string]any{"request_uri": "urn:example:1", "expires_in": 60}
+
+	t.Run("sends the parameters and keeps the query of the endpoint", func(t *testing.T) {
+		t.Parallel()
+		s := respond(http.StatusCreated, pushed)
+		c := client(s, func(c *oauth.Client) { c.Endpoints.AuthorizationURL += "?tenant=acme%20inc&value=~" })
+		u, err := c.Push(t.Context(), authorization(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := testAuthorizeEndpoint + "?tenant=acme%20inc&value=~&client_id=id&request_uri=urn%3Aexample%3A1"; u.String() != want {
+			t.Errorf("URL\n got %s\nwant %s", u, want)
+		}
+		r, form := s.last(t)
+		want := url.Values{"response_type": {"code"}, "client_id": {"id"}, "state": {"abc"}}
+		if r.Method != http.MethodPost || r.URL.String() != testPushEndpoint || !reflect.DeepEqual(form, want) ||
+			r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+			t.Errorf("%s %s %v, header %v", r.Method, r.URL, form, r.Header)
+		}
+	})
+	t.Run("authenticates like a token request", func(t *testing.T) {
+		t.Parallel()
+		var got oauth.TokenRequest
+		var assertion oauth.AssertionRequest
+		custom := oauth.ClientAuthFunc(func(_ context.Context, r *oauth.TokenRequest) error { got = *r; return nil })
+		signed := oauth.PrivateKeyJWT(func(_ context.Context, r oauth.AssertionRequest) (string, error) {
+			assertion = r
+			return "signed", nil
+		})
+		for _, test := range []struct {
+			auth     oauth.ClientAuth
+			tokenURL string
+			want     string
+		}{{custom, testTokenEndpoint, testTokenEndpoint}, {custom, "", testPushEndpoint}, {signed, testTokenEndpoint, testTokenEndpoint}, {signed, "", testPushEndpoint}} {
+			s := respond(http.StatusCreated, pushed)
+			if _, err := client(s, func(c *oauth.Client) { c.Auth, c.Endpoints.TokenURL = test.auth, test.tokenURL }).Push(t.Context(), authorization(t), nil); err != nil {
+				t.Fatal(err)
+			}
+			if test.auth.Method() == "custom" {
+				if !got.Pushed || got.URL != test.want || got.Issuer != testIssuer || got.GrantType != oauth.GrantAuthorizationCode || got.ClientID != "id" {
+					t.Errorf("custom authentication got %+v", got)
+				}
+				continue
+			}
+			if want := (oauth.AssertionRequest{ClientID: "id", TokenURL: test.want, GrantType: oauth.GrantAuthorizationCode, Issuer: testIssuer}); assertion != want {
+				t.Errorf("assertion for %+v, want %+v", assertion, want)
+			}
+			if _, form := s.last(t); form.Get("client_assertion") != "signed" || form.Get("client_assertion_type") != oauth.ClientAssertionType {
+				t.Errorf("body = %v", form)
+			}
+		}
+	})
+	t.Run("refuses", func(t *testing.T) {
+		t.Parallel()
+		with := func(query string) *url.URL { u := authorization(t); u.RawQuery += query; return u }
+		noEndpoint := func(c *oauth.Client) { c.Endpoints.PushedAuthorizationURL = "" }
+		for name, test := range map[string]struct {
+			server   *server
+			edit     func(*oauth.Client)
+			target   *url.URL
+			requests int
+			message  string
+		}{
+			"no endpoint":           {respond(201, pushed), noEndpoint, with(""), 0, "no endpoint for pushed authorization requests"},
+			"a second request_uri":  {respond(201, pushed), nil, with("&request_uri=urn:example:other"), 0, "cannot include request_uri"},
+			"a redirect":            {respond(307, ""), nil, with(""), 1, "HTTP redirect"},
+			"a refusal":             {respond(400, map[string]any{"error": "invalid_request"}), nil, with(""), 1, "status 400: invalid_request"},
+			"an incomplete answer":  {respond(201, map[string]any{"expires_in": 60}), nil, with(""), 1, "has no request_uri"},
+			"a request_uri of null": {respond(201, map[string]any{"request_uri": nil}), nil, with(""), 1, "has no request_uri"},
+		} {
+			c := client(test.server)
+			if test.edit != nil {
+				test.edit(c)
+			}
+			_, err := c.Push(t.Context(), test.target, nil)
+			if err == nil || !strings.Contains(err.Error(), test.message) || test.server.count() != test.requests {
+				t.Errorf("%s: %d requests, error %v", name, test.server.count(), err)
+			}
+		}
+	})
 }
 
 func TestRefresh(t *testing.T) {

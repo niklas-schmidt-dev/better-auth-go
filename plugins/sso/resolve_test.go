@@ -407,3 +407,85 @@ func TestSubjectCase(t *testing.T) {
 		t.Errorf("%d accounts", n)
 	}
 }
+
+// aborting is a database that lets a transaction conflict when it is about to be
+// committed, as MongoDB may do.
+type aborting struct {
+	db.Migrator
+	next *bool // abort the next one
+}
+
+type abortingOpener struct {
+	db.Opener
+	next *bool
+}
+
+func (o abortingOpener) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, error) {
+	d, err := o.Opener.Open(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return aborting{d.(db.Migrator), o.next}, nil
+}
+
+func (a aborting) Begin(ctx context.Context) (db.Tx, error) {
+	tx, err := a.Migrator.Begin(ctx)
+	if err != nil || !*a.next {
+		return tx, err
+	}
+	*a.next = false
+	return abortedTx{tx}, nil
+}
+
+type abortedTx struct{ db.Tx }
+
+func (t abortedTx) Commit(ctx context.Context) error {
+	return errors.Join(db.ErrTxConflict, t.Rollback(ctx))
+}
+
+// A sign-in whose transaction runs twice has its effects once.
+func TestRepeatedTransaction(t *testing.T) {
+	t.Parallel()
+	pool, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	abort, mails, attempts, kv := false, 0, 0, &namedKV{MemoryKV: db.NewMemoryKV()}
+	s := start(t, sso.Config{Providers: []sso.ConfiguredProvider{configured(nil)}, ResolveUser: func(context.Context, sso.Identity) (sso.Resolution, error) {
+		attempts++
+		return sso.Resolution{}, nil
+	}}, func(c *betterauth.Config) {
+		c.Database = abortingOpener{sqlite.New(pool, sqlite.Options{}), &abort}
+		c.EmailVerification.Send = func(context.Context, betterauth.VerificationMail) error { mails++; return nil }
+		c.EmailVerification.SendOnSignUp = betterauth.On
+		c.SecondaryStorage, c.Session.StoreInDatabase = kv, true
+	})
+	mails, kv.names, abort = 0, nil, true
+	browser, target := s.complete(t, object{"providerId": "corp"})
+	if target != "/welcome" || signedIn(t, browser) != "ada@example.com" || attempts != 2 || mails != 1 {
+		t.Errorf("ended at %s after %d attempts with %d mails", target, attempts, mails)
+	}
+	u, _ := s.externalUser(t, "corp")
+	sessions, err := s.DB().Find[betterauth.Session](t.Context(), db.Eq("userId", u.ID))
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions %+v, error %v", sessions, err)
+	}
+	cached := slices.DeleteFunc(slices.Compact(kv.names), func(name string) bool {
+		return strings.HasPrefix(name, "active-sessions-") || strings.HasPrefix(name, "verification:")
+	})
+	if !slices.Equal(cached, []string{sessions[0].Token}) {
+		t.Errorf("cached %v, want only the session %s", cached, sessions[0].Token)
+	}
+}
+
+// namedKV remembers what was stored.
+type namedKV struct {
+	*db.MemoryKV
+	names []string
+}
+
+func (kv *namedKV) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	kv.names = append(kv.names, key)
+	return kv.MemoryKV.Set(ctx, key, value, ttl)
+}

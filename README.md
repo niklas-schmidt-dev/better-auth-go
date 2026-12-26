@@ -19,7 +19,8 @@ This is an independent project. The Better Auth team does not maintain it.
 Requires Go 1.27.
 
 ```sh
-go get github.com/niklas-schmidt-dev/better-auth-go
+go get github.com/niklas-schmidt-dev/better-auth-go@main   # follows the stable release
+go get github.com/niklas-schmidt-dev/better-auth-go@beta   # follows the beta
 ```
 
 ```go
@@ -143,12 +144,12 @@ show handlers with a session, database hooks and additional columns.
 providers, account linking, sessions with three cookie cache formats, rate
 limits, CSRF and origin checks, additional fields, database hooks.
 
-**Plugins.** access, admin, anonymous, api-key, bearer, captcha, cimd,
+**Plugins.** access, admin, anonymous, api-key, bearer, captcha, ciba, cimd,
 custom-session, device-authorization, electron, email-otp, expo, generic-oauth,
 haveibeenpwned, i18n, jwt, last-login-method, magic-link, mcp, multi-session,
-oauth-popup, oauth-provider, oauth-proxy, one-tap, one-time-token, open-api,
-organization, passkey, phone-number, scim, siwe, sso (OIDC and SAML), stripe,
-two-factor, username.
+oauth-popup, oauth-provider (with token exchange), oauth-proxy, one-tap,
+one-time-token, open-api, organization, passkey, phone-number, scim, siwe, sso
+(OIDC and SAML), stripe, two-factor, username.
 
 **Databases.** PostgreSQL through pgx, MySQL, SQLite, SQL Server, MongoDB and
 Redis as secondary storage.
@@ -163,7 +164,7 @@ repository, so you can run them yourself.
 | Check | What it does |
 |---|---|
 | [conformance](conformance) | The official JavaScript client runs over 500 scenario runs against both servers. Status, headers, cookies, bodies, redirects, mails and database rows have to be equal. In some of them both servers share one database. |
-| [parity/REPORT.md](parity/REPORT.md) | Maps each of the 8179 test cases in the Better Auth repository to the Go test that covers it, or to the reason why it does not apply. |
+| [parity/REPORT.md](parity/REPORT.md) | Maps each of the 9391 test cases in the Better Auth repository to the Go test that covers it, or to the reason why it does not apply. |
 | [upstream/1.8.0-beta.13/manifest.json](upstream/1.8.0-beta.13/manifest.json) | Endpoints, input schemas, tables, error codes, cookies and rate limits, read from the npm package. A Go test compares them with this server. |
 
 The servers differ on purpose in a few places, for example where upstream
@@ -181,6 +182,7 @@ build is compatible with.
 
 - [Configuration](docs/configuration.md): every TypeScript option and its Go name
 - [Databases and migrations](docs/databases.md)
+- [From 1.7 to 1.8](docs/beta-upgrade.md): what to do before the upgrade, and what behaves differently
 - [Writing plugins](docs/writing-plugins.md)
 - [Design](docs/design.md): why the code looks the way it does
 - [Following Better Auth](docs/upstream-updates.md): how this repository moves to a new upstream version

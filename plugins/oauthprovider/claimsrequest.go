@@ -121,6 +121,18 @@ func (c *claimsRequest) satisfiable(acr string) bool {
 	return (c.acr.value == nil || *c.acr.value == acr) && (c.acr.values == nil || slices.Contains(c.acr.values, acr))
 }
 
+// acrValues are those that the client prefers, the best one first.
+func (c *claimsRequest) acrValues() []string {
+	if c == nil || c.acr == nil {
+		return nil
+	}
+	values := slices.Clone(c.acr.values)
+	if c.acr.value != nil {
+		values = slices.Insert(values, 0, *c.acr.value)
+	}
+	return values
+}
+
 // userInfoClaims returns the requested names the provider can supply, so that a
 // client cannot store arbitrary text with its tokens.
 func (c *claimsRequest) userInfoClaims(supported []string) []string {

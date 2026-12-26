@@ -22,6 +22,14 @@
 // themselves with Config.Registration, or by an [Extension] that finds them. An
 // API that receives the tokens checks them with oauth.AccessTokenVerifier.
 //
+// With Config.PushedRequests a client can send its request to /oauth2/par first, and
+// the browser only carries a reference. [Plugin.IssueCode] issues codes without any
+// redirect, for apps of the operator that sign users in at an endpoint of a plugin.
+//
+// When a session ends, the clients that were used in it are told at their logout URIs,
+// see [ClientMetadata]. A client may end a session itself at /oauth2/end-session if an
+// administrator or Registration.AllowEndSession lets it.
+//
 // Codes and tokens are stored as hashes. A code works once, and every use of a
 // refresh token replaces it; a second use ends the grant.
 package oauthprovider
@@ -71,6 +79,7 @@ type Plugin struct {
 	keys      keyCache
 	pruneAt   atomic.Int64
 	ending    sync.Map // sessions that are being deleted outside of a request
+	warned    sync.Map // each metadataWarning that is in the log
 }
 
 // API are the endpoints of the provider.
@@ -80,6 +89,8 @@ type API struct {
 	OpenIDMetadata *betterauth.Endpoint[betterauth.None, ServerMetadata]
 
 	Authorize *betterauth.Endpoint[AuthorizeInput, RedirectResult]
+	// Push stores an authorization request of a client (RFC 9126).
+	Push *betterauth.Endpoint[PushInput, PushResult]
 	// Consent and Continue are called by the pages of the application.
 	Consent  *betterauth.Endpoint[ConsentInput, RedirectResult]
 	Continue *betterauth.Endpoint[ContinueInput, RedirectResult]
@@ -177,11 +188,15 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	p.addLimits(reg)
 	reg.Wrap(p.serveMetadata)
 	reg.Before(carriesQuery, p.receiveQuery)
+	reg.Before(hasFormRules, func(_ context.Context, r *betterauth.Request) error { return readForm(r, formRules[r.Path]) })
 	reg.After(p.signedIn, p.continueAfterSignIn)
 	reg.DatabaseHooks(betterauth.DatabaseHooks{Session: betterauth.Hooks[betterauth.Session]{
-		BeforeDelete: p.sessionEnding, AfterDelete: p.sessionEnded,
+		AfterCreate: p.sessionCreated, BeforeDelete: p.sessionEnding, AfterDelete: p.sessionEnded,
 	}})
 	reg.OnClaim(p.forgetGrants)
+	if c.EmailPassword.RevokeSessionsOnReset && !p.config.DisableRevokeOnPasswordReset {
+		reg.OnPasswordReset(p.revokeUser)
+	}
 	reg.OnInit(p.start)
 	return nil
 }
@@ -196,6 +211,9 @@ func (p *Plugin) start(ctx context.Context) error {
 			if _, err := netx.ParseURL(issuer); err != nil {
 				return errors.New("oauthprovider: the Issuer of the jwt plugin must be a URL")
 			}
+		}
+		if p.jwt.Config().Signer != nil {
+			p.Auth().Logger().WarnContext(ctx, "the Signer of the jwt plugin has to put SignRequest.Type into the header of the tokens: access tokens without the type "+accessTokenType+" are not accepted")
 		}
 	}
 	p.Auth().Logger().DebugContext(ctx, "OAuth clients are restricted to the resources they are linked to", "restricted", !p.config.AnyClientResource)
@@ -228,6 +246,10 @@ func (p *Plugin) addEndpoints() {
 			Name: "oauth2Authorize", Methods: both, Path: pathAuthorize, MediaTypes: formOnly,
 			Doc: doc("Authorize an OAuth 2.1 request from query parameters or an application/x-www-form-urlencoded POST body"),
 		}, p.authorize),
+		Push: betterauth.NewEndpoint(spec{
+			Name: "oauth2PushedAuthorizationRequest", Methods: post, Path: pathPush, MediaTypes: formOnly, NoStore: true, OnInvalid: requestErrors,
+			Doc: doc("Push an OAuth2 authorization request and receive a request_uri (RFC 9126)"),
+		}, p.push),
 		Consent: betterauth.NewEndpoint(spec{
 			Name: "oauth2Consent", Methods: post, Path: pathConsent, Use: signedIn, Doc: doc("Handle OAuth2 consent"),
 		}, p.consent),
@@ -235,7 +257,7 @@ func (p *Plugin) addEndpoints() {
 			Name: "oauth2Continue", Methods: post, Path: pathContinue, Use: signedIn, Doc: doc("Continues OAuth2 authorization flow"),
 		}, p.proceed),
 		Token: betterauth.NewEndpoint(spec{
-			Name: "oauth2Token", Methods: post, Path: pathToken, MediaTypes: formOnly, NoStore: true, OnInvalid: tokenErrors.answer,
+			Name: "oauth2Token", Methods: post, Path: pathToken, MediaTypes: formOnly, NoStore: true, OnInvalid: invalidTokenRequest,
 			Doc: doc("Obtain an OAuth2.1 access token"),
 		}, p.token),
 		Introspect: betterauth.NewEndpoint(spec{
@@ -259,7 +281,7 @@ func (p *Plugin) addEndpoints() {
 			Name: "oauth2EndSessionConfirmation", Methods: post, Path: pathConfirmEndSession, MediaTypes: formOnly, NoStore: true, OnInvalid: requestErrors,
 		}, p.confirmEndSession),
 		Register: betterauth.NewEndpoint(spec{
-			Name: "registerOAuthClient", Methods: post, Path: pathRegister, NoStore: true, OnInvalid: p.invalidRegistration,
+			Name: "registerOAuthClient", Methods: post, Path: pathRegister, NoStore: true, OnInvalid: registerErrors.answer,
 			Doc: doc("Register an OAuth2 application"),
 		}, p.register),
 
@@ -329,13 +351,18 @@ const (
 
 func (p *Plugin) addLimits(reg *betterauth.Registry) {
 	l := &p.config.RateLimits
-	for path, limit := range map[string]struct {
+	type limited struct {
 		rule betterauth.RateLimitRule
 		max  int
-	}{
+	}
+	limits := map[string]limited{
 		pathToken: {l.Token, 20}, pathAuthorize: {l.Authorize, 30}, pathIntrospect: {l.Introspect, 100}, pathRevoke: {l.Revoke, 30},
 		pathRegister: {l.Register, 5}, pathRotateKeys: {l.RotateKeys, 5}, pathUserInfo: {l.UserInfo, 60},
-	} {
+	}
+	if p.pushes() {
+		limits[pathPush] = limited{l.Push, 20}
+	}
+	for path, limit := range limits {
 		if limit.rule.Max < 0 {
 			continue // the limit of the server is left
 		}
@@ -350,22 +377,32 @@ func baseURL(r *betterauth.Request) string { return strings.TrimRight(r.BaseURL(
 func endpointURL(r *betterauth.Request, path string) string { return baseURL(r) + path }
 
 // userInfoURL is an audience that every token with the scope openid may have.
-func (p *Plugin) userInfoURL(r *betterauth.Request) string { return endpointURL(r, pathUserInfo) }
+func (p *Plugin) userInfoURL(r *betterauth.Request) string {
+	if r == nil {
+		return strings.TrimRight(p.Auth().BaseURL(), "/") + pathUserInfo
+	}
+	return endpointURL(r, pathUserInfo)
+}
 
-// configuredIssuer is the iss claim of tokens.
+// configuredIssuer is the issuer as the configuration has it. Without a request it is
+// empty if the base URL depends on one.
 func (p *Plugin) configuredIssuer(r *betterauth.Request) string {
-	if p.jwt != nil && p.jwt.Config().Issuer != "" {
+	switch {
+	case p.jwt != nil && p.jwt.Config().Issuer != "":
 		return p.jwt.Config().Issuer
+	case r == nil:
+		return p.Auth().BaseURL()
 	}
 	return r.BaseURL()
 }
 
 // issuer is the published identifier, which must not have a query or fragment
-// (RFC 8414 §2).
+// (RFC 8414 §2). Everything that the server issues has it.
 func (p *Plugin) issuer(r *betterauth.Request) string { return cleanIssuer(p.configuredIssuer(r)) }
 
 // Issuer returns the issuer identifier for a request, as in the discovery
-// documents and the iss parameter of redirects.
+// documents and the iss parameter of redirects. Without a request it is empty on a
+// server whose base URL depends on it.
 func (p *Plugin) Issuer(r *betterauth.Request) string { return p.issuer(r) }
 
 func cleanIssuer(issuer string) string {
@@ -378,7 +415,8 @@ func cleanIssuer(issuer string) string {
 	return strings.TrimSuffix(strings.TrimRight(c.String(), "?#"), "/")
 }
 
-// acceptedIssuers are the iss claims the server's own tokens may have.
+// acceptedIssuers are the iss claims the server's own tokens may have. Those of older
+// versions have the issuer as it is configured.
 func (p *Plugin) acceptedIssuers(r *betterauth.Request) []string {
 	configured, clean := p.configuredIssuer(r), p.issuer(r)
 	if configured == clean {

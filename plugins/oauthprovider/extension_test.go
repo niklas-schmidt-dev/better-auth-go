@@ -12,6 +12,7 @@ import (
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/oauthprovider"
 )
@@ -69,7 +70,8 @@ func newWallet(t *testing.T) *wallet {
 				if err != nil {
 					return oauthprovider.TokenResponse{}, err
 				}
-				if err := g.Policy(ctx, c.ClientID, []string{api}, scopes); err != nil {
+				r, _ := betterauth.RequestFrom(ctx)
+				if allowed, err := w.p.AllowedScopes(ctx, r, c.ClientID, []string{api}, scopes); err != nil || !slices.Equal(allowed, scopes) {
 					return oauthprovider.TokenResponse{}, err
 				}
 				return g.Issue(ctx, oauthprovider.Issue{
@@ -86,7 +88,7 @@ func newWallet(t *testing.T) *wallet {
 				if err != nil {
 					return oauthprovider.TokenResponse{}, err
 				}
-				return g.Issue(ctx, oauthprovider.Issue{Client: c.Client, Scopes: scopes, User: user(ctx), AccessTokenClaims: map[string]any{"only_jwt": true}})
+				return g.Issue(ctx, oauthprovider.Issue{Client: c.Client, Scopes: scopes, User: user(ctx), AccessTokenClaims: map[string]any{"grant_claim": "stored", "client_id": "evil"}})
 			},
 			boundGrant: func(ctx context.Context, g *oauthprovider.Grant) (oauthprovider.TokenResponse, error) {
 				c, err := g.AuthenticateClient(ctx, oauthprovider.ClientAuthOptions{Scopes: scopes})
@@ -191,7 +193,7 @@ func TestExtension(t *testing.T) {
 		if got.Extra["issued_token_type"] != "urn:example:access_token" || got.Scope != "openid email vc" || got.TokenType != "Bearer" || w.custom != "kept" {
 			t.Errorf("got %+v, the handler %v", got, w.custom)
 		}
-		if got := w.audiences.Last(t); got != w.BaseURL+"/oauth2/token" {
+		if got := w.audiences.Last(t); got != w.BaseURL {
 			t.Errorf("audience is %s", got)
 		}
 		access, id := claimsOf(t, got.AccessToken), claimsOf(t, got.IDToken)
@@ -217,7 +219,7 @@ func TestExtension(t *testing.T) {
 			t.Errorf("token is %s", token)
 		}
 		in := w.post(t, "/oauth2/introspect", nil, attested(c.ClientID, form{"token": token})).Want(t, 200).Decode[object](t)
-		contains(t, in, object{"active": true, "extension_access_claim": "extension", "client_id": c.ClientID, "only_jwt": nil})
+		contains(t, in, object{"active": true, "extension_access_claim": "extension", "client_id": c.ClientID, "grant_claim": "stored"})
 		w.post(t, "/oauth2/revoke", nil, attested(c.ClientID, form{"token": token})).Want(t, 200)
 		inactive(t, w.post(t, "/oauth2/introspect", nil, attested(c.ClientID, form{"token": token})).Want(t, 200).Decode[object](t))
 	})
@@ -304,18 +306,23 @@ func TestExtensionRules(t *testing.T) {
 	}{
 		"fine":                     {extensions{grants("urn:a"), grants("urn:b"), methods("one", "urn:one"), methods("two", "urn:two")}, ""},
 		"grant is no URI":          {extensions{grants("password")}, `the grant type "password" must be an absolute URI`},
-		"grant without a name":     {extensions{grants("")}, "extension with an empty grant type"},
-		"grant twice":              {extensions{grants("urn:a"), grants("urn:a")}, `two extensions register the grant type "urn:a"`},
+		"grant without a name":     {extensions{grants("")}, "has an empty grant type"},
+		"grant twice":              {extensions{grants("urn:a"), grants("urn:a")}, `unnamed extension #1 (grant type "urn:a") and unnamed extension #2 (grant type "urn:a") both register the grant type "urn:a"`},
 		"built-in method":          {extensions{methods("private_key_jwt", "urn:one")}, `"private_key_jwt" is built in`},
 		"method none":              {extensions{methods("none", "urn:one")}, `"none" is built in`},
-		"method twice":             {extensions{methods("one", "urn:one"), methods("one", "urn:two")}, `two extensions register the token_endpoint_auth_method "one"`},
+		"method twice":             {extensions{methods("one", "urn:one"), methods("one", "urn:two")}, `both register the token_endpoint_auth_method "one"`},
 		"built-in assertion type":  {extensions{methods("one", oauth.ClientAssertionType)}, "is built in"},
-		"assertion type twice":     {extensions{methods("one", "urn:one"), methods("two", "urn:one")}, `two extensions register the client_assertion_type "urn:one"`},
+		"assertion type twice":     {extensions{methods("one", "urn:one"), methods("two", "urn:one")}, `both register the client_assertion_type "urn:one"`},
 		"assertion type is no URI": {extensions{methods("one", "one")}, "must be an absolute URI"},
 		"no assertion types":       {extensions{{ClientAuth: map[string]oauthprovider.ClientAuthenticator{"one": {AssertionTypes: []string{}, Authenticate: method().Authenticate}}}}, "has no client_assertion_type"},
 		"type is the method":       {extensions{methods("urn:one")}, ""},
 		"no function":              {extensions{{ClientAuth: map[string]oauthprovider.ClientAuthenticator{"urn:one": {}}}}, "has no Authenticate function"},
-		"discovery twice":          {extensions{{Discoveries: []*oauthprovider.ClientDiscovery{found("a")}}, {Discoveries: []*oauthprovider.ClientDiscovery{found("a")}}}, `two extensions register the client discovery id "a"`},
+		"discovery twice":          {extensions{{Discoveries: []*oauthprovider.ClientDiscovery{found("a")}}, {Discoveries: []*oauthprovider.ClientDiscovery{found("a")}}}, `both register the client discovery id "a"`},
+		"discovery twice in one":   {extensions{{Name: "wallet", Discoveries: []*oauthprovider.ClientDiscovery{found("a"), found("a")}}}, `extension "wallet" registers the client discovery id "a" more than once`},
+		"grant twice, with names":  {extensions{{Name: "one", Grants: grants("urn:a").Grants}, {Name: "two", Grants: grants("urn:a").Grants}}, `extension "one" and extension "two" both register the grant type "urn:a"`},
+		"same name":                {extensions{{Name: "one", Grants: grants("urn:a").Grants}, {Name: "one", Grants: grants("urn:b").Grants}}, ""},
+		"half an approval":         {extensions{{Approvals: map[string]*oauthprovider.ApprovalHandler{"request": {}}}}, "needs Load and Deny"},
+		"built-in client metadata": {extensions{{ClientMetadata: &oauthprovider.ClientMetadataExtension{Fields: []string{"redirect_uris"}}}}, `cannot define the client metadata "redirect_uris"`},
 		"half a discovery":         {extensions{{Discoveries: []*oauthprovider.ClientDiscovery{{ID: "a"}}}}, "needs Matches and Resolve"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -335,20 +342,45 @@ func TestExtensionRules(t *testing.T) {
 	t.Run("same metadata", func(t *testing.T) {
 		t.Parallel()
 		var log logs
-		adding := func(id string, m object) betterauth.Plugin {
-			return &extending{id, &oauthprovider.Extension{Metadata: func(context.Context, oauthprovider.MetadataInput) (map[string]any, error) { return m, nil }}}
+		adding := func(name string, found, m object) betterauth.Plugin {
+			x := &oauthprovider.Extension{Name: name, Metadata: func(_ context.Context, in oauthprovider.MetadataInput) (map[string]any, error) {
+				if _, ok := in.Document["only_in_a"]; ok || in.Document["from_discovery"] != "last" {
+					t.Errorf("%s sees %v", name, in.Document)
+				}
+				return m, nil
+			}}
+			x.Discoveries = []*oauthprovider.ClientDiscovery{{
+				ID: name, Matches: func(string) bool { return false }, Metadata: found,
+				Resolve: func(context.Context, string, *oauthprovider.Client) (*oauthprovider.Client, error) { return nil, nil },
+			}}
+			return &extending{name, x}
 		}
 		e := start(t, nil, options{noUser: true, server: log.use, plugins: []betterauth.Plugin{
-			adding("a", object{"authorization_details_types_supported": []string{"type_a"}, "only_in_a": true}),
-			adding("b", object{"authorization_details_types_supported": []string{"type_b"}, "issuer": "https://ignored.example.com"}),
+			adding("a", object{"from_discovery": "first"}, object{"authorization_details_types_supported": []string{"type_a"}, "only_in_a": true, "constructor": "a"}),
+			adding("b", object{"from_discovery": "last", "token_endpoint": "https://ignored.example.com"}, object{
+				"authorization_details_types_supported": []string{"type_b", "type_a"}, "only_in_a": false, "from_discovery": "b", "issuer": "https://ignored.example.com",
+				"registration_endpoint": "https://ignored.example.com",
+			}),
 		}})
-		doc, err := e.p.API.OpenIDMetadata.Call(t.Context(), betterauth.None{})
-		if err != nil {
-			t.Fatal(err)
+		for range 2 {
+			doc, err := e.p.API.OpenIDMetadata.Call(t.Context(), betterauth.None{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := wire(t, doc)
+			contains(t, got, object{
+				"authorization_details_types_supported": list("type_a", "type_b"), "only_in_a": true, "constructor": "a", "from_discovery": "last",
+				"issuer": e.BaseURL, "token_endpoint": e.BaseURL + "/oauth2/token",
+			})
+			if got["registration_endpoint"] != nil {
+				t.Errorf("registration_endpoint is %v", got["registration_endpoint"])
+			}
 		}
-		contains(t, wire(t, doc), object{"authorization_details_types_supported": list("type_a"), "only_in_a": true, "issuer": e.BaseURL})
-		if n := strings.Count(log.String(), "contribute the same metadata"); n != 1 || !strings.Contains(log.String(), "member=authorization_details_types_supported") {
-			t.Errorf("log: %s", &log)
+		if n := strings.Count(log.String(), "metadata that is ignored"); n != 5 {
+			t.Errorf("%d warnings: %s", n, &log)
+		}
+		for _, reason := range []string{`member=only_in_a reason="extension \"a\" sets it"`, `member=from_discovery reason="a client discovery sets it"`, `member=issuer reason="the provider sets it"`} {
+			log.want(t, reason)
 		}
 	})
 }
@@ -361,7 +393,7 @@ func TestAuthenticateClientAudience(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := e.client(t, machine("read"), withKeys(t, key), linked(api))
-	for audience, status := range map[string]int{e.BaseURL + "/test/issue": 200, e.BaseURL + "/oauth2/token": 401, e.BaseURL: 200} {
+	for audience, status := range map[string]int{e.BaseURL + "/test/issue": 401, e.BaseURL + "/oauth2/token": 401, e.BaseURL: 200} {
 		in := object{"client_assertion": key.assertion(t, c.ClientID, audience, nil), "client_assertion_type": oauth.ClientAssertionType}
 		e.app.Post(t, "/test/issue", in, backend).Want(t, status)
 	}
@@ -529,6 +561,68 @@ func TestRegisterDiscovered(t *testing.T) {
 		}
 		if row := stored(x); row.Name != nil || len(row.PostLogoutRedirectURIs) != 0 || row.DPoPBound != nil {
 			t.Errorf("stored %+v, although the document has no such members any more", row)
+		}
+	})
+	t.Run("refresh of other members", func(t *testing.T) {
+		t.Parallel()
+		var seen betterauthtest.Recorder[object]
+		x := discover(t, nil, func(c *config) {
+			pushing(c)
+			c.Registration.AllowEndSession = func(_ context.Context, n oauthprovider.NewClient) (bool, error) {
+				return n.Source == oauthprovider.SourceDocument && n.Document.ClientID == discoveredID, nil
+			}
+			c.Extensions = append(c.Extensions, &oauthprovider.Extension{ClientMetadata: &oauthprovider.ClientMetadataExtension{
+				Fields: []string{"example_mode"},
+				Check: func(ctx context.Context, in oauthprovider.ClientMetadataInput) error {
+					if in.Metadata["example_mode"] == "bad" {
+						return oauthprovider.Error(400, "invalid_client_metadata", "")
+					}
+					return seen.Record(ctx, in.Metadata)
+				},
+			}})
+		})
+		const origin = "https://client.example.com"
+		landing := []string{"https://client.example.com/bye"}
+		first, _, err := store(x, doc(func(d *oauthprovider.ClientDocument) {
+			d.FrontchannelLogoutURI, d.FrontchannelLogoutSessionRequired, d.RequirePushedRequests = ptr(origin+"/logout"), ptr(true), ptr(true)
+			d.IDTokenAlgorithm, d.PostLogoutRedirectURIs, d.Extra = ptr(jose.EdDSA), landing, object{"example_mode": "ok", "unknown": 1}
+		}), nil)
+		if err != nil || !*first.EnableEndSession || *first.FrontchannelLogoutURI != origin+"/logout" || !*first.RequirePushedRequests || *first.IDTokenAlgorithm != jose.EdDSA ||
+			!reflect.DeepEqual(map[string]any(first.Metadata), object{"example_mode": "ok"}) || *first.Sector != "client.example.com" {
+			t.Fatalf("client is %+v, %v", first, err)
+		}
+		// An administrator adds something while the document is fetched.
+		patch[oauthprovider.Client](t, x.env, db.Patch{"metadata": object{"example_mode": "ok", "admin_note": "kept"}})
+		change := func(mode string, landing ...string) (*oauthprovider.Client, error) {
+			c, _, err := store(x, doc(func(d *oauthprovider.ClientDocument) {
+				if d.PostLogoutRedirectURIs = landing; mode != "" {
+					d.Extra = object{"example_mode": mode}
+				}
+			}), first)
+			return c, err
+		}
+		_, err = change("bad")
+		wantCallError(t, err, 400, "invalid_client_metadata")
+		_, err = change("ok", "https://elsewhere.example.com/bye")
+		wantCallError(t, err, 400, "invalid_client_metadata")
+		c, err := change("other")
+		if err != nil || c.FrontchannelLogoutURI != nil || c.FrontchannelLogoutSessionRequired != nil || c.RequirePushedRequests != nil || c.IDTokenAlgorithm != nil || !*c.EnableEndSession {
+			t.Fatalf("client is %+v, %v", c, err)
+		}
+		if want := (object{"example_mode": "other", "admin_note": "kept"}); !reflect.DeepEqual(map[string]any(c.Metadata), want) || !reflect.DeepEqual(seen.Last(t), want) {
+			t.Errorf("metadata is %v", c.Metadata)
+		}
+		if c, err = change(""); err != nil || !reflect.DeepEqual(map[string]any(c.Metadata), object{"admin_note": "kept"}) {
+			t.Errorf("client is %+v, %v", c, err)
+		}
+		first.Sector = nil // of an older version
+		if c, err = change(""); err != nil || c.Sector != nil {
+			t.Errorf("client is %+v, %v", c, err)
+		}
+		// The rules for post-logout URIs do not count once the client cannot end sessions.
+		patch[oauthprovider.Client](t, x.env, db.Patch{"enableEndSession": false})
+		if _, err = change("", "https://elsewhere.example.com/bye"); err != nil {
+			t.Error(err)
 		}
 	})
 	t.Run("several at once", func(t *testing.T) {

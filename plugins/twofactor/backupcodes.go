@@ -124,10 +124,11 @@ type BackupCodesResult struct {
 }
 
 func (p *Plugin) generateBackupCodes(ctx context.Context, r *betterauth.Request, in *PasswordInput) (none BackupCodesResult, err error) {
-	s, err := requireStoredSession(ctx, r)
-	if err != nil {
+	// A copy in the cookie cache may be from before the second factor was set up.
+	if err := betterauth.NeedStoredSession(ctx, r); err != nil {
 		return none, err
 	}
+	s := r.Session()
 	if !Enabled(&s.User) {
 		return none, ErrNotEnabled.WithStatus(http.StatusBadRequest)
 	}

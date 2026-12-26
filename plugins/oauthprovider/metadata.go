@@ -40,6 +40,12 @@ type ServerMetadata struct {
 	DPoPAlgorithms               []jose.Algorithm `json:"dpop_signing_alg_values_supported"`
 	BackchannelLogout            bool             `json:"backchannel_logout_supported"`
 	BackchannelLogoutWithSession bool             `json:"backchannel_logout_session_supported"`
+	// Front-channel logout needs nothing but the browser.
+	FrontchannelLogout            bool   `json:"frontchannel_logout_supported"`
+	FrontchannelLogoutWithSession bool   `json:"frontchannel_logout_session_supported"`
+	PushEndpoint                  string `json:"pushed_authorization_request_endpoint,omitzero"`
+	// RequirePushedRequests is nil if clients cannot push requests.
+	RequirePushedRequests *bool `json:"require_pushed_authorization_requests,omitzero"`
 	*OpenIDMetadata
 	// Extra holds the members of extensions.
 	Extra map[string]any `json:",embed"`
@@ -100,6 +106,10 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 		RevocationAuthMethods: revocation, RevocationAuthAlgorithms: assertionAlgorithms, CodeChallengeMethods: []string{"S256"},
 		IssuerInResponse: true, DPoPAlgorithms: p.dpopAlgorithms(),
 		BackchannelLogout: !c.OpaqueTokens, BackchannelLogoutWithSession: !c.OpaqueTokens,
+		FrontchannelLogout: true, FrontchannelLogoutWithSession: true,
+	}
+	if p.pushes() {
+		m.PushEndpoint, m.RequirePushedRequests = endpointURL(r, pathPush), &c.PushedRequests.Required
 	}
 	if slices.Contains(m.GrantTypes, oauth.GrantAuthorizationCode) {
 		m.ResponseTypes = []string{"code"}
@@ -116,7 +126,7 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 	if openID {
 		m.OpenIDMetadata = &OpenIDMetadata{
 			Claims: p.supportedClaims(), ClaimsParameter: true, UserInfoEndpoint: endpointURL(r, pathUserInfo),
-			SubjectTypes: []string{subjectPublic}, ACRValues: []string{acr}, IDTokenAlgorithms: p.idTokenAlgorithms(),
+			SubjectTypes: []string{subjectPublic}, ACRValues: p.acrValues(), IDTokenAlgorithms: p.idTokenAlgorithms(),
 			EndSessionEndpoint: endpointURL(r, pathEndSession), Prompts: []string{promptLogin, promptConsent, promptCreate, promptSelectAccount, promptNone},
 		}
 		if c.PairwiseSecret != "" {
@@ -127,67 +137,112 @@ func (p *Plugin) metadata(ctx context.Context, r *betterauth.Request, openID boo
 	return m, err
 }
 
-var (
-	serverMembers = jsonMembers(reflect.TypeFor[ServerMetadata]())
-	openIDMembers = jsonMembers(reflect.TypeFor[OpenIDMetadata]())
-)
-
-func jsonMembers(t reflect.Type) map[string]bool {
-	m := map[string]bool{}
-	for f := range t.Fields() {
-		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" {
-			m[name] = true
-		}
-	}
-	return m
-}
-
-// extendMetadata adds what extensions contribute. Members of the provider are
-// taken, also those that are absent, such as registration_endpoint.
+// extendMetadata adds what extensions contribute. The members of the provider are
+// taken. Then come those of client discoveries, of which the last one counts. Lists that
+// several extensions contribute are united, and of other values the first one counts.
 func (p *Plugin) extendMetadata(ctx context.Context, m *ServerMetadata) error {
 	if len(p.extensions) == 0 {
 		return nil
 	}
-	owned := func(name string) bool { return serverMembers[name] || m.OpenIDMetadata != nil && openIDMembers[name] }
+	document, err := objectOf(m)
+	if err != nil {
+		return err
+	}
+	ignored := func(e *Extension, name, reason string) {
+		p.warnOnce(ctx, metadataWarning{m.OpenIDMetadata != nil, name, p.nameOf(e)}, reason)
+	}
 	m.Extra = map[string]any{}
-	for _, d := range p.discoveries() {
-		for name, v := range d.Metadata {
-			if !owned(name) {
-				m.Extra[name] = v
+	owners := map[string]*Extension{}
+	provided := maps.Clone(document)
+	for _, name := range []string{"jwks_uri", "registration_endpoint"} {
+		provided[name] = nil // also without a value
+	}
+	for _, e := range p.extensions {
+		for _, d := range e.Discoveries {
+			for _, name := range slices.Sorted(maps.Keys(d.Metadata)) {
+				if _, taken := provided[name]; taken {
+					ignored(e, name, "the provider sets it")
+					continue
+				}
+				m.Extra[name], document[name] = d.Metadata[name], d.Metadata[name]
 			}
 		}
 	}
-	found := maps.Clone(m.Extra)
-	var document map[string]any
+	discovered := maps.Clone(m.Extra)
 	for _, e := range p.extensions {
 		if e.Metadata == nil {
 			continue
-		}
-		if document == nil {
-			b, err := jsonx.Marshal(m)
-			if err == nil {
-				err = jsonx.Unmarshal(b, &document)
-			}
-			if err != nil {
-				return err
-			}
 		}
 		more, err := e.Metadata(ctx, MetadataInput{OpenID: m.OpenIDMetadata != nil, Document: document})
 		if err != nil {
 			return err
 		}
 		for _, name := range slices.Sorted(maps.Keys(more)) {
-			if _, taken := m.Extra[name]; owned(name) || taken {
-				if _, ok := found[name]; taken && !ok {
-					p.Auth().Logger().WarnContext(ctx, "two OAuth provider extensions contribute the same metadata and the first one wins", "member", name)
-				}
-				continue
+			_, byProvider := provided[name]
+			_, byDiscovery := discovered[name]
+			owner := owners[name]
+			switch list, isList := unitedLists(m.Extra[name], more[name]); {
+			case byProvider:
+				ignored(e, name, "the provider sets it")
+			case byDiscovery:
+				ignored(e, name, "a client discovery sets it")
+			case owner == nil:
+				m.Extra[name], owners[name] = more[name], e
+			case isList:
+				m.Extra[name] = list
+			default:
+				ignored(e, name, p.nameOf(owner)+" sets it")
 			}
-			m.Extra[name] = more[name]
 		}
 	}
 	return nil
 }
+
+// objectOf returns the members a value has as JSON.
+func objectOf(v any) (map[string]any, error) {
+	b, err := jsonx.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var o map[string]any
+	return o, jsonx.Unmarshal(b, &o)
+}
+
+// unitedLists returns the values of two lists without repetitions. It reports false if
+// one of them is no list.
+func unitedLists(a, b any) ([]any, bool) {
+	var out []any
+	for _, v := range []any{a, b} {
+		list := reflect.ValueOf(v)
+		if list.Kind() != reflect.Slice {
+			return nil, false
+		}
+		for i := range list.Len() {
+			item := list.Index(i).Interface()
+			if !slices.ContainsFunc(out, func(known any) bool { return reflect.DeepEqual(known, item) }) {
+				out = append(out, item)
+			}
+		}
+	}
+	return out, true
+}
+
+// metadataWarning is a member of a discovery document that an extension cannot set. The
+// documents are built for every request, and the log mentions it once.
+type metadataWarning struct {
+	openID            bool
+	member, extension string
+}
+
+func (p *Plugin) warnOnce(ctx context.Context, w metadataWarning, reason string) {
+	if _, known := p.warned.LoadOrStore(w, true); !known {
+		p.Auth().Logger().WarnContext(ctx, "an OAuth provider extension contributes metadata that is ignored",
+			"extension", w.extension, "member", w.member, "reason", reason)
+	}
+}
+
+// nameOf describes an extension in messages.
+func (p *Plugin) nameOf(e *Extension) string { return extensionName(p.extensions, e) }
 
 func (p *Plugin) isOpenID() bool { return slices.Contains(p.config.Scopes, scopeOpenID) }
 

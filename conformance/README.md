@@ -139,12 +139,18 @@ of the comparison:
 | `phone-number*` | `phone-otp`, `phone-reset-otp`: `to`, `otp`; `phone-verified`: `phoneNumber` |
 | `two-factor*` | `two-factor-otp`: `to`, `otp` |
 | `passkey-options`, `passkey-invited` | `passkey-registered`, `passkey-used`: what the hooks were passed |
+| `electron-two-factor`, `api-key-factors` | those of the plugins inside |
 | `anonymous` | `link-account`: `from`, `to` |
 | `organization*` | `invitation`: `id`, `to`, `role`, `organization`, `inviter`; `organization-full` also reports its hooks |
 | `device-authorization`, `oauth-device` | `device-request`: `clientId`, `scope` |
+| `oauth-par` | `policy`: what `BeforeAuthorization` was passed; `authentication-context`: `requested`, `amr`. `POST /codes/issue` and `/codes/check` call the API without a redirect |
+| `oauth-grants` | `before-issue`: `grantType`, `scopes`, `user`, `grant`, `acr`; `token-revoked`: `type`, `reason`, `user`, `grant`, `token`, `seconds`; `reset-password`: `to`, `url`, `token`. Tokens of clients with the name `Refused` are refused |
+| `oauth-consent` | `reference`: `organization`, `scopes`, `chosen` |
+| `ciba`, `ciba-own-page` | `ciba-request`: `to`, `url` and what the user has to see. Clients called `Agent`, `Nameless` and `Stranger` have an actor, one without a name, and an error |
+| `oauth-exchange*` | `exchange`: `client`, `user`, `issuedTo`, `resources`, `scopes`, `actor`, `act`. Clients with the name `Refused` are refused |
 | `cimd` | `client-created`: `clientId`, `name`; `client-refreshed`: also `before` |
 | `siwe` | `siwe-verify`: the arguments of `verifyMessage`. The signature `valid` is valid |
-| `sso*` | `sso-provision`: `email`, `provider` |
+| `sso*` | `sso-provision`: `email`, `provider`; with `sso-mapping`: `email`, `userInfo` |
 | `scim` | `scim-projection`: `user`, `active`, `sources`, `grants` |
 | `stripe*` | `stripe-customer`, `stripe-event`, `subscription-*` |
 | `stripe-options` | also `stripe-organization-customer`, `trial-*`, and `authorize`: `action`, `own` |
@@ -187,7 +193,9 @@ times. `src/compare.ts` therefore compares structure:
   to repeat its counterpart.
 - A time matches a time at the same distance from the start of the run,
   within the duration of the run plus 2.5 seconds. Remaining durations
-  (`Max-Age`, `expires_in`, `X-Retry-After`) may differ by two seconds.
+  (`Max-Age`, `expires_in`, `X-Retry-After`) may differ as much once they have
+  counted down. Round ones are configured lifetimes and may differ by two
+  seconds.
 - JSON, URLs, signed and chunked cookies, JWTs, base64url JSON, HTML and SAML
   messages are opened and compared by content. Encrypted values match by
   their format; that they can be read is what the interop scenarios check.

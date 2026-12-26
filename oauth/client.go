@@ -26,9 +26,12 @@ type Client struct {
 	Secret string
 	// RedirectURI replaces the redirect URI of every request, if set.
 	RedirectURI string
-	// Endpoints has the URLs, of which the client uses AuthorizationURL and
-	// TokenURL.
+	// Endpoints has the URLs, of which the client uses AuthorizationURL, TokenURL
+	// and PushedAuthorizationURL.
 	Endpoints Endpoints
+	// Issuer identifies the authorization server, if it is known. Client assertions
+	// are made for it.
+	Issuer string
 	// Auth authenticates token requests. The default sends the secret in the
 	// body, or only the client id if there is no secret.
 	Auth ClientAuth
@@ -112,7 +115,7 @@ func (c *Client) AuthorizationURL(req AuthorizationRequest, opts *AuthorizationO
 	for _, f := range opts.Fixed {
 		p.Set(f.Name, f.Value)
 	}
-	return withQuery(c.Endpoints.AuthorizationURL, p)
+	return EndpointURL(c.Endpoints.AuthorizationURL, p)
 }
 
 // ApplyExtra sets the parameters of Extra on those of an authorization URL.
@@ -164,15 +167,16 @@ func idTokenClaims(claims []string) string {
 	return b.String()
 }
 
-// withQuery sets params on endpoint. The remaining query keeps its text,
-// because re-encoding it breaks providers that sign it.
-func withQuery(endpoint string, params netx.Query) (*url.URL, error) {
+// EndpointURL returns the URL of an endpoint with params in its query. The rest of
+// the query keeps its text, because encoding it again breaks providers that sign
+// it. [Client] does that; it is for providers that build requests themselves.
+func EndpointURL(endpoint string, params netx.Query) (*url.URL, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("oauth: authorization endpoint: %w", err)
+		return nil, fmt.Errorf("oauth: endpoint: %w", err)
 	}
 	if u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("oauth: authorization endpoint %q is not an absolute URL", endpoint)
+		return nil, fmt.Errorf("oauth: the endpoint %q is not an absolute URL", endpoint)
 	}
 	normalizeHost(u)
 	var query []string
@@ -225,7 +229,8 @@ func escapeQuery(s string) string {
 
 // TokenOptions are optional parts of a token request.
 type TokenOptions struct {
-	// Header is sent along. Client authentication overrides it.
+	// Header is sent along. It must not have an Authorization header, which belongs
+	// to client authentication, see [ClientAuthFunc].
 	Header http.Header
 	// Params are extra body parameters. They cannot replace those of the grant.
 	Params netx.Query
@@ -304,20 +309,8 @@ func (c *Client) missingToken(raw map[string]any) error {
 }
 
 func (c *Client) token(ctx context.Context, grant string, body netx.Query, opts *TokenOptions) (map[string]any, error) {
-	r := &TokenRequest{
-		URL:          c.Endpoints.TokenURL,
-		GrantType:    grant,
-		ClientID:     c.ID,
-		ClientSecret: c.Secret,
-		Body:         &body,
-		Header:       http.Header{},
-	}
-	r.Header.Set("Accept", "application/json")
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r := &TokenRequest{URL: c.Endpoints.TokenURL, GrantType: grant, Body: &body}
 	if opts != nil {
-		for name, values := range opts.Header {
-			r.Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
-		}
 		for _, resource := range opts.Resources {
 			body.Add("resource", resource)
 		}
@@ -327,16 +320,58 @@ func (c *Client) token(ctx context.Context, grant string, body netx.Query, opts 
 			}
 		}
 	}
+	return c.post(ctx, c.Endpoints.TokenURL, r, opts)
+}
+
+// Push sends an authorization request straight to the authorization server and
+// returns the URL for the user instead, which only refers to it (RFC 9126). So
+// nobody can read or change the parameters on the way through the browser.
+// authorization is the result of [Client.AuthorizationURL]. Of opts, which may be
+// nil, only the header counts.
+func (c *Client) Push(ctx context.Context, authorization *url.URL, opts *TokenOptions) (*url.URL, error) {
+	endpoint := c.Endpoints.PushedAuthorizationURL
+	if endpoint == "" {
+		return nil, errors.New("oauth: there is no endpoint for pushed authorization requests")
+	}
+	body := netx.ParseQuery(authorization.RawQuery)
+	if body.Has("request_uri") {
+		return nil, errors.New("oauth: a pushed authorization request cannot include request_uri")
+	}
+	r := &TokenRequest{URL: or(c.Endpoints.TokenURL, endpoint), Pushed: true, GrantType: GrantAuthorizationCode, Body: &body}
+	raw, err := c.post(ctx, endpoint, r, opts)
+	if err != nil {
+		return nil, err
+	}
+	requestURI, _ := raw["request_uri"].(string)
+	if requestURI == "" {
+		return nil, errors.New("oauth: the response to the pushed authorization request has no request_uri")
+	}
+	clientID, _ := body.Get("client_id")
+	return EndpointURL(c.Endpoints.AuthorizationURL, netx.Params("client_id", clientID, "request_uri", requestURI))
+}
+
+// post authenticates a request, sends it and returns the JSON answer.
+func (c *Client) post(ctx context.Context, endpoint string, r *TokenRequest, opts *TokenOptions) (map[string]any, error) {
+	r.ClientID, r.ClientSecret, r.Issuer = c.ID, c.Secret, c.Issuer
+	r.Header = http.Header{"Accept": {"application/json"}, "Content-Type": {"application/x-www-form-urlencoded"}}
+	if opts != nil {
+		for name, values := range opts.Header {
+			if name = http.CanonicalHeaderKey(name); name == "Authorization" {
+				return nil, errors.New("oauth: the header of token requests cannot set Authorization, only a ClientAuthFunc can")
+			}
+			r.Header[name] = slices.Clone(values)
+		}
+	}
 	if err := authenticate(ctx, c.Auth, r); err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoints.TokenURL, strings.NewReader(body.String()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(r.Body.String()))
 	if err != nil {
-		return nil, fmt.Errorf("oauth: token endpoint: %w", err)
+		return nil, fmt.Errorf("oauth: request to the authorization server: %w", err)
 	}
-	httpReq.Header = r.Header
+	req.Header = r.Header
 	var raw map[string]any
-	if err := (Fetcher{Client: c.HTTPClient}).JSON(httpReq, &raw); err != nil {
+	if err := (Fetcher{Client: c.HTTPClient}).JSON(req, &raw); err != nil {
 		return nil, err
 	}
 	return raw, nil

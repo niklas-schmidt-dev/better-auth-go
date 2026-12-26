@@ -1,6 +1,7 @@
 package oauthprovider
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"encoding/base64"
@@ -14,6 +15,8 @@ import (
 
 	_ "crypto/sha256" // for crypto.Hash
 	_ "crypto/sha512"
+
+	"golang.org/x/sync/errgroup"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
@@ -47,9 +50,8 @@ type Issue struct {
 	AuthTime         time.Time
 	// UserInfoClaims were requested by name.
 	UserInfoClaims []string
-	// AccessTokenClaims and IDTokenClaims are added to these tokens. Opaque access
-	// tokens lose theirs; use Extension.AccessTokenClaims for claims that
-	// introspection shall return.
+	// AccessTokenClaims and IDTokenClaims are added to these tokens. Those of an opaque
+	// access token are stored and returned at introspection.
 	AccessTokenClaims map[string]any
 	IDTokenClaims     map[string]any
 	// Response is added to the token response.
@@ -60,7 +62,8 @@ type Issue struct {
 	// AuthContext is that of the approval. The zero value means that nothing is known.
 	AuthContext AuthContext
 	// Actor is who acts for the user. Tokens with an actor or with details come
-	// without a refresh token.
+	// without a refresh token, since the next ones would have neither. The access token
+	// gets only the details without Locations and those for one of its Resources.
 	Actor   *Actor
 	Details []Detail
 	// NotAfter ends the access token earlier than the configuration says, for a
@@ -75,13 +78,19 @@ type Issue struct {
 	// called once BeforeIssue has agreed, and an error stops everything. Without it
 	// the caller has to do that before.
 	Consume func(ctx context.Context) error
+	// Recheck looks whether what the user has approved is still so, such as a consent.
+	// The caller has checked that before. It is called again when the tokens are stored,
+	// for a revocation at the same time that did not find them yet: an error removes
+	// them and is the answer.
+	Recheck func(ctx context.Context) error
 
 	grantType string
 	code      *CodeGrant
 	codeID    string
 	parent    *RefreshToken // which is rotated
-	// claim takes the code in the transaction that stores the tokens.
-	claim func(ctx context.Context) error
+	policy    *policy       // of Resources and Scopes, if the caller has needed it
+	// started is when the code was used up, now by default.
+	started time.Time
 }
 
 // TokenResponse holds issued tokens (RFC 6749 §5.1).
@@ -97,7 +106,11 @@ type TokenResponse struct {
 	Extra map[string]any `json:",embed"`
 }
 
-var responseMembers = []string{"access_token", "token_type", "expires_in", "expires_at", "refresh_token", "scope", "id_token"}
+var (
+	responseMembers = []string{"access_token", "token_type", "expires_in", "expires_at", "refresh_token", "scope", "id_token"}
+	// Extensions cannot set those of the grants either.
+	reservedMembers = append(slices.Clip(responseMembers), "issued_token_type", claimDetails)
+)
 
 // issuance is the work of issue: everything is computed before anything is
 // written.
@@ -110,94 +123,128 @@ type issuance struct {
 	now, expires, refreshExpires time.Time
 	confirmation                 *Confirmation
 	userInfo                     Strings
+	details                      []Detail // for this access token
+	grantID                      string
 	jwt                          bool // the access token is one
+	refreshable                  bool // the grant comes with a refresh token
 
-	accessToken  string // as stored if it is opaque
-	refreshToken string // as stored
+	idClaims     map[string]any // of extensions and the grant
+	accessToken  string         // as stored if it is opaque
+	refreshToken string         // as stored
+	accessID     string         // of the rows
+	refreshID    string
 	response     TokenResponse
 }
 
+// errRunningTx is about a call from Go. See the order of writes in grants.go.
+var errRunningTx = errors.New("oauthprovider: tokens cannot be issued or revoked inside a transaction")
+
+// issue checks what is left to check, uses up the credential, and stores the tokens.
+// The order can be observed by callbacks and clients.
 func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, in *Issue) (TokenResponse, error) {
-	if in.User != nil {
-		if err := p.checkUser(ctx, in.User); err != nil {
-			return TokenResponse{}, err
-		}
+	if db.InTransaction(ctx) {
+		return TokenResponse{}, errRunningTx
 	}
 	i := &issuance{Issue: in, p: p, r: r, now: seconds()}
-	if err := i.resolve(ctx); err != nil {
-		return TokenResponse{}, err
+	if i.started.IsZero() {
+		i.started = time.Now()
 	}
-	idClaims, err := i.extensionIDClaims(ctx)
-	if err != nil {
-		return TokenResponse{}, err
-	}
-	if p.config.ResponseFields != nil {
-		fields, err := p.config.ResponseFields(ctx, Issuance{
-			GrantType: in.grantType, Client: in.Client, User: in.User, Scopes: i.policy.scopes, Resources: in.Resources, Code: in.code,
-			ReferenceID: in.ReferenceID, SessionID: in.SessionID, AuthTime: in.AuthTime, Confirmation: i.confirmation,
-		})
-		if err != nil {
+	for _, step := range []func(ctx context.Context) error{
+		i.check, i.resolve, i.bind, i.beforeIssue, i.consume,
+		i.extendIDToken, i.addFields, i.createAccessToken, i.createRefreshToken, i.createIDToken,
+		i.store, i.confirm,
+	} {
+		if err := step(ctx); err != nil {
 			return TokenResponse{}, err
 		}
-		i.addToResponse(fields)
-	}
-	i.addToResponse(in.Response)
-	if i.confirmation == nil {
-		b, err := p.bind(ctx, r, i.bindingRequest())
-		if err != nil {
-			return TokenResponse{}, err
-		}
-		if err := b.claim(ctx); err != nil {
-			return TokenResponse{}, err
-		}
-		i.confirmation = b.confirmation
-	}
-	if err := i.createAccessToken(ctx); err != nil {
-		return TokenResponse{}, err
-	}
-	if err := i.createRefreshToken(ctx); err != nil {
-		return TokenResponse{}, err
-	}
-	if in.User != nil && slices.Contains(i.policy.scopes, scopeOpenID) {
-		if i.response.IDToken, err = i.idToken(ctx, idClaims); err != nil {
-			return TokenResponse{}, err
-		}
-	}
-	i.response.TokenType = i.confirmation.tokenType()
-	i.response.ExpiresAt, i.response.ExpiresIn = i.expires.Unix(), i.expires.Unix()-i.now.Unix()
-	i.response.Scope = strings.Join(i.policy.scopes, " ")
-	if err := i.store(ctx); err != nil {
-		return TokenResponse{}, err
 	}
 	return i.response, nil
+}
+
+func serverError(description string) error {
+	return Error(http.StatusInternalServerError, codeServerError, description)
+}
+
+// check refuses what a grant of an extension must not ask for.
+func (i *issuance) check(ctx context.Context) error {
+	if err := i.Confirmation.check("Issue"); err != nil {
+		return err
+	}
+	if i.DisableIDToken && i.IDTokenClaims != nil {
+		return serverError("Issue.IDTokenClaims needs an ID token, which Issue.DisableIDToken turns off")
+	}
+	if i.User != nil {
+		return i.p.checkUser(ctx, i.User)
+	}
+	return nil
+}
+
+const defaultLifetime = time.Hour
+
+// lifetime returns how long the access token lives before scopes and resources have
+// their say.
+func (i *issuance) lifetime(ctx context.Context) (time.Duration, error) {
+	l := &i.p.config.Lifetimes
+	switch {
+	case i.User == nil:
+		return l.MachineToken, nil
+	case l.ForGrant == nil:
+		return l.AccessToken, nil
+	}
+	user := *i.User
+	ttl, err := l.ForGrant(ctx, LifetimeInput{GrantType: i.grantType, Client: i.Client.clone(), User: &user, Scopes: slices.Clone(i.Scopes)})
+	if err != nil {
+		return 0, err
+	}
+	switch ttl = ttl.Truncate(time.Second); {
+	case ttl <= 0:
+		i.p.Auth().Logger().WarnContext(ctx, "Lifetimes.ForGrant has returned no usable lifetime, so the default applies")
+		return min(defaultLifetime, l.MaxAccessToken), nil
+	case ttl > l.MaxAccessToken:
+		i.p.Auth().Logger().WarnContext(ctx, "Lifetimes.ForGrant has returned more than Lifetimes.MaxAccessToken, which applies", "lifetime", ttl, "maximum", l.MaxAccessToken)
+		return l.MaxAccessToken, nil
+	}
+	return ttl, nil
 }
 
 // resolve decides scopes and lifetimes.
 func (i *issuance) resolve(ctx context.Context) error {
 	l := &i.p.config.Lifetimes
-	ttl := l.AccessToken
-	if i.User == nil {
-		ttl = l.MachineToken
+	ttl, err := i.lifetime(ctx)
+	if err != nil {
+		return err
+	}
+	expires := i.now.Add(ttl)
+	if !i.NotAfter.IsZero() && i.NotAfter.Before(expires) {
+		expires = i.NotAfter.Truncate(time.Second)
+	}
+	if !expires.After(i.now) {
+		return badRequest(codeInvalidRequest, "the token this grant derives from has expired")
+	}
+	shorten := func(ttl time.Duration) {
+		if at := i.now.Add(ttl); at.Before(expires) {
+			expires = at
+		}
 	}
 	for _, scope := range i.Scopes {
 		if d := l.Scopes[scope]; d > 0 {
-			ttl = min(ttl, d)
+			shorten(d)
 		}
 	}
-	var err error
-	if i.policy, err = i.p.policy(ctx, i.r, i.Client.ClientID, i.Resources, i.Scopes); err != nil {
-		return err
+	if i.policy = i.Issue.policy; i.policy == nil {
+		if i.policy, err = i.p.policy(ctx, i.r, i.Client.ClientID, i.Resources, i.Scopes); err != nil {
+			return err
+		}
 	}
 	if i.policy.hasAccessTTL {
-		ttl = min(ttl, i.policy.accessTokenTTL)
+		shorten(i.policy.accessTokenTTL)
 	}
 	refresh := l.RefreshToken
 	if i.policy.hasRefreshTTL {
 		refresh = min(refresh, i.policy.refreshTokenTTL)
 	}
-	i.expires, i.refreshExpires = i.now.Add(ttl), i.now.Add(refresh)
-	i.jwt = len(i.policy.audience) > 0 && !i.p.config.OpaqueTokens
-	i.confirmation = i.Confirmation
+	i.expires, i.refreshExpires = expires, i.now.Add(refresh)
+	i.jwt = len(i.policy.audience) > 0 && i.policy.format == FormatJWT
 	i.userInfo = i.UserInfoClaims
 	if i.userInfo == nil && i.parent != nil {
 		i.userInfo = i.parent.UserInfo
@@ -205,52 +252,146 @@ func (i *issuance) resolve(ctx context.Context) error {
 	if len(i.userInfo) == 0 {
 		i.userInfo = nil
 	}
+	for _, d := range i.Details {
+		// Another resource shall not learn about it (RFC 9396 §9.1).
+		if d.Locations == nil || slices.ContainsFunc(d.Locations, func(l string) bool { return slices.Contains(i.Resources, l) }) {
+			i.details = append(i.details, d)
+		}
+	}
+	i.refreshable = i.User != nil && i.Actor == nil && !i.DisableIDToken && len(i.Details) == 0 && i.Client.Allows(oauth.GrantRefreshToken) &&
+		(i.parent != nil && slices.Contains(i.parent.Scopes, scopeOffline) || slices.Contains(i.Scopes, scopeOffline))
 	// Refused before the rotation, so that the token stays usable: a session that
 	// has ended cannot be the basis of a grant that would end with it.
-	if i.refreshable() && i.parent != nil && i.SessionID == "" && i.parent.sessionBound(i.policy.scopes) {
+	if i.refreshable && i.parent != nil && i.SessionID == "" && i.parent.sessionBound(i.policy.scopes) {
 		return badRequest(codeInvalidGrant, "invalid refresh token")
+	}
+	switch {
+	case i.parent != nil && text(i.parent.GrantID) != "":
+		i.grantID = *i.parent.GrantID
+	case i.codeID != "":
+		i.grantID = codeGrantID(i.codeID)
+	case i.refreshable:
+		i.grantID = secret.RandomString(32)
 	}
 	return nil
 }
 
-// refreshable reports whether the grant comes with a refresh token.
-func (i *issuance) refreshable() bool {
-	return i.User != nil && i.Client.Allows(oauth.GrantRefreshToken) &&
-		(i.parent != nil && slices.Contains(i.parent.Scopes, scopeOffline) || slices.Contains(i.Scopes, scopeOffline))
-}
-
-func (i *issuance) bindingRequest() bindingRequest {
-	b := bindingRequest{client: i.Client, required: i.policy.dpopRequired}
+// bind decides which key the tokens are bound to.
+func (i *issuance) bind(ctx context.Context) (err error) {
+	b := bindingRequest{client: i.Client, required: i.policy.dpopRequired, refresh: i.parent.thumbprint()}
 	if i.code != nil {
 		b.code = text(i.code.Request.DPoPThumbprint)
 	}
-	if i.parent != nil {
-		b.refresh = i.parent.Confirmation.thumbprint()
+	if i.Confirmation != nil {
+		i.confirmation = i.Confirmation
+		return b.accepts(i.Confirmation)
 	}
-	return b
+	i.confirmation, err = i.p.bindToProof(ctx, i.r, b)
+	return err
+}
+
+// input describes the tokens to a callback. Each gets a copy of its own, so that none
+// can change what is issued.
+func (i *issuance) input() Issuance {
+	in := Issuance{
+		GrantType: i.grantType, Client: i.Client.clone(), Scopes: slices.Clone(i.policy.scopes), Resources: slices.Clone(i.Resources),
+		ReferenceID: i.ReferenceID, SessionID: i.SessionID, GrantID: i.grantID, AuthTime: i.AuthTime,
+		AuthContext: AuthContext{ACR: i.AuthContext.ACR, AMR: slices.Clone(i.AuthContext.AMR)},
+		Actor:       i.Actor.clone(), Request: i.Request,
+	}
+	if i.User != nil {
+		user := *i.User
+		in.User = &user
+	}
+	if i.confirmation != nil {
+		c := *i.confirmation
+		in.Confirmation = &c
+	}
+	if i.code != nil {
+		code := *i.code
+		in.Code = &code
+	}
+	for _, d := range i.details {
+		in.Details = append(in.Details, d.clone())
+	}
+	return in
+}
+
+func (i *issuance) beforeIssue(ctx context.Context) error {
+	for _, e := range i.p.extensions {
+		if e.BeforeIssue != nil {
+			if err := e.BeforeIssue(ctx, i.input()); err != nil {
+				return err
+			}
+		}
+	}
+	if i.p.config.BeforeIssue != nil {
+		return i.p.config.BeforeIssue(ctx, i.input())
+	}
+	return nil
+}
+
+func (i *issuance) consume(ctx context.Context) error {
+	if i.Consume == nil {
+		return nil
+	}
+	return i.Consume(ctx)
 }
 
 func (i *issuance) claimsInput() ClaimsInput {
 	return ClaimsInput{
-		Client: i.Client, User: i.User, Scopes: i.policy.scopes, Resources: i.Resources, GrantType: i.grantType,
-		SessionID: i.SessionID, ReferenceID: i.ReferenceID,
+		Client: i.Client, User: i.User, Scopes: slices.Clone(i.policy.scopes), Resources: slices.Clone(i.Resources), GrantType: i.grantType,
+		SessionID: i.SessionID, ReferenceID: i.ReferenceID, GrantID: i.grantID,
 	}
 }
 
-func (i *issuance) extensionIDClaims(ctx context.Context) (map[string]any, error) {
-	if i.User == nil || !slices.Contains(i.policy.scopes, scopeOpenID) {
-		return nil, nil
+// hasIDToken reports whether the client gets an ID token, if it can verify one.
+func (i *issuance) hasIDToken() bool {
+	return i.User != nil && !i.DisableIDToken && slices.Contains(i.policy.scopes, scopeOpenID)
+}
+
+func (i *issuance) extendIDToken(ctx context.Context) (err error) {
+	if !i.hasIDToken() {
+		return nil
 	}
-	claims, err := i.p.extensionClaims(ctx, func(e *Extension) (map[string]any, error) {
+	i.idClaims, err = i.p.extensionClaims(ctx, func(e *Extension) (map[string]any, error) {
 		if e.IDTokenClaims == nil {
 			return nil, nil
 		}
 		return e.IDTokenClaims(ctx, i.claimsInput())
 	})
 	if err == nil {
-		maps.Copy(claims, i.IDTokenClaims)
+		maps.Copy(i.idClaims, i.IDTokenClaims)
 	}
-	return claims, err
+	return err
+}
+
+// addFields collects further members of the response. Later ones win.
+func (i *issuance) addFields(ctx context.Context) error {
+	fields, err := i.p.extensionClaims(ctx, func(e *Extension) (map[string]any, error) {
+		if e.ResponseFields == nil {
+			return nil, nil
+		}
+		return e.ResponseFields(ctx, i.input())
+	})
+	if err != nil {
+		return err
+	}
+	i.addToResponse(i.p.withoutReserved(ctx, "token response", fields, reservedMembers))
+	if i.p.config.ResponseFields != nil {
+		if fields, err = i.p.config.ResponseFields(ctx, i.input()); err != nil {
+			return err
+		}
+		i.addToResponse(fields)
+	}
+	i.addToResponse(i.Response)
+	if len(i.details) > 0 {
+		i.addToResponse(map[string]any{claimDetails: i.details})
+	}
+	i.response.TokenType = i.confirmation.tokenType()
+	i.response.ExpiresAt, i.response.ExpiresIn = i.expires.Unix(), i.expires.Unix()-i.now.Unix()
+	i.response.Scope = strings.Join(i.policy.scopes, " ")
+	return nil
 }
 
 func (i *issuance) addToResponse(fields map[string]any) {
@@ -265,6 +406,30 @@ func (i *issuance) addToResponse(fields map[string]any) {
 	}
 }
 
+// grantClaims are the claims of the access token that belong to this issuance.
+func (i *issuance) grantClaims() (map[string]any, error) {
+	claims := maps.Clone(i.AccessTokenClaims)
+	if len(i.Details) > 0 {
+		if claims == nil {
+			claims = map[string]any{}
+		}
+		// Also an empty list, so that no callback adds details that the user has not
+		// approved for this token.
+		claims[claimDetails] = append([]Detail{}, i.details...)
+	}
+	if len(claims) == 0 {
+		return nil, nil
+	}
+	// In the form that a token has them, whether it is stored or not.
+	b, err := jsonx.Marshal(claims)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := jsonx.Decode(b)
+	claims, _ = tree.(map[string]any)
+	return claims, err
+}
+
 func (i *issuance) createAccessToken(ctx context.Context) error {
 	if !i.jwt {
 		plain, err := generated(ctx, i.p.config.GenerateAccessToken)
@@ -275,7 +440,11 @@ func (i *issuance) createAccessToken(ctx context.Context) error {
 		i.accessToken, err = i.p.StoredToken(ctx, Token{KindAccessToken, plain})
 		return err
 	}
-	claims, err := i.p.accessTokenClaims(ctx, i.claimsInput(), i.AccessTokenClaims, i.policy.claims)
+	own, err := i.grantClaims()
+	if err != nil {
+		return err
+	}
+	claims, err := i.p.accessTokenClaims(ctx, i.claimsInput(), own, i.policy.claims)
 	if err != nil {
 		return err
 	}
@@ -283,13 +452,29 @@ func (i *issuance) createAccessToken(ctx context.Context) error {
 	if i.User != nil {
 		claims["sub"] = i.User.ID
 	}
-	claims["iss"], claims["aud"] = i.p.configuredIssuer(i.r), audienceClaim(i.policy.audience)
+	if i.Actor != nil {
+		claims["act"] = asObject(i.Actor)
+	}
+	if i.User != nil {
+		if claims, err = i.p.hideUsers(claims, i.Client); err != nil {
+			return err
+		}
+	}
+	claims["iss"], claims["aud"] = i.p.issuer(i.r), audienceClaim(i.policy.audience)
 	claims["client_id"], claims["azp"] = i.Client.ClientID, i.Client.ClientID
 	claims["scope"] = strings.Join(i.policy.scopes, " ")
 	claims["iat"], claims["exp"], claims["jti"] = i.now.Unix(), i.expires.Unix(), secret.RandomString(32)
 	delete(claims, "sid")
 	if i.SessionID != "" {
 		claims["sid"] = i.SessionID
+	}
+	if i.ReferenceID != "" {
+		claims["reference_id"] = i.ReferenceID
+	} else if i.parent != nil {
+		claims["reference_id"] = nil // as in tokens of Better Auth after a refresh
+	}
+	if i.p.config.RevocableJWTs && i.grantID != "" {
+		claims["grant_id"] = i.grantID
 	}
 	if i.confirmation != nil {
 		claims["cnf"] = i.confirmation
@@ -311,7 +496,7 @@ func audienceClaim(list []string) any {
 }
 
 func (i *issuance) createRefreshToken(ctx context.Context) error {
-	if !i.refreshable() {
+	if !i.refreshable {
 		return nil
 	}
 	plain, err := generated(ctx, i.p.config.GenerateRefreshToken)
@@ -343,39 +528,54 @@ func (i *issuance) refreshSession() string {
 
 // store writes the tokens in one transaction, together with what they replace.
 func (i *issuance) store(ctx context.Context) error {
-	return i.p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
-		if i.claim != nil {
-			if err := i.claim(ctx); err != nil {
-				return err
-			}
+	err := i.p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+		rotated := false
+		err := i.storeRefreshToken(ctx, &rotated)
+		if err == nil && !i.jwt {
+			err = i.storeAccessToken(ctx)
 		}
-		refreshID, err := i.storeRefreshToken(ctx)
-		if err != nil || i.jwt {
+		if err != nil && rotated && !db.CanRollBack(ctx) {
+			err = errors.Join(err, i.dropReplay(context.WithoutCancel(ctx)))
+		}
+		return err
+	})
+	if err != nil {
+		if isAnswer(err) || errors.As(err, new(*rotatedError)) {
 			return err
 		}
-		return i.storeAccessToken(ctx, refreshID)
-	})
+		if gone, ok := errors.AsType[*betterauth.Error](i.missing(ctx)); ok {
+			return gone.Because(err)
+		}
+		return err
+	}
+	if i.parent != nil && i.codeID != "" && i.refreshID != "" {
+		i.p.keepCode(ctx, i.codeID)
+	}
+	return nil
 }
 
-func (i *issuance) storeRefreshToken(ctx context.Context) (id string, err error) {
+func (i *issuance) storeRefreshToken(ctx context.Context, rotated *bool) error {
 	if i.refreshToken == "" {
-		return "", nil
+		return nil
 	}
 	if i.parent != nil {
 		if err := i.rotate(ctx); err != nil {
-			return "", err
+			return err
 		}
+		*rotated = true
 	}
 	row := &RefreshToken{
 		Token: i.refreshToken, ClientID: i.Client.ClientID, SessionID: ptr(i.refreshSession()), UserID: i.User.ID,
-		ReferenceID: ptr(i.ReferenceID), CodeID: ptr(i.codeID), Resources: i.refreshResources(), UserInfo: i.userInfo,
+		ReferenceID: ptr(i.ReferenceID), CodeID: ptr(i.codeID), GrantID: ptr(i.grantID), Resources: i.refreshResources(), UserInfo: i.userInfo,
 		CreatedAt: i.now, ExpiresAt: i.refreshExpires, Confirmation: i.confirmation, Scopes: i.policy.scopes,
+		ACR: ptr(i.AuthContext.ACR), AMR: i.AuthContext.AMR,
 	}
 	if !i.AuthTime.IsZero() {
 		row.AuthTime = &i.AuthTime
 	}
-	err = i.p.Auth().DB().Insert(ctx, row)
-	return row.ID, err
+	err := i.p.Auth().DB().Insert(ctx, row)
+	i.refreshID = row.ID
+	return err
 }
 
 func (i *issuance) refreshResources() Strings {
@@ -388,15 +588,24 @@ func (i *issuance) refreshResources() Strings {
 	return i.Resources
 }
 
+// rotatedError says that another request was faster to use the refresh token.
+type rotatedError struct{ request replayRequest }
+
+func (*rotatedError) Error() string {
+	return "oauthprovider: another request has used the refresh token"
+}
+
 // rotate retires the refresh token that was used. Of concurrent requests one
 // succeeds.
 func (i *issuance) rotate(ctx context.Context) error {
+	request := newReplayRequest(i.policy.scopes, i.Resources, i.confirmation)
 	set := db.Patch{"revoked": i.now, "rotatedAt": i.now}
+	if i.parent.GrantID == nil {
+		// So that a second use of it ends the grant that begins here.
+		set["grantId"] = i.grantID
+	}
 	if interval := i.p.config.ReuseInterval; interval > 0 {
-		replay, err := i.p.sealReplay(&replayRecord{
-			Request:  newReplayRequest(i.policy.scopes, i.Resources, i.confirmation),
-			Response: &i.response,
-		})
+		replay, err := i.p.sealReplay(&replayRecord{Request: request, Response: &i.response})
 		if err != nil {
 			return err
 		}
@@ -404,64 +613,175 @@ func (i *issuance) rotate(ctx context.Context) error {
 	}
 	_, err := i.p.Auth().DB().Update[RefreshToken](ctx, set, db.Eq("id", i.parent.ID), db.Eq("revoked", nil))
 	if errors.Is(err, db.ErrNotFound) {
-		return badRequest(codeInvalidGrant, "invalid refresh token")
+		return &rotatedError{request}
 	}
 	return err
 }
 
-func (i *issuance) storeAccessToken(ctx context.Context, refreshID string) error {
-	conn := i.p.Auth().DB()
+func (i *issuance) storeAccessToken(ctx context.Context) error {
+	own, err := i.grantClaims()
+	if err != nil {
+		return err
+	}
 	row := &AccessToken{
 		Token: i.accessToken, ClientID: i.Client.ClientID, SessionID: ptr(i.SessionID), ReferenceID: ptr(i.ReferenceID),
-		CodeID: ptr(i.codeID), Resources: i.Resources, UserInfo: i.userInfo, RefreshID: ptr(refreshID), CreatedAt: i.now,
-		ExpiresAt: i.expires, Confirmation: i.confirmation, Scopes: i.policy.scopes,
+		CodeID: ptr(i.codeID), Resources: i.Resources, UserInfo: i.userInfo, RefreshID: ptr(i.refreshID), CreatedAt: i.now,
+		ExpiresAt: i.expires, Confirmation: i.confirmation, Scopes: i.policy.scopes, Actor: i.Actor,
+	}
+	if len(own) > 0 {
+		row.Claims = i.p.withoutReservedAccess(ctx, own)
+	}
+	if i.refreshable {
+		row.GrantID = ptr(i.grantID)
 	}
 	if i.User != nil {
 		row.UserID = &i.User.ID
 	}
-	if err := conn.Insert(ctx, row); err != nil {
-		return err
-	}
-	if refreshID == "" || db.CanRollBack(ctx) {
-		return nil
-	}
-	// Without transactions the grant may have been revoked in between. The
-	// revocation deletes access tokens again at its end, so one of the two finds
-	// this row.
-	if n, err := conn.Count[RefreshToken](ctx, db.Eq("id", refreshID)); err != nil || n > 0 {
-		return err
-	}
-	if _, err := conn.Delete[AccessToken](ctx, db.Eq("id", row.ID)); err != nil {
-		return err
-	}
-	return badRequest(codeInvalidGrant, "grant revoked during token issuance")
+	err = i.p.Auth().DB().Insert(ctx, row)
+	i.accessID = row.ID
+	return err
 }
 
-// idToken returns "" for a client that could not verify one.
-func (i *issuance) idToken(ctx context.Context, additional map[string]any) (string, error) {
-	p, claims := i.p, map[string]any{"acr": acr}
+var errGrantEnded = badRequest(codeInvalidGrant, "grant revoked during token issuance")
+
+// confirm looks whether the grant has ended while its tokens were being stored, and
+// removes them if so. See the beginning of grants.go for why it comes last. A client
+// that has hung up does not stop it.
+func (i *issuance) confirm(ctx context.Context) error {
+	ctx = context.WithoutCancel(ctx)
+	ended := i.ended(ctx, true)
+	if ended == nil {
+		return nil
+	}
+	if err := i.remove(ctx); err != nil {
+		// Nobody gets to know them.
+		i.p.Auth().Logger().ErrorContext(ctx, "failed to remove the tokens of a revoked OAuth grant", "error", err)
+	}
+	return ended
+}
+
+// ended returns an error if the grant is no longer valid, or if that cannot be found
+// out. stored says whether the tokens are there.
+func (i *issuance) ended(ctx context.Context, stored bool) error {
+	conn := i.p.Auth().DB()
+	var checks errgroup.Group
+	if (i.parent != nil || i.codeID != "") && i.grantID != "" {
+		checks.Go(func() error {
+			ended, err := i.p.marked(ctx, revokedGrant+i.grantID)
+			// A mark that was written when the code was used up may be gone after this time.
+			if err == nil && (ended || time.Since(i.started) >= i.p.longestAccessToken()) {
+				err = errGrantEnded
+			}
+			return err
+		})
+	}
+	if stored && i.refreshID != "" {
+		checks.Go(func() error {
+			// Not every revocation leaves a mark. All of them delete the token that was
+			// rotated, or this one.
+			rows := []string{i.refreshID}
+			if i.parent != nil {
+				rows = append(rows, i.parent.ID)
+			}
+			n, err := conn.Count[RefreshToken](ctx, db.In("id", rows))
+			if err == nil && n < len(rows) {
+				err = errGrantEnded
+			}
+			return err
+		})
+	}
+	if !stored || i.refreshID != "" || i.accessID != "" {
+		checks.Go(func() error {
+			n, err := conn.Count[Client](ctx, db.Eq("clientId", i.Client.ClientID))
+			if err == nil && n == 0 {
+				err = errGrantEnded
+			}
+			return err
+		})
+	}
+	if i.Recheck != nil {
+		checks.Go(func() error { return i.Recheck(ctx) })
+	}
+	return checks.Wait()
+}
+
+// missing explains why a database has refused the tokens: a row that they refer to may be
+// gone. It returns nil if that is not the reason.
+func (i *issuance) missing(ctx context.Context) error {
+	if err := i.ended(ctx, false); err != nil {
+		return err
+	}
+	if i.User != nil {
+		if user, err := i.p.user(ctx, i.User.ID); user == nil {
+			return cmp.Or(err, error(errGrantEnded))
+		}
+	}
+	if id := i.refreshSession(); id != "" {
+		if live, err := i.p.liveSession(ctx, id); live == "" {
+			// The grant may go on without it, but these tokens were made for it. Nothing
+			// is used up, so the client can try again.
+			return cmp.Or(err, error(Error(http.StatusServiceUnavailable, codeUnavailable, "the session has ended while the tokens were being issued, try again")))
+		}
+	}
+	return nil
+}
+
+func (i *issuance) remove(ctx context.Context) error {
+	var selected []selection
+	if i.accessID != "" {
+		selected = append(selected, selection{access: []db.Query{db.Eq("id", i.accessID)}})
+	}
+	if i.refreshID != "" {
+		selected = append(selected, selection{refresh: []db.Query{db.Eq("id", i.refreshID)}})
+	}
+	err := i.p.deleteTokens(ctx, selected...)
+	if i.parent != nil && i.refreshID != "" {
+		err = errors.Join(err, i.dropReplay(ctx))
+	}
+	return err
+}
+
+// dropReplay removes the answer that rotate has kept, since its tokens do not exist.
+func (i *issuance) dropReplay(ctx context.Context) error {
+	if i.p.config.ReuseInterval <= 0 {
+		return nil
+	}
+	_, err := i.p.Auth().DB().UpdateAll[RefreshToken](ctx, db.Patch{"rotationReplayResponse": replayUnavailable}, db.Eq("id", i.parent.ID))
+	return err
+}
+
+// createIDToken makes none for a client that could not verify it.
+func (i *issuance) createIDToken(ctx context.Context) error {
+	if !i.hasIDToken() {
+		return nil
+	}
+	p := i.p
+	claims := map[string]any{"acr": i.AuthContext.acr()}
+	if len(i.AuthContext.AMR) > 0 {
+		claims["amr"] = i.AuthContext.AMR
+	}
 	if !i.AuthTime.IsZero() {
 		claims["auth_time"] = i.AuthTime.Unix()
 	}
 	if p.config.IDTokenClaims != nil {
 		custom, err := p.config.IDTokenClaims(ctx, i.claimsInput())
 		if err != nil {
-			return "", err
+			return err
 		}
 		maps.Copy(claims, p.withoutReserved(ctx, "ID token", custom, reservedIDTokenClaims))
 	}
 	if p.config.OpaqueTokens && text(i.Client.Secret) == "" {
-		return "", nil
+		return nil
 	}
 
 	signer, err := i.idTokenSigner(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	claims["at_hash"] = tokenHash(i.response.AccessToken, signer.algorithm)
-	claims["iss"], claims["aud"] = p.configuredIssuer(i.r), i.Client.ClientID
+	claims["iss"], claims["aud"] = p.issuer(i.r), i.Client.ClientID
 	if claims["sub"], err = p.subject(i.User.ID, i.Client); err != nil {
-		return "", err
+		return err
 	}
 	claims["iat"], claims["exp"] = i.now.Unix(), i.now.Add(p.config.Lifetimes.IDToken).Unix()
 	if i.code != nil && i.code.Request.Nonce != nil {
@@ -469,17 +789,24 @@ func (i *issuance) idToken(ctx context.Context, additional map[string]any) (stri
 	} else if i.Nonce != "" {
 		claims["nonce"] = i.Nonce
 	}
-	if i.SessionID != "" && (is(i.Client.EnableEndSession) || text(i.Client.BackchannelLogoutURI) != "") {
+	if i.SessionID != "" && i.Client.hearsOfLogouts() {
 		claims["sid"] = i.SessionID
 	}
 	// Identity claims come from the UserInfo endpoint. Only the application may
 	// put them into the ID token, no extension.
-	for name, v := range p.withoutReserved(ctx, "ID token", additional, reservedIDTokenClaims) {
+	for name, v := range p.withoutReserved(ctx, "ID token", i.idClaims, reservedIDTokenClaims) {
 		if _, taken := claims[name]; !taken && !isStandardClaim(name) {
 			claims[name] = v
 		}
 	}
-	return signer.sign(claims)
+	i.response.IDToken, err = signer.sign(claims)
+	return err
+}
+
+// hearsOfLogouts reports whether the client needs to know which session its tokens are
+// from.
+func (c *Client) hearsOfLogouts() bool {
+	return is(c.EnableEndSession) || text(c.BackchannelLogoutURI) != "" || text(c.FrontchannelLogoutURI) != ""
 }
 
 // idTokenAlgorithms are those a client may register for its ID tokens. The first
@@ -515,25 +842,29 @@ func (i *issuance) idTokenSigner(ctx context.Context) (*idTokenSigner, error) {
 			return jose.Sign(key, jose.Header{}, rawJSON(payload))
 		}}, nil
 	}
-	key, err := p.jwt.SigningKey(ctx, jwt.KeySelector{})
+	selector := jwt.KeySelector{Algorithm: text(i.Client.IDTokenAlgorithm)}
+	if selector.Algorithm == jose.HS256 { // from a time without the jwt plugin
+		selector.Algorithm = ""
+	}
+	key, err := p.jwt.SigningKey(ctx, selector)
 	if err != nil {
 		return nil, err
 	}
-	s := &idTokenSigner{algorithm: p.jwt.Algorithms()[0]}
+	s := &idTokenSigner{algorithm: cmp.Or(selector.Algorithm, p.jwt.Algorithms()[0])}
 	if key != nil {
 		s.algorithm = key.Algorithm()
 	}
 	s.sign = func(claims map[string]any) (string, error) {
-		token, err := p.jwt.Sign(ctx, claims, jwt.SignOptions{Key: key})
+		token, err := p.jwt.Sign(ctx, claims, jwt.SignOptions{Key: key, KeySelector: selector})
 		if err != nil || key != nil {
 			return token, err
 		}
-		// A signer of the application decides by itself. at_hash is wrong if it
-		// does not use the algorithm it has announced.
+		// A signer of the application decides by itself. at_hash is wrong if it does
+		// not use the algorithm that was asked for, or else the one of the configuration.
 		header, err := jose.ParseHeader(token)
 		if err == nil && header.Algorithm != s.algorithm {
-			return "", Error(http.StatusInternalServerError, codeServerError, fmt.Sprintf(
-				"ID token signed with %q but at_hash was computed for %q. Ensure the signer uses the configured algorithm.", header.Algorithm, s.algorithm))
+			return "", serverError(fmt.Sprintf(
+				"ID token signed with %q but at_hash was computed for %q. Ensure the signer uses the requested algorithm, or the configured one.", header.Algorithm, s.algorithm))
 		}
 		return token, err
 	}

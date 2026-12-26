@@ -3,6 +3,7 @@ package emailotp_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -361,4 +362,48 @@ func TestChangeEmailExpires(t *testing.T) {
 		time.Sleep(61 * time.Second)
 		browser.Post(t, "/email-otp/change-email", object{"newEmail": "late@test.com", "otp": s.mails.Last(t).Code}).WantError(t, 400, emailotp.ErrCodeExpired)
 	})
+}
+
+// watcher hears of resets like a plugin that has given out tokens.
+type watcher struct {
+	reset func(ctx context.Context, userID string) error
+}
+
+func (*watcher) ID() string { return "watcher" }
+func (w *watcher) Register(reg *betterauth.Registry) error {
+	reg.OnPasswordReset(w.reset)
+	return nil
+}
+
+// Plugins hear of a reset when all of it is stored, and before the application.
+func TestPluginsAfterReset(t *testing.T) {
+	t.Parallel()
+	var (
+		s     *server
+		steps []string
+		fail  error
+	)
+	s = newServer(t, emailotp.Config{}, func(c *betterauth.Config) {
+		c.Plugins = append(c.Plugins, &watcher{func(_ context.Context, userID string) error {
+			u, err := s.Users.Get(t.Context(), userID) // outside the transaction of the reset
+			if err != nil || !u.EmailVerified {
+				t.Errorf("user %+v, %v", u, err)
+			}
+			steps = append(steps, "plugin")
+			return fail
+		}})
+		c.EmailPassword.OnPasswordReset = func(context.Context, *betterauth.User) error {
+			steps = append(steps, "application")
+			return nil
+		}
+	})
+	s.reset(t, testUser.Email, s.send(t, testUser.Email, emailotp.ResetPassword), "new-password").Want(t, 200)
+	if !slices.Equal(steps, []string{"plugin", "application"}) {
+		t.Errorf("steps %v", steps)
+	}
+	steps, fail = nil, errors.New("token store unavailable")
+	s.reset(t, testUser.Email, s.send(t, testUser.Email, emailotp.ResetPassword), "newer-password").Want(t, 500)
+	if !slices.Equal(steps, []string{"plugin"}) || !passwordWorks(t, s, testUser.Email, "newer-password") {
+		t.Errorf("steps %v", steps)
+	}
 }

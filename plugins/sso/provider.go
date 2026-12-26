@@ -79,7 +79,8 @@ type OIDCConfig struct {
 	// DiscoveryURL is where endpoints come from that are not set here. The default
 	// is below the issuer.
 	DiscoveryURL string
-	// Endpoints has the URLs of the provider. EndSessionURL has no effect.
+	// Endpoints has the URLs of the provider. EndSessionURL and
+	// PushedAuthorizationURL have no effect.
 	oauth.Endpoints
 	// TokenEndpointAuth is oauth.AuthBasic (the default), oauth.AuthPost or
 	// oauth.AuthPrivateKeyJWT.
@@ -88,6 +89,9 @@ type OIDCConfig struct {
 	// key for oauth.AuthPrivateKeyJWT.
 	PrivateKeyID        string
 	PrivateKeyAlgorithm jose.Algorithm
+	// AssertionAudience is whom the assertions of oauth.AuthPrivateKeyJWT are for,
+	// oauth.AudienceTokenEndpoint by default.
+	AssertionAudience oauth.AssertionAudience
 	// Scopes default to openid, email, profile and offline_access.
 	Scopes  []string
 	Mapping *OIDCMapping
@@ -102,23 +106,24 @@ type OIDCConfig struct {
 
 // oidcJSON is the stored form of an OIDCConfig.
 type oidcJSON struct {
-	Issuer                string           `json:"issuer,omitzero"`
-	ClientID              string           `json:"clientId"`
-	ClientSecret          string           `json:"clientSecret,omitzero"`
-	DiscoveryEndpoint     string           `json:"discoveryEndpoint,omitzero"`
-	AuthorizationEndpoint string           `json:"authorizationEndpoint,omitzero"`
-	TokenEndpoint         string           `json:"tokenEndpoint,omitzero"`
-	UserInfoEndpoint      string           `json:"userInfoEndpoint,omitzero"`
-	JWKSEndpoint          string           `json:"jwksEndpoint,omitzero"`
-	TokenEndpointAuth     oauth.AuthMethod `json:"tokenEndpointAuthentication,omitzero"`
-	PrivateKeyID          string           `json:"privateKeyId,omitzero"`
-	PrivateKeyAlgorithm   jose.Algorithm   `json:"privateKeyAlgorithm,omitzero"`
-	Scopes                []string         `json:"scopes,omitzero"`
-	Mapping               *OIDCMapping     `json:"mapping,omitzero"`
-	OverrideUserInfo      bool             `json:"overrideUserInfo,omitzero"`
-	AllowIDPInitiated     bool             `json:"allowIdpInitiated,omitzero"`
-	Extra                 map[string]any   `json:",embed"`
-	PKCE                  bool             `json:"pkce"`
+	Issuer                string                  `json:"issuer,omitzero"`
+	ClientID              string                  `json:"clientId"`
+	ClientSecret          string                  `json:"clientSecret,omitzero"`
+	DiscoveryEndpoint     string                  `json:"discoveryEndpoint,omitzero"`
+	AuthorizationEndpoint string                  `json:"authorizationEndpoint,omitzero"`
+	TokenEndpoint         string                  `json:"tokenEndpoint,omitzero"`
+	UserInfoEndpoint      string                  `json:"userInfoEndpoint,omitzero"`
+	JWKSEndpoint          string                  `json:"jwksEndpoint,omitzero"`
+	TokenEndpointAuth     oauth.AuthMethod        `json:"tokenEndpointAuthentication,omitzero"`
+	PrivateKeyID          string                  `json:"privateKeyId,omitzero"`
+	PrivateKeyAlgorithm   jose.Algorithm          `json:"privateKeyAlgorithm,omitzero"`
+	AssertionAudience     oauth.AssertionAudience `json:"clientAssertionAudience,omitzero"`
+	Scopes                []string                `json:"scopes,omitzero"`
+	Mapping               *OIDCMapping            `json:"mapping,omitzero"`
+	OverrideUserInfo      bool                    `json:"overrideUserInfo,omitzero"`
+	AllowIDPInitiated     bool                    `json:"allowIdpInitiated,omitzero"`
+	Extra                 map[string]any          `json:",embed"`
+	PKCE                  bool                    `json:"pkce"`
 }
 
 // MarshalJSON implements json.Marshaler.
@@ -127,7 +132,8 @@ func (c OIDCConfig) MarshalJSON() ([]byte, error) {
 		Issuer: c.Issuer, ClientID: c.ClientID, ClientSecret: c.ClientSecret, DiscoveryEndpoint: c.DiscoveryURL,
 		AuthorizationEndpoint: c.AuthorizationURL, TokenEndpoint: c.TokenURL, UserInfoEndpoint: c.UserInfoURL, JWKSEndpoint: c.KeysURL,
 		TokenEndpointAuth: c.TokenEndpointAuth, PrivateKeyID: c.PrivateKeyID, PrivateKeyAlgorithm: c.PrivateKeyAlgorithm,
-		Scopes: c.Scopes, Mapping: c.Mapping, OverrideUserInfo: c.UpdateUserInfo, AllowIDPInitiated: c.AllowIDPInitiated,
+		AssertionAudience: c.AssertionAudience,
+		Scopes:            c.Scopes, Mapping: c.Mapping, OverrideUserInfo: c.UpdateUserInfo, AllowIDPInitiated: c.AllowIDPInitiated,
 		Extra: c.Extra, PKCE: !c.DisablePKCE,
 	})
 }
@@ -142,7 +148,8 @@ func (c *OIDCConfig) UnmarshalJSON(b []byte) error {
 			AuthorizationURL: v.AuthorizationEndpoint, TokenURL: v.TokenEndpoint, UserInfoURL: v.UserInfoEndpoint, KeysURL: v.JWKSEndpoint,
 		},
 		TokenEndpointAuth: v.TokenEndpointAuth, PrivateKeyID: v.PrivateKeyID, PrivateKeyAlgorithm: v.PrivateKeyAlgorithm,
-		Scopes: v.Scopes, Mapping: v.Mapping, UpdateUserInfo: v.OverrideUserInfo, AllowIDPInitiated: v.AllowIDPInitiated, Extra: v.Extra,
+		AssertionAudience: v.AssertionAudience,
+		Scopes:            v.Scopes, Mapping: v.Mapping, UpdateUserInfo: v.OverrideUserInfo, AllowIDPInitiated: v.AllowIDPInitiated, Extra: v.Extra,
 	}
 	return err
 }
@@ -256,8 +263,11 @@ const (
 )
 
 // SAMLMapping names the attributes to read. The defaults are email, givenName,
-// surname and displayName; the address falls back to the NameID.
+// surname and displayName. The name falls back to the address.
 type SAMLMapping struct {
+	// Email is where the address is. If there is none, it is the NameID, but only
+	// with the format for addresses: others name a user without saying how. Without
+	// a mapping, the attributes that many providers use come after that.
 	Email         string `json:"email,omitzero"`
 	EmailVerified string `json:"emailVerified,omitzero"`
 	Name          string `json:"name,omitzero"`

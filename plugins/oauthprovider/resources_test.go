@@ -279,7 +279,7 @@ func TestAuthorizeResource(t *testing.T) {
 
 func TestSeedModes(t *testing.T) {
 	t.Parallel()
-	configured := oauthprovider.ResourceConfig{Identifier: api, Name: "Original", AccessTokenExpiresIn: 10 * time.Minute, AllowedScopes: []string{"a", "b"}, Algorithm: jose.EdDSA}
+	configured := oauthprovider.ResourceConfig{Identifier: api, Name: "Original", AccessTokenExpiresIn: 10 * time.Minute, AllowedScopes: []string{" a ", "b"}, Algorithm: jose.EdDSA}
 	run := func(t *testing.T, database db.Opener, mode oauthprovider.SeedMode, resources ...oauthprovider.ResourceConfig) *betterauthtest.Instance {
 		return betterauthtest.Options{DisableTestUser: true}.New(t, func(c *betterauth.Config) {
 			c.Database = database
@@ -298,13 +298,13 @@ func TestSeedModes(t *testing.T) {
 		check func(r *oauthprovider.Resource) bool
 	}{
 		"missing": {oauthprovider.SeedMissing, func(r *oauthprovider.Resource) bool {
-			return r.Name == "Edited" && *r.AccessTokenExpiresIn == 600 && slices.Equal(r.AllowedScopes, []string{"a", "b"})
+			return r.Name == "Edited" && *r.AccessTokenExpiresIn == 600 && slices.Equal(r.AllowedScopes, []string{" a ", "b"})
 		}},
 		"merge": {oauthprovider.SeedMerge, func(r *oauthprovider.Resource) bool {
-			return r.Name == "Edited" && *r.AccessTokenExpiresIn == 120 && slices.Equal(r.AllowedScopes, []string{"a", "b"}) && *r.Algorithm == "EdDSA"
+			return r.Name == "Edited" && *r.AccessTokenExpiresIn == 120 && slices.Equal(r.AllowedScopes, []string{" a ", "b"}) && *r.Algorithm == "EdDSA"
 		}},
 		"overwrite": {oauthprovider.SeedOverwrite, func(r *oauthprovider.Resource) bool {
-			return r.Name == api && *r.AccessTokenExpiresIn == 120 && r.AllowedScopes == nil && r.Algorithm == nil
+			return r.Name == api && *r.AccessTokenExpiresIn == 120 && r.AllowedScopes != nil && len(r.AllowedScopes) == 0 && r.Algorithm == nil
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -324,7 +324,7 @@ func TestSeedModes(t *testing.T) {
 	}
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
-		if r := read(t, run(t, memory.New(), 0, oauthprovider.ResourceConfig{Identifier: api})); r.Name != api || *r.Disabled || r.AccessTokenExpiresIn != nil || r.Algorithm != nil || r.AllowedScopes != nil || *r.PolicyVersion != 1 {
+		if r := read(t, run(t, memory.New(), 0, oauthprovider.ResourceConfig{Identifier: api})); r.Name != api || *r.Disabled || r.AccessTokenExpiresIn != nil || r.Algorithm != nil || r.AllowedScopes == nil || len(r.AllowedScopes) != 0 || *r.PolicyVersion != 1 {
 			t.Errorf("created %+v", r)
 		}
 		if n, err := run(t, memory.New(), 0).DB().Count[oauthprovider.Resource](t.Context()); n != 0 || err != nil {

@@ -268,17 +268,23 @@ type failingOpener struct {
 
 func (o failingOpener) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, error) {
 	d, err := o.Opener.Open(ctx, opts)
-	return failingDriver{d, o.fail, o.err}, err
+	failing := failingDriver{d, o.fail, o.err}
+	if _, ok := d.(db.Migrator); ok {
+		return migratingDriver{failing}, err
+	}
+	return failing, err
+}
+
+type migratingDriver struct{ failingDriver }
+
+func (d migratingDriver) PlanMigration(ctx context.Context) (*db.Migration, error) {
+	return d.Driver.(db.Migrator).PlanMigration(ctx)
 }
 
 type failingDriver struct {
 	db.Driver
 	fail *string
 	err  error
-}
-
-func (d failingDriver) PlanMigration(ctx context.Context) (*db.Migration, error) {
-	return d.Driver.(db.Migrator).PlanMigration(ctx)
 }
 
 func (d failingDriver) Begin(ctx context.Context) (db.Tx, error) {

@@ -18,6 +18,9 @@ var (
 	ErrResolutionNeedsTransaction = newError(http.StatusNotImplemented, "SSO_USER_RESOLUTION_REQUIRES_NATIVE_TRANSACTIONS", "SSO user resolution requires a database adapter with native transaction support")
 	ErrResolutionNeedsSessions    = newError(http.StatusNotImplemented, "SSO_USER_RESOLUTION_REQUIRES_DATABASE_SESSIONS", "SSO user resolution requires database-backed sessions with database fallback")
 
+	ErrMappingFailed   = newError(http.StatusInternalServerError, "SSO_PROFILE_MAPPING_FAILED", "Unable to map the SSO profile")
+	ErrMissingUserInfo = newError(http.StatusBadRequest, "MISSING_USER_INFO", "Unable to extract user ID or email from SAML response. Map an email attribute, or create a placeholder with `mapProfileToUser`.")
+
 	ErrDomainVerified           = newError(http.StatusConflict, "DOMAIN_VERIFIED", "Domain has already been verified")
 	ErrIdentifierTooLong        = newError(http.StatusBadRequest, "IDENTIFIER_TOO_LONG", "Verification identifier exceeds the DNS label limit of 63 characters")
 	ErrNoPendingVerification    = newError(http.StatusNotFound, "NO_PENDING_VERIFICATION", "No pending domain verification exists")

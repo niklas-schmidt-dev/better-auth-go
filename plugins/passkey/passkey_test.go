@@ -2,6 +2,7 @@ package passkey_test
 
 import (
 	"context"
+	"crypto/mldsa"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -138,13 +139,15 @@ func TestCreationOptions(t *testing.T) {
 	}
 	delete(o, "challenge")
 	delete(o["user"].(object), "id")
+	offered := []any{object{"alg": -8.0, "type": "public-key"}, object{"alg": -7.0, "type": "public-key"}, object{"alg": -35.0, "type": "public-key"}, object{"alg": -257.0, "type": "public-key"}}
+	if postQuantum() {
+		offered = slices.Insert(offered, 0, any(object{"alg": -48.0, "type": "public-key"}))
+	}
 	want := object{
-		"rp":   object{"name": "Example", "id": "localhost"},
-		"user": object{"name": "test@test.com", "displayName": "test@test.com"},
-		"pubKeyCredParams": []any{
-			object{"alg": -8.0, "type": "public-key"}, object{"alg": -7.0, "type": "public-key"}, object{"alg": -257.0, "type": "public-key"},
-		},
-		"timeout": 60000.0, "attestation": "none", "excludeCredentials": []any{}, "hints": []any{},
+		"rp":               object{"name": "Example", "id": "localhost"},
+		"user":             object{"name": "test@test.com", "displayName": "test@test.com"},
+		"pubKeyCredParams": offered,
+		"timeout":          60000.0, "attestation": "none", "excludeCredentials": []any{}, "hints": []any{},
 		"authenticatorSelection": object{"residentKey": "preferred", "userVerification": "preferred", "requireResidentKey": false},
 		"extensions":             object{"credProps": true},
 	}
@@ -213,14 +216,38 @@ func TestExtensions(t *testing.T) {
 	}
 }
 
+func offeredTo(t *testing.T, c *betterauthtest.Client) []passkey.Algorithm {
+	t.Helper()
+	var list []passkey.Algorithm
+	for _, param := range registrationOptions(t, c, "").PubKeyCredParams {
+		list = append(list, param.Algorithm)
+	}
+	return list
+}
+
+// postQuantum reports whether the tests run with a FIPS module that has ML-DSA.
+func postQuantum() bool {
+	_, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	return err == nil
+}
+
 func TestAlgorithms(t *testing.T) {
 	t.Parallel()
-	for _, a := range []passkey.Algorithm{passkey.EdDSA, passkey.ES256, passkey.ES384, passkey.ES512, passkey.RS256, passkey.RS512, passkey.PS256} {
+	defaults := []passkey.Algorithm{passkey.EdDSA, passkey.ES256, passkey.ES384, passkey.RS256}
+	all := append([]passkey.Algorithm{passkey.ES512, passkey.RS384, passkey.RS512, passkey.RS1, passkey.PS256, passkey.PS384, passkey.PS512}, defaults...)
+	if postQuantum() {
+		defaults = append([]passkey.Algorithm{passkey.MLDSA44}, defaults...)
+		all = append(all, passkey.MLDSA44, passkey.MLDSA65, passkey.MLDSA87)
+	}
+	for _, a := range all {
 		t.Run(a.String(), func(t *testing.T) {
 			t.Parallel()
 			var algorithms []passkey.Algorithm
-			if a == passkey.ES384 { // the only one that has to be asked for
-				algorithms = []passkey.Algorithm{passkey.ES384}
+			if !slices.Contains(defaults, a) {
+				algorithms = []passkey.Algorithm{a}
+				srv, _ := newServer(t, passkey.Config{})
+				c := srv.SignIn(t)
+				verifyRegistration(t, c, newAuthenticator(t, a).create(registrationOptions(t, c, "").Challenge, situation{})).WantError(t, 400, passkey.ErrRegistrationFailed)
 			}
 			srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: algorithms}})
 			d := newAuthenticator(t, a)
@@ -233,6 +260,40 @@ func TestAlgorithms(t *testing.T) {
 			r.WantError(t, 401, passkey.ErrAuthenticationFailed)
 		})
 	}
+	t.Run("default", func(t *testing.T) {
+		t.Parallel()
+		srv, _ := newServer(t, passkey.Config{})
+		if got := offeredTo(t, srv.SignIn(t)); !slices.Equal(got, defaults) {
+			t.Errorf("offered %v, want %v", got, defaults)
+		}
+	})
+	t.Run("only classical ones", func(t *testing.T) {
+		t.Parallel()
+		list := []passkey.Algorithm{passkey.EdDSA, passkey.ES256, passkey.RS256}
+		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: list}})
+		c := srv.SignIn(t)
+		if got := offeredTo(t, c); !slices.Equal(got, list) {
+			t.Errorf("offered %v", got)
+		}
+		for _, a := range all {
+			if !slices.Contains(list, a) {
+				verifyRegistration(t, c, newAuthenticator(t, a).create(registrationOptions(t, c, "").Challenge, situation{})).WantError(t, 400, passkey.ErrRegistrationFailed)
+			}
+		}
+	})
+	t.Run("post-quantum ones first", func(t *testing.T) {
+		t.Parallel()
+		if !postQuantum() {
+			t.Skip("the FIPS module has no ML-DSA")
+		}
+		list := []passkey.Algorithm{passkey.MLDSA87, passkey.MLDSA65, passkey.MLDSA44, passkey.ES512}
+		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: list}})
+		c := srv.SignIn(t)
+		if got := offeredTo(t, c); !slices.Equal(got, list) {
+			t.Errorf("offered %v", got)
+		}
+		register(t, c, newAuthenticator(t, passkey.ES512))
+	})
 	t.Run("configured", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: []passkey.Algorithm{passkey.RS256, passkey.ES512}}})
@@ -244,27 +305,23 @@ func TestAlgorithms(t *testing.T) {
 		register(t, c, newAuthenticator(t, passkey.ES512))
 		verifyRegistration(t, c, newAuthenticator(t, passkey.ES256).create(registrationOptions(t, c, "").Challenge, situation{})).WantError(t, 400, passkey.ErrRegistrationFailed)
 	})
-	t.Run("not accepted by default", func(t *testing.T) {
-		t.Parallel()
-		srv, _ := newServer(t, passkey.Config{})
-		c := srv.SignIn(t)
-		verifyRegistration(t, c, newAuthenticator(t, passkey.ES384).create(registrationOptions(t, c, "").Challenge, situation{})).WantError(t, 400, passkey.ErrRegistrationFailed)
-	})
-	// A narrower list does not lock out existing passkeys.
+	// A narrower list does not lock out existing passkeys, nor does the default one.
 	t.Run("narrowed later", func(t *testing.T) {
 		t.Parallel()
-		srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: []passkey.Algorithm{passkey.EdDSA, passkey.ES256}}})
-		browser := srv.SignIn(t)
-		d := newAuthenticator(t, passkey.ES512)
-		other, _ := newServer(t, passkey.Config{})
-		c := other.SignIn(t)
-		pk := register(t, c, d)
-		pk.UserID = current(t, browser).User.ID
-		if err := srv.DB().Insert(t.Context(), &pk); err != nil {
-			t.Fatal(err)
+		for _, list := range [][]passkey.Algorithm{nil, {passkey.EdDSA, passkey.ES256}} {
+			srv, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: list}})
+			browser := srv.SignIn(t)
+			d := newAuthenticator(t, passkey.ES512)
+			other, _ := newServer(t, passkey.Config{Registration: passkey.Registration{Algorithms: []passkey.Algorithm{passkey.ES512}}})
+			c := other.SignIn(t)
+			pk := register(t, c, d)
+			pk.UserID = current(t, browser).User.ID
+			if err := srv.DB().Insert(t.Context(), &pk); err != nil {
+				t.Fatal(err)
+			}
+			_, r := signIn(t, srv, d, situation{})
+			r.Want(t, 200)
 		}
-		_, r := signIn(t, srv, d, situation{})
-		r.Want(t, 200)
 	})
 }
 
@@ -1007,7 +1064,7 @@ func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]passkey.Config{
 		"no algorithm":      {Registration: passkey.Registration{Algorithms: []passkey.Algorithm{}}},
-		"unknown algorithm": {Registration: passkey.Registration{Algorithms: []passkey.Algorithm{-48, passkey.ES256}}},
+		"unknown algorithm": {Registration: passkey.Registration{Algorithms: []passkey.Algorithm{-999, passkey.ES256}}},
 		"ES256K":            {Registration: passkey.Registration{Algorithms: []passkey.Algorithm{-47}}},
 		"twice":             {Registration: passkey.Registration{Algorithms: []passkey.Algorithm{passkey.ES256, passkey.ES256}}},
 		"unused resolver":   {Registration: passkey.Registration{ResolveUser: resolve("x")}},

@@ -45,6 +45,8 @@ type options struct {
 	jwt     jwt.Config
 	server  func(c *betterauth.Config)
 	noUser  bool
+	on      betterauthtest.Database
+	second  bool                // the database has a server already
 	plugins []betterauth.Plugin // before the provider
 }
 
@@ -59,7 +61,7 @@ func start(tb testing.TB, configure func(c *config), opts ...options) *env {
 		configure(&c)
 	}
 	e := &env{p: oauthprovider.New(c)}
-	e.Instance = betterauthtest.New(tb, func(bc *betterauth.Config) {
+	e.Instance = betterauthtest.Options{Database: o.on, DisableTestUser: o.second, DisableMigration: o.second}.New(tb, func(bc *betterauth.Config) {
 		if !c.OpaqueTokens {
 			bc.Plugins = append(bc.Plugins, jwt.New(o.jwt))
 		}

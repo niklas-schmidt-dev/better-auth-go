@@ -87,6 +87,14 @@ It understands URLs for PostgreSQL, MySQL, SQL Server and MongoDB, files such as
 of additional columns or options such as teams of the organization plugin; for
 those use package `cli`.
 
+### Rows whose meaning has changed
+
+A migration does not change values. In 1.8 an empty list in the column
+`allowedScopes` of `oauthResource` allows all scopes, and in 1.7 it refused all.
+Before the first server with 1.8 starts, look for such rows as
+[beta-upgrade.md](beta-upgrade.md#resources-with-an-empty-list-of-scopes)
+describes.
+
 ### Where to run it
 
 **In the deployment.** Run `migrate --yes` once before the new version starts,
@@ -142,9 +150,9 @@ auth, err := betterauth.New(ctx, betterauth.Config{Database: mysql.New(database,
   fails halfway, solve the cause and run it again.
 - The TypeScript version limits columns that refer to the id of an OAuth client to
   36 characters. In a database it created, widen `clientId` in the tables
-  `oauthAccessToken`, `oauthRefreshToken`, `oauthConsent` and
-  `oauthClientResource` to `varchar(255)` before you accept clients that are
-  identified by a URL.
+  `oauthAccessToken`, `oauthRefreshToken`, `oauthConsent`,
+  `oauthClientResource` and `cibaRequest` to `varchar(255)` before you accept
+  clients that are identified by a URL.
 
 ## SQLite
 

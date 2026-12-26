@@ -78,7 +78,9 @@ func (p *Plugin) invitationEndpoints() {
 	post, get := []string{http.MethodPost}, []string{http.MethodGet}
 	session := []betterauth.Middleware{betterauth.NeedSession}
 	p.API.CreateInvitation = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "createInvitation", Methods: post, Path: "/organization/invite-member", NeedsHeader: true, Use: session,
+		Name: "createInvitation", Methods: post, Path: "/organization/invite-member", NeedsHeader: true,
+		// Somebody who was signed out must not let others in.
+		Use:     []betterauth.Middleware{betterauth.NeedStoredSession},
 		Columns: input("", p.config.Tables.Invitation.Extra, false),
 		Doc:     betterauth.Doc{OperationID: "createOrganizationInvitation", Description: "Create an invitation to an organization"},
 	}, p.createInvitation)

@@ -38,10 +38,7 @@ type EnableResult struct {
 }
 
 func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableInput) (EnableResult, error) {
-	s, err := requireStoredSession(ctx, r)
-	if err != nil {
-		return EnableResult{}, err
-	}
+	s := r.Session()
 	if err := p.checkPassword(ctx, s.User.ID, in.Password); err != nil {
 		return EnableResult{}, err
 	}
@@ -153,6 +150,8 @@ func (p *Plugin) confirmPassword(ctx context.Context, userID, password string, a
 	return p.Auth().ConfirmPassword(ctx, userID, password)
 }
 
+var errUnauthorized = &betterauth.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "Unauthorized"}
+
 // setEnabled turns the second factor of the user in s on or off and replaces the
 // session, so that a token from before the change is worth nothing. The function
 // more, which may be nil, joins the transaction.
@@ -172,9 +171,6 @@ func (p *Plugin) setEnabled(ctx context.Context, r *betterauth.Request, s *bette
 			}
 		}
 		next = &betterauth.SessionUser{Session: s.Session, User: *u}
-		if r.IsTransient(&s.Session) {
-			return nil
-		}
 		if !p.Auth().Stateless() {
 			// Checking the password takes long enough for the session to be revoked,
 			// and it must not come back under another token.

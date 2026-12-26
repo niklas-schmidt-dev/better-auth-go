@@ -2,16 +2,12 @@ package oauthprovider
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json/jsontext"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
-	"github.com/niklas-schmidt-dev/better-auth-go/netx"
-	"github.com/niklas-schmidt-dev/better-auth-go/secret"
 )
 
 type rawJSON = jsontext.Value
@@ -19,8 +15,10 @@ type rawJSON = jsontext.Value
 // Claims that only the provider may set, since others rely on them (RFC 9068
 // §2.2, RFC 7800, OpenID Connect Core §2).
 var (
-	reservedAccessTokenClaims = []string{"iss", "sub", "aud", "exp", "iat", "jti", "client_id", "scope", "auth_time", "acr", "amr", "cnf"}
-	reservedIDTokenClaims     = []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "auth_time", "nonce", "acr", "amr", "azp", "sid", "at_hash", "c_hash", "s_hash"}
+	reservedAccessTokenClaims = []string{
+		"iss", "sub", "aud", "exp", "iat", "jti", "client_id", "scope", "auth_time", "acr", "amr", "cnf", "act", "reference_id", claimSubjects,
+	}
+	reservedIDTokenClaims = []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "auth_time", "nonce", "acr", "amr", "azp", "sid", "at_hash", "c_hash", "s_hash"}
 )
 
 // withoutReserved removes reserved claims and says so in the log.
@@ -41,9 +39,23 @@ func (p *Plugin) withoutReserved(ctx context.Context, kind string, claims map[st
 	return out
 }
 
+const claimDetails = "authorization_details" // RFC 9396 §9
+
+// withoutReservedAccess removes the claims that callbacks must not set. The grant id is
+// one of them only while tokens have it.
+func (p *Plugin) withoutReservedAccess(ctx context.Context, claims map[string]any) map[string]any {
+	reserved := reservedAccessTokenClaims
+	if p.config.RevocableJWTs {
+		reserved = append(slices.Clip(reserved), "grant_id")
+	}
+	return p.withoutReserved(ctx, "access token", claims, reserved)
+}
+
 // accessTokenClaims returns the custom claims of an access token, for a JWT that
 // is issued as well as for an opaque token that is introspected. The precedence,
-// from low to high: extensions, the grant, the configuration, the resources.
+// from low to high: extensions, the grant, the configuration, the resources. The
+// details that the user has approved are beyond that, and an empty list of them means
+// that none apply to this token.
 func (p *Plugin) accessTokenClaims(ctx context.Context, in ClaimsInput, grant, resource map[string]any) (map[string]any, error) {
 	claims, err := p.extensionClaims(ctx, func(e *Extension) (map[string]any, error) {
 		if e.AccessTokenClaims == nil {
@@ -63,7 +75,15 @@ func (p *Plugin) accessTokenClaims(ctx context.Context, in ClaimsInput, grant, r
 		maps.Copy(claims, custom)
 	}
 	maps.Copy(claims, resource)
-	return p.withoutReserved(ctx, "access token", claims, reservedAccessTokenClaims), nil
+	claims = p.withoutReservedAccess(ctx, claims)
+	if details, ok := grant[claimDetails]; ok {
+		if list, ok := details.([]any); ok && len(list) == 0 {
+			delete(claims, claimDetails)
+		} else {
+			claims[claimDetails] = details
+		}
+	}
+	return claims, nil
 }
 
 // standardClaims are the UserInfo claims the server can supply from its own user
@@ -74,7 +94,7 @@ var standardClaims = []struct {
 	value       func(u *betterauth.User) any
 }{
 	{"name", scopeProfile, func(u *betterauth.User) any { return optionalText(u.Name, u.Name != "") }},
-	{"picture", scopeProfile, func(u *betterauth.User) any { return optionalText(text(u.Image), u.Image != nil) }},
+	{"picture", scopeProfile, func(u *betterauth.User) any { return optionalText(text(u.Image), text(u.Image) != "") }},
 	{"given_name", scopeProfile, func(u *betterauth.User) any { given, _ := splitName(u.Name); return optionalText(given, given != "") }},
 	{"family_name", scopeProfile, func(u *betterauth.User) any {
 		_, family := splitName(u.Name)
@@ -137,29 +157,3 @@ func userClaims(u *betterauth.User, scopes, requested []string) map[string]any {
 	}
 	return claims
 }
-
-// Subject returns the identifier of a user for a client, as in its ID tokens. The
-// claims of access tokens that methods of this package return have the user id.
-func (p *Plugin) Subject(userID string, c *Client) (string, error) { return p.subject(userID, c) }
-
-// subject returns how a client knows the user: by the id or, for a client with
-// pairwise subjects, by a value that only this sector gets (OpenID Connect Core
-// §8.1). The sector is the host of the first redirect URI.
-func (p *Plugin) subject(userID string, c *Client) (string, error) {
-	if text(c.SubjectType) != subjectPairwise || p.config.PairwiseSecret == "" {
-		return userID, nil
-	}
-	if len(c.RedirectURIs) == 0 {
-		return "", errors.New("oauthprovider: client " + c.ClientID + " has no redirect URI, which pairwise subjects are derived from")
-	}
-	u, err := netx.ParseURL(c.RedirectURIs[0])
-	if err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(secret.MAC([]byte(p.config.PairwiseSecret), []byte(u.Host()+"."+userID))), nil
-}
-
-const (
-	subjectPublic   = "public"
-	subjectPairwise = "pairwise"
-)

@@ -1,6 +1,10 @@
 package social
 
-import "github.com/niklas-schmidt-dev/better-auth-go/oauth"
+import (
+	"net/http"
+
+	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+)
 
 // Slack returns the Sign in with Slack provider.
 func Slack(c Config) oauth.Provider {
@@ -12,10 +16,14 @@ func Slack(c Config) oauth.Provider {
 			TokenURL:         "https://slack.com/api/openid.connect.token",
 			UserInfoURL:      "https://slack.com/api/openid.connect.userInfo",
 		},
-		scopes:   []string{"openid", "profile", "email"},
-		features: requestScopesFirst,
-		subject:  id("https://slack.com/user_id"),
+		scopes:         []string{"openid", "profile", "email"},
+		features:       requestScopesFirst,
+		subject:        id("https://slack.com/user_id"),
+		userInfoMethod: http.MethodPost,
 		profile: fromUserInfo(nil, func(raw claims) *oauth.Profile {
+			if raw["ok"] != true { // errors have status 200
+				return nil
+			}
 			return &oauth.Profile{
 				Name:          raw.str("name"),
 				Email:         raw.str("email"),

@@ -60,11 +60,14 @@ func errorURL(target, code, description string, state *string, issuer string, fr
 // errorPage is where errors go that must not reach the client, because nobody
 // knows whether the redirect URI is the client's.
 func (p *Plugin) errorPage(r *betterauth.Request, code, description string) (RedirectResult, error) {
-	target := p.Auth().Config().OnError.URL
-	if target == "" {
-		target = baseURL(r) + "/error"
+	return redirectTo(r, errorURL(p.errorPageURL(r), code, description, nil, "", false))
+}
+
+func (p *Plugin) errorPageURL(r *betterauth.Request) string {
+	if u := p.Auth().Config().OnError.URL; u != "" {
+		return u
 	}
-	return redirectTo(r, errorURL(target, code, description, nil, "", false))
+	return baseURL(r) + "/error"
 }
 
 // allowsTransport applies the rule that redirects use HTTPS. Native clients may

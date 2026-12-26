@@ -193,7 +193,7 @@ func set(t *testing.T, signers ...signer) object {
 func (s signer) authenticate(t *testing.T, e *env, id string) map[string]string {
 	t.Helper()
 	now := time.Now().Unix()
-	token, err := jose.Sign(s.key, jose.Header{}, object{"iss": id, "sub": id, "aud": e.BaseURL + "/oauth2/token", "iat": now, "exp": now + 60, "jti": secret.RandomString(16)})
+	token, err := jose.Sign(s.key, jose.Header{}, object{"iss": id, "sub": id, "aud": e.BaseURL, "iat": now, "exp": now + 60, "jti": secret.RandomString(16)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func TestDocumentChanges(t *testing.T) {
 		"client_name": "Full Client", "client_uri": origin + "/about", "logo_uri": origin + "/logo.png", "tos_uri": origin + "/tos", "policy_uri": origin + "/policy",
 		"contacts": []string{"owner@client.example.com"}, "software_id": "full-client", "software_version": "1.0.0", "software_statement": "header.payload.signature",
 		"redirect_uris": []string{origin + "/callback"}, "post_logout_redirect_uris": []string{signedOut}, "token_endpoint_auth_method": "private_key_jwt",
-		"jwks": set(t, key), "dpop_bound_access_tokens": true, "subject_type": "pairwise", "application_type": nil, "grant_types": nil, "response_types": nil,
+		"jwks": set(t, key), "dpop_bound_access_tokens": true, "require_pushed_authorization_requests": false, "subject_type": "pairwise", "application_type": nil, "grant_types": nil, "response_types": nil,
 	}
 	inTime(t, "the same", func(t *testing.T) {
 		e := start(t, always, provider)
@@ -523,6 +523,21 @@ func TestDocumentChanges(t *testing.T) {
 		// The identifiers of the users depend on it.
 		if *c.SubjectType != "pairwise" {
 			t.Errorf("the subject type is %s", *c.SubjectType)
+		}
+	})
+	t.Run("grant types", func(t *testing.T) {
+		t.Parallel()
+		e := start(t, always, provider)
+		const code, refresh = "authorization_code", "refresh_token"
+		for _, tc := range []struct {
+			given any
+			want  []string
+		}{{[]string{code, refresh}, []string{code, refresh}}, {nil, []string{code}}, {[]string{code, refresh}, []string{code, refresh}}} {
+			e.web.set(clientID, document(object{"grant_types": tc.given, "scope": "openid"}))
+			e.want(t, clientID)
+			if c := e.stored(t, clientID); !slices.Equal(c.GrantTypes, tc.want) || len(c.Scopes) != 4 {
+				t.Errorf("stored %v with the scopes %v, want %v", c.GrantTypes, c.Scopes, tc.want)
+			}
 		}
 	})
 	t.Run("logout", func(t *testing.T) {
@@ -657,5 +672,203 @@ func TestDatabases(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestExtensionMembers has an extension of the provider that defines a member of
+// documents. An administrator can add others to the stored client.
+func TestExtensionMembers(t *testing.T) {
+	t.Parallel()
+	refuse := func(description string) error {
+		return oauthprovider.Error(400, "invalid_client_metadata", description)
+	}
+	provider := options{provider: func(c *oauthprovider.Config) {
+		c.Extensions = []*oauthprovider.Extension{{ClientMetadata: &oauthprovider.ClientMetadataExtension{
+			Fields: []string{"example_mode"},
+			Check: func(_ context.Context, in oauthprovider.ClientMetadataInput) error {
+				mode, given := in.Metadata["example_mode"]
+				if given && mode != "ok" && mode != "alt" {
+					return refuse("example_mode must be ok or alt")
+				}
+				if allowed, _ := in.Metadata["allowed_modes"].([]any); given && allowed != nil && !slices.Contains(allowed, mode) {
+					return refuse("example_mode is not allowed")
+				}
+				return nil
+			},
+		}}}
+	}}
+	begin := func(t *testing.T, stored object) *env {
+		t.Helper()
+		e := start(t, always, provider)
+		e.web.set(clientID, document(object{"example_mode": "ok", "unknown_member": "ignored"}))
+		if c := e.want(t, clientID); len(c.Metadata) != 1 || c.Metadata["example_mode"] != "ok" {
+			t.Errorf("stored %v", c.Metadata)
+		}
+		if stored != nil {
+			e.patch(t, clientID, db.Patch{"metadata": stored})
+		}
+		return e
+	}
+	// during answers with a document while an administrator changes the client.
+	during := func(t *testing.T, e *env, change db.Patch, p page) {
+		e.web.set(clientID, func(req *http.Request) (*http.Response, error) {
+			e.patch(t, clientID, change)
+			return p(req)
+		})
+	}
+	wantStored := func(t *testing.T, e *env, want object) {
+		t.Helper()
+		if got := e.stored(t, clientID).Metadata; !reflect.DeepEqual(object(got), want) {
+			t.Errorf("stored %v, want %v", got, want)
+		}
+	}
+	t.Run("replaced", func(t *testing.T) {
+		t.Parallel()
+		e := begin(t, object{"example_mode": "ok", "note": "admin"})
+		e.web.set(clientID, document(nil))
+		e.want(t, clientID)
+		wantStored(t, e, object{"note": "admin"})
+	})
+	t.Run("changed during the request", func(t *testing.T) {
+		t.Parallel()
+		e := begin(t, nil)
+		during(t, e, db.Patch{"metadata": object{"example_mode": "ok", "note": "during"}}, document(nil))
+		e.want(t, clientID)
+		wantStored(t, e, object{"note": "during"})
+	})
+	t.Run("allowed during the request", func(t *testing.T) {
+		t.Parallel()
+		e := begin(t, object{"example_mode": "ok", "allowed_modes": []any{"ok"}})
+		during(t, e, db.Patch{"metadata": object{"example_mode": "ok", "allowed_modes": []any{"ok", "alt"}}}, document(object{"example_mode": "alt"}))
+		e.want(t, clientID)
+		wantStored(t, e, object{"example_mode": "alt", "allowed_modes": []any{"ok", "alt"}})
+	})
+	t.Run("forbidden during the request", func(t *testing.T) {
+		t.Parallel()
+		e := begin(t, nil)
+		during(t, e, db.Patch{"metadata": object{"example_mode": "ok", "allowed_modes": []any{"ok"}}}, document(object{"example_mode": "alt"}))
+		_, err := e.find(t.Context(), clientID)
+		wantRefused(t, err, 400, "invalid_client_metadata", "example_mode is not allowed")
+		wantStored(t, e, object{"example_mode": "ok", "allowed_modes": []any{"ok"}})
+	})
+	t.Run("wrong value", func(t *testing.T) {
+		t.Parallel()
+		e := start(t, always, provider)
+		e.web.set(clientID, document(object{"example_mode": "bad"}))
+		wantAnswer(t, e.authorize(t, clientID, nil), 400, "invalid_client_metadata", "example_mode must be ok or alt")
+		if e.stored(t, clientID) != nil {
+			t.Error("stored")
+		}
+	})
+}
+
+// TestLogoutPermission is about clients that may end the sessions of users.
+func TestLogoutPermission(t *testing.T) {
+	t.Parallel()
+	allowed, asked := true, []oauthprovider.NewClient(nil)
+	e := start(t, func(c *cimd.Config) {
+		always(c)
+		c.OriginBound = []string{} // so that the rule of the provider is what counts
+	}, options{provider: func(c *oauthprovider.Config) {
+		c.Registration.AllowEndSession = func(_ context.Context, c oauthprovider.NewClient) (bool, error) {
+			asked = append(asked, c)
+			return allowed, nil
+		}
+	}})
+	logout := func(id, uri string, change object) page {
+		doc := object{"post_logout_redirect_uris": []string{uri}}
+		maps.Copy(doc, change)
+		p := document(doc)
+		e.web.set(id, p)
+		return p
+	}
+	may := func(id string) bool { c := e.stored(t, id); return c.EnableEndSession != nil && *c.EnableEndSession }
+	const own, foreign, refused = "https://client.example.com/bye", "https://attacker.example/landing", "invalid_client_metadata"
+
+	logout(clientID, own, nil)
+	e.want(t, clientID)
+	if !may(clientID) || len(asked) != 1 || asked[0].Source != oauthprovider.SourceDocument || asked[0].Document.ClientID != clientID {
+		t.Errorf("may end sessions: %v, asked about %+v", may(clientID), asked)
+	}
+	logout(clientID, foreign, nil)
+	if _, err := e.find(t.Context(), clientID); oauthprovider.ErrorCode(err) != refused {
+		t.Errorf("error %v", err)
+	}
+	if c := e.stored(t, clientID); !slices.Equal(c.PostLogoutRedirectURIs, []string{own}) {
+		t.Errorf("stored %v", c.PostLogoutRedirectURIs)
+	}
+
+	// A new version of the document does not get what the first one did not.
+	const second = "https://client.example.com/second.json"
+	allowed = false
+	logout(second, own, object{"application_type": nil, "redirect_uris": []string{"http://localhost:5199/callback"}})
+	e.want(t, second)
+	allowed, asked = true, nil
+	logout(second, own, object{"client_name": "Refreshed", "application_type": nil, "redirect_uris": []string{"http://localhost:5199/callback"}})
+	e.wantName(t, second, "Refreshed")
+	if may(second) || len(asked) != 0 {
+		t.Errorf("may end sessions: %v, asked about %+v", may(second), asked)
+	}
+	// An administrator may, and that changes nothing else.
+	grant := func(id string, allow bool) error {
+		in := oauthprovider.AdminUpdateClientInput{ClientID: id}
+		in.Update.EnableEndSession = &allow
+		_, err := e.provider.API.AdminUpdateClient.Call(t.Context(), in, betterauth.WithHeader(e.user.Header()))
+		return err
+	}
+	before := e.stored(t, second)
+	for _, allow := range []bool{true, false} {
+		if err := grant(second, allow); err != nil || may(second) != allow {
+			t.Errorf("%v: may end sessions: %v, %v", allow, may(second), err)
+		}
+		after := e.stored(t, second)
+		after.UpdatedAt, after.EnableEndSession = before.UpdatedAt, before.EnableEndSession
+		if a, b := encoded(t, before), encoded(t, after); a != b {
+			t.Errorf("before %s\nafter %s", a, b)
+		}
+	}
+	// Not with URIs elsewhere, also if both happens at the same time.
+	const third = "https://client.example.com/third.json"
+	allowed = false
+	elsewhere := logout(third, foreign, nil)
+	e.want(t, third)
+	if err := grant(third, true); oauthprovider.ErrorCode(err) != refused || may(third) {
+		t.Errorf("error %v", err)
+	}
+	logout(third, own, nil)
+	e.want(t, third)
+	e.web.set(third, func(req *http.Request) (*http.Response, error) {
+		e.patch(t, third, db.Patch{"enableEndSession": true})
+		return elsewhere(req)
+	})
+	if _, err := e.find(t.Context(), third); oauthprovider.ErrorCode(err) != refused {
+		t.Errorf("error %v", err)
+	}
+	if c := e.stored(t, third); !may(third) || !slices.Equal(c.PostLogoutRedirectURIs, []string{own}) {
+		t.Errorf("stored %+v", c)
+	}
+}
+
+// TestSector keeps what the pairwise subjects of a client are derived from.
+func TestSector(t *testing.T) {
+	t.Parallel()
+	e := start(t, always)
+	e.web.set(clientID, document(nil))
+	sector := func() string {
+		t.Helper()
+		if c := e.want(t, clientID); c.Sector != nil {
+			return *c.Sector
+		}
+		return ""
+	}
+	for range 2 {
+		if got := sector(); got != "client/"+clientID {
+			t.Errorf("sector %q", got)
+		}
+	}
+	// A client of an older version has none.
+	e.patch(t, clientID, db.Patch{"sectorIdentifier": nil})
+	if got := sector(); got != "" || e.stored(t, clientID).Sector != nil {
+		t.Errorf("sector %q", got)
 	}
 }

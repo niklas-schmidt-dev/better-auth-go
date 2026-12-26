@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptrace"
@@ -20,7 +21,7 @@ const (
 	fetchTimeout = 5 * time.Second
 	maxBytes     = 5 << 10
 	// fetchLease is how long others wait for a fetch, and how long it counts for
-	// the limits. It takes longer only if Config.AllowDocument does.
+	// the limits. It takes longer only with a transport that does not end in time.
 	fetchLease = 2 * fetchTimeout
 	// budgetWindow is the minute of Limits.PerMinute.
 	budgetWindow = time.Minute
@@ -41,6 +42,9 @@ type failure struct {
 	reason string
 	answer error // for the client
 }
+
+// errorOf is a failure of a function of the configuration.
+func errorOf(name string, err error) error { return fmt.Errorf("cimd: %s: %w", name, err) }
 
 func newFailure(kind failureKind, reason string, cause error) *failure {
 	e := oauthprovider.Error(http.StatusBadRequest, "invalid_client", reason)
@@ -98,144 +102,134 @@ func (b *budget) prune(now time.Time) {
 
 // start registers a fetch if the limits allow it. It replaces one that has
 // exceeded its lease.
-func (s *resolver) start(id string, cached *version, now time.Time) (*fetch, *failure) {
-	l := &s.config.Limits
+func (r *Resolver) start(id string, cached *version, now time.Time) (*fetch, *failure) {
+	l := &r.config.Limits
 	refuse := func(reason string) (*fetch, *failure) { return nil, newFailure(failedAtHome, reason, nil) }
-	for _, f := range s.fetches {
+	for _, f := range r.fetches {
 		if now.Sub(f.started) >= fetchLease {
-			s.release(f)
+			r.release(f)
 		}
 	}
-	if now.Before(s.pauses[id]) {
+	if now.Before(r.pauses[id]) {
 		return refuse("metadata document fetch is within the per-client minimum interval")
 	}
-	if !s.room(now) {
+	if !r.room(now) {
 		return refuse("metadata fetch client state is at capacity")
 	}
 	u, err := netx.ParseURL(id)
 	if err != nil {
 		return nil, newFailure(failedForGood, "client_id is not a valid URL", err)
 	}
-	origin := s.origin(u.Origin(), now)
+	origin := r.origin(u.Origin(), now)
 	if origin == nil {
 		return refuse("metadata fetch origin state is at capacity")
 	}
-	s.total.prune(now)
+	r.total.prune(now)
 	switch {
-	case s.total.active >= l.Concurrent:
+	case r.total.active >= l.Concurrent:
 		return refuse("global metadata fetch concurrency limit exceeded")
 	case origin.active >= l.ConcurrentPerOrigin:
 		return refuse("metadata fetch concurrency limit exceeded for client origin")
-	case len(s.total.starts) >= l.PerMinute:
+	case len(r.total.starts) >= l.PerMinute:
 		return refuse("global metadata fetch rate limit exceeded")
 	case len(origin.starts) >= l.PerOriginPerMinute:
 		return refuse("metadata fetch rate limit exceeded for client origin")
 	}
-	for _, b := range []*budget{&s.total, origin} {
+	for _, b := range []*budget{&r.total, origin} {
 		b.active++
 		b.starts = append(b.starts, now)
 	}
-	delete(s.pauses, id)
+	delete(r.pauses, id)
 	f := &fetch{id: id, started: now, cached: cached, origin: origin, done: make(chan struct{})}
-	s.fetches[id] = f
+	r.fetches[id] = f
 	return f, nil
 }
 
-func (s *resolver) release(f *fetch) {
+func (r *Resolver) release(f *fetch) {
 	if !f.released {
 		f.released = true
-		s.total.active--
+		r.total.active--
 		f.origin.active--
 	}
 }
 
 // room reports whether there may be a record of another client that is fetched or
 // paused. A pause that is not over is not forgotten to make room.
-func (s *resolver) room(now time.Time) bool {
-	limit := s.config.MaxEntries - s.total.active
-	if len(s.pauses) >= limit {
-		maps.DeleteFunc(s.pauses, func(_ string, until time.Time) bool { return !now.Before(until) })
+func (r *Resolver) room(now time.Time) bool {
+	limit := r.config.MaxEntries - r.total.active
+	if len(r.pauses) >= limit {
+		maps.DeleteFunc(r.pauses, func(_ string, until time.Time) bool { return !now.Before(until) })
 	}
-	return len(s.pauses) < limit
+	return len(r.pauses) < limit
 }
 
-func (s *resolver) origin(name string, now time.Time) *budget {
-	b := s.origins[name]
+func (r *Resolver) origin(name string, now time.Time) *budget {
+	b := r.origins[name]
 	if b == nil {
-		if len(s.origins) >= s.config.MaxEntries {
-			maps.DeleteFunc(s.origins, func(_ string, b *budget) bool {
+		if len(r.origins) >= r.config.MaxEntries {
+			maps.DeleteFunc(r.origins, func(_ string, b *budget) bool {
 				b.prune(now)
 				return b.active == 0 && len(b.starts) == 0
 			})
 		}
-		if len(s.origins) >= s.config.MaxEntries {
+		if len(r.origins) >= r.config.MaxEntries {
 			return nil
 		}
 		b = &budget{}
-		s.origins[name] = b
+		r.origins[name] = b
 	}
 	b.prune(now)
 	return b
 }
 
 // pause keeps a client that fails from being fetched all the time.
-func (s *resolver) pause(id string, now time.Time) {
-	delete(s.pauses, id)
-	if interval := s.config.Limits.RetryInterval; interval > 0 && s.room(now) {
-		s.pauses[id] = now.Add(interval)
+func (r *Resolver) pause(id string, now time.Time) {
+	delete(r.pauses, id)
+	if interval := r.config.Limits.RetryInterval; interval > 0 && r.room(now) {
+		r.pauses[id] = now.Add(interval)
 	}
 }
 
 // run fetches the document and publishes the result.
-func (s *resolver) run(ctx context.Context, f *fetch) {
-	f.void = true // if Config.AllowDocument or the transport panics
-	defer s.finish(f)
-	v, failed := s.load(ctx, f.id, f.cached)
+func (r *Resolver) run(ctx context.Context, f *fetch, log *slog.Logger) {
+	f.void = true // if the transport panics
+	defer r.finish(f)
+	v, failed := r.load(ctx, f.id, f.cached, log)
 	if failed == nil || ctx.Err() == nil {
 		f.void, f.version, f.failure = false, v, failed
 	}
 }
 
-func (s *resolver) finish(f *fetch) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (r *Resolver) finish(f *fetch) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	defer close(f.done)
-	s.release(f)
-	if s.fetches[f.id] != f {
+	r.release(f)
+	if r.fetches[f.id] != f {
 		f.void = true // replaced by one that may have found a newer document
 		return
 	}
-	delete(s.fetches, f.id)
+	delete(r.fetches, f.id)
 	switch {
 	case f.void:
 	case f.failure == nil:
-		s.cache(f.id, f.version)
-		delete(s.pauses, f.id)
-		delete(s.troubles, f.id)
+		r.cache(f.id, f.version)
+		delete(r.pauses, f.id)
+		delete(r.troubles, f.id)
 	case f.failure.kind == failedAtHome: // the server of the document was not asked
 	default:
-		s.pause(f.id, time.Now())
-		if f.failure.kind != failedForNow && !s.refused(f.id) {
-			delete(s.troubles, f.id)
+		r.pause(f.id, time.Now())
+		if t := r.troubles[f.id]; t != nil && f.failure.kind != failedForNow {
+			if t.outage, t.reason = (time.Time{}), ""; !t.refused {
+				delete(r.troubles, f.id)
+			}
 		}
 	}
 }
 
 // load fetches and checks a document.
-func (s *resolver) load(ctx context.Context, id string, cached *version) (*version, *failure) {
-	refuse := func(reason string) (*version, *failure) { return nil, newFailure(failedForGood, reason, nil) }
-	if err := CheckClientID(id); err != nil {
-		return refuse(err.Error())
-	}
-	if allow := s.config.AllowDocument; allow != nil {
-		switch ok, err := allow(ctx, id); {
-		case err != nil:
-			return nil, &failure{kind: failedForGood, answer: fmt.Errorf("cimd: AllowDocument: %w", err)}
-		case !ok:
-			return refuse("client_id URL is not permitted by the server's fetch policy")
-		}
-	}
-	a, failed := s.request(ctx, id, cached)
+func (r *Resolver) load(ctx context.Context, id string, cached *version, log *slog.Logger) (*version, *failure) {
+	a, failed := r.request(ctx, id, cached)
 	if failed != nil {
 		return nil, failed
 	}
@@ -245,15 +239,15 @@ func (s *resolver) load(ctx context.Context, id string, cached *version) (*versi
 	} else {
 		var warnings []string
 		var err error
-		if v.document, warnings, err = s.config.ParseDocument(id, a.body); err != nil {
-			return refuse(err.Error())
+		if v.document, warnings, err = r.config.ParseDocument(id, a.body); err != nil {
+			return nil, newFailure(failedForGood, err.Error(), nil)
 		}
 		for _, w := range warnings {
-			s.log.WarnContext(ctx, "an OAuth client metadata document is not as it should be", "client", id, "warning", w)
+			log.WarnContext(ctx, "an OAuth client metadata document is not as it should be", "client", id, "warning", w)
 		}
 	}
 	now := time.Now()
-	lifetime, keep := v.headers.lifetime(now, max(s.config.RevalidateAfter, 0))
+	lifetime, keep := v.headers.lifetime(now, max(r.config.RevalidateAfter, 0))
 	v.expires, v.keep = now.Add(lifetime), keep
 	return v, nil
 }
@@ -268,7 +262,7 @@ type answer struct {
 
 var jsonType = regexp.MustCompile(`(?i)^application/(?:[-\w.]+\+)?json\s*(?:;|$)`)
 
-func (s *resolver) request(ctx context.Context, id string, cached *version) (*answer, *failure) {
+func (r *Resolver) request(ctx context.Context, id string, cached *version) (*answer, *failure) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	// A timeout before that may have been caused by requests to other servers.
@@ -312,7 +306,7 @@ func (s *resolver) request(ctx context.Context, id string, cached *version) (*an
 			conditional = true
 		}
 	}
-	res, err := s.config.Transport.RoundTrip(req) // follows no redirects
+	res, err := r.config.Transport.RoundTrip(req) // follows no redirects
 	if err != nil {
 		return noAnswer(err)
 	}

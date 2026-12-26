@@ -1,4 +1,5 @@
-import { type Context, interop, scenario } from "../src/scenario.ts";
+import { totp } from "../src/authenticator.ts";
+import { type Context, interop, password, scenario } from "../src/scenario.ts";
 
 // Rules of API keys that plugins-tokens.ts does not reach, for all stores.
 
@@ -83,6 +84,30 @@ scenario("api-key-admin", "banned users", async (t) => {
 	await t.db.update("user", { banned: true }, { id: user.id });
 	await browser.request("/api-key/delete", { json: { keyId: key.id } });
 	await t.browser().request("/get-session", { headers: { "x-api-key": key.key } });
+});
+
+scenario("api-key-factors", "a key does not change how its owner signs in", async (t) => {
+	const { browser, user } = await setup(t);
+	const { key } = t.status(await t.call("createApiKey", { body: { userId: user.id } }), 200).body;
+	const program = t.browser();
+	const headers = { "x-api-key": key };
+	const organization = t.data(await browser.client.organization.create({ name: "Acme", slug: "acme" }));
+	await program.request("/organization/list", { headers });
+	await program.request("/organization/invite-member", { json: { organizationId: organization.id, email: "eve@example.com", role: "member" }, headers });
+
+	const phoneNumber = "+491701234567";
+	t.data(await browser.client.phoneNumber.sendOtp({ phoneNumber }));
+	await program.request("/phone-number/verify", { json: { phoneNumber, code: (await t.mail("phone-otp")).otp, updatePhoneNumber: true }, headers });
+
+	await program.request("/two-factor/enable", { json: { password }, headers });
+	await program.request("/two-factor/enable", { json: { password, method: "otp" }, headers });
+	t.data(await browser.client.twoFactor.enable({ password, method: "otp" }));
+	const { totpURI } = t.data(await browser.client.twoFactor.enable({ password }));
+	await program.request("/two-factor/verify-totp", { json: { code: totp(totpURI, t.now()) }, headers });
+	t.data(await browser.client.twoFactor.verifyTotp({ code: totp(totpURI, t.now()) }));
+	await program.request("/two-factor/send-otp", { json: {}, headers });
+	await program.request("/two-factor/generate-backup-codes", { json: { password }, headers });
+	await program.request("/two-factor/disable", { json: { password }, headers });
 });
 
 for (const config of ["api-key-secondary", "api-key-fallback"]) {

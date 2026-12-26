@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/organization"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/sso"
 )
@@ -50,6 +51,19 @@ func ExampleConfig_resolveUser() {
 			return sso.Resolution{Refusal: &sso.Refusal{Code: "NOT_PROVISIONED", Message: "Ask your administrator for access"}}, nil
 		}
 		return sso.Resolution{UserID: userID}, nil
+	}}
+}
+
+// A provider that sends no address needs help, since every user has one.
+func ExampleConfig_mapProfile() {
+	_ = sso.Config{MapProfile: func(_ context.Context, id *sso.Identity) (err error) {
+		if name, _ := id.Claims["preferred_username"].(string); id.Profile.Name == "" {
+			id.Profile.Name = name
+		}
+		if id.Profile.Email == "" {
+			id.Profile.Email, err = netx.PlaceholderEmail(id.Account.AccountID, id.ProviderID)
+		}
+		return err
 	}}
 }
 

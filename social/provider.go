@@ -41,12 +41,18 @@ type spec struct {
 
 	// profile loads the user and maps it. The engine adds the subject.
 	profile loader
+	// userInfoMethod is that of userinfo requests, GET by default, and
+	// userInfoParams go into their query, also with an endpoint of the user.
+	userInfoMethod string
+	userInfoParams netx.Query
 	// subject returns the account id from the raw profile.
 	subject func(claims) string
 	// guard runs before a custom Config.LoadProfile.
 	guard func(ctx context.Context, p *provider, t *oauth.Tokens) error
 
-	idToken          *oauth.IDTokenRules
+	idToken *oauth.IDTokenRules
+	// issuerKeys has the URLs of the keys of issuers that do not use KeysURL.
+	issuerKeys       map[string]string
 	verifyIDToken    func(ctx context.Context, p *provider, token, nonce string) error
 	idTokenToProfile func(claims) *oauth.Profile
 
@@ -85,6 +91,7 @@ type provider struct {
 	spec
 	cfg    Config
 	client oauth.Client
+	keys   map[string]jose.KeySource // by issuer, see issuerKeys
 
 	registered sync.Once
 }
@@ -112,6 +119,10 @@ func (p *provider) setHTTPClient(client *http.Client) {
 	p.cfg.HTTPClient, p.client.HTTPClient = client, client
 	if p.idToken != nil {
 		p.idToken.Keys = jose.NewRemoteKeySet(p.endpoints.KeysURL, jose.RemoteOptions{Client: client})
+	}
+	p.keys = make(map[string]jose.KeySource, len(p.issuerKeys))
+	for issuer, keys := range p.issuerKeys {
+		p.keys[issuer] = jose.NewRemoteKeySet(keys, jose.RemoteOptions{Client: client})
 	}
 }
 
@@ -178,13 +189,8 @@ func (p *provider) manualURL(req oauth.AuthorizationRequest, params netx.Query, 
 	if p.cfg.ClientID == "" {
 		return nil, oauth.ErrMissingClientID
 	}
-	u, err := url.Parse(p.endpoints.AuthorizationURL)
-	if err != nil {
-		return nil, err
-	}
 	req.ApplyExtra(&params, blocked)
-	u.RawQuery = params.String()
-	return u, nil
+	return oauth.EndpointURL(p.endpoints.AuthorizationURL, params)
 }
 
 // scopesFor returns the default, configured and requested scopes.
@@ -257,7 +263,14 @@ func (p *provider) checkIDToken(ctx context.Context, token, nonce string) error 
 	case p.verifyIDToken != nil:
 		return p.verifyIDToken(ctx, p, token, nonce)
 	case p.idToken != nil:
-		_, err := p.idToken.Verify(ctx, token, nonce)
+		rules := *p.idToken
+		if len(p.keys) > 0 {
+			// The rules still decide whether the issuer is one of the provider.
+			if raw, err := decodeIDToken(token); err == nil && p.keys[raw.str("iss")] != nil {
+				rules.Keys = p.keys[raw.str("iss")]
+			}
+		}
+		_, err := rules.Verify(ctx, token, nonce)
 		return err
 	}
 	return oauth.ErrIDTokenNotSupported
@@ -369,12 +382,50 @@ func bearer(ctx context.Context, endpoint string, t *oauth.Tokens) (*http.Reques
 	return oauth.GetBearer(ctx, endpoint, t.AccessToken)
 }
 
+// userInfoRequest builds the request to the userinfo endpoint with params.
+func (p *provider) userInfoRequest(ctx context.Context, t *oauth.Tokens, params netx.Query) (*http.Request, error) {
+	endpoint := p.endpoints.UserInfoURL
+	if len(params) > 0 {
+		u, err := oauth.EndpointURL(endpoint, params)
+		if err != nil {
+			return nil, err
+		}
+		endpoint = u.String()
+	}
+	req, err := bearer(ctx, endpoint, t)
+	if err == nil && p.userInfoMethod != "" {
+		req.Method = p.userInfoMethod
+	}
+	return req, err
+}
+
+// sameSubject refuses the profile of another user than that of the ID token, if
+// there is one. Its raw profile has to have the claim sub.
+func sameSubject(load loader) loader {
+	return func(ctx context.Context, p *provider, t *oauth.Tokens, hint oauth.ProfileHint) (*oauth.Profile, error) {
+		profile, err := load(ctx, p, t, hint)
+		if err != nil || t.IDToken == "" {
+			return profile, err
+		}
+		token, err := decodeIDToken(t.IDToken)
+		if err != nil {
+			return nil, noProfile(err)
+		}
+		if token.str("sub") != claims(profile.Raw).str("sub") {
+			return nil, noProfile(errOtherSubject)
+		}
+		return profile, nil
+	}
+}
+
+var errOtherSubject = errors.New("the profile and the ID token belong to different users")
+
 // fromUserInfo loads the profile from the userinfo endpoint. header is added to
 // the request. mapping returns nil for a response without a user, and sets Raw
 // if the user is only a part of the response.
 func fromUserInfo(header http.Header, mapping func(claims) *oauth.Profile) loader {
 	return func(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.ProfileHint) (*oauth.Profile, error) {
-		req, err := bearer(ctx, p.endpoints.UserInfoURL, t)
+		req, err := p.userInfoRequest(ctx, t, p.userInfoParams)
 		if err != nil {
 			return nil, err
 		}

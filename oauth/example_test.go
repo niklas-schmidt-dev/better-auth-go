@@ -1,6 +1,7 @@
 package oauth_test
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -70,4 +71,32 @@ func ExampleClient() {
 	}
 	fmt.Println(url)
 	// Output: https://id.example.com/authorize?response_type=code&client_id=client&state=state&scope=email&redirect_uri=https%3A%2F%2Fexample.com%2Fapi%2Fauth%2Fcallback%2Fexample
+}
+
+// A client that calls an API with tokens that are bound to its key.
+func ExampleDPoPTransport() {
+	key, err := jose.GenerateKey(jose.ES256)
+	if err != nil {
+		log.Fatal(err)
+	}
+	bound := &http.Client{Transport: &oauth.DPoPTransport{Key: key}, Timeout: 10 * time.Second}
+
+	client := oauth.Client{
+		ID: "client", Secret: "secret", HTTPClient: bound,
+		Endpoints: oauth.Endpoints{TokenURL: "https://id.example.com/token"},
+	}
+	tokens, err := client.ClientCredentials(context.Background(), []string{"files:read"}, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://api.example.com/files", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	req.Header.Set("Authorization", "DPoP "+tokens.AccessToken)
+	res, err := bound.Do(req)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer res.Body.Close()
 }

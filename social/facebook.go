@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -11,9 +12,6 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
-
-// facebookTokenInfo reports which app and user an access token belongs to.
-const facebookTokenInfo = "https://graph.facebook.com/debug_token"
 
 // FacebookConfig configures [Facebook].
 type FacebookConfig struct {
@@ -89,8 +87,16 @@ func facebookUser(ctx context.Context, p *provider, accessToken string) (string,
 	if p.cfg.ClientID == "" || p.cfg.ClientSecret == "" {
 		return "", noProfile(ErrMissingCredentials)
 	}
-	query := netx.Params("input_token", accessToken, "access_token", p.cfg.ClientID+"|"+p.cfg.ClientSecret)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, facebookTokenInfo+"?"+query.String(), nil)
+	// The endpoint that reports the app and the user of a token is next to that of
+	// the user.
+	u, err := url.Parse(p.endpoints.UserInfoURL)
+	if err != nil {
+		return "", err
+	}
+	u.Path, u.RawPath = strings.TrimRight(u.Path, "/"), ""
+	u = u.ResolveReference(&url.URL{Path: "debug_token"})
+	u.RawQuery = netx.Params("input_token", accessToken, "access_token", p.cfg.ClientID+"|"+p.cfg.ClientSecret).String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return "", err
 	}
@@ -116,8 +122,7 @@ func facebookProfile(ctx context.Context, p *provider, t *oauth.Tokens, extraFie
 		return &oauth.Profile{Name: raw.str("name"), Email: raw.str("email"), Image: raw.str("picture"), Raw: raw}, nil
 	}
 	fields := append([]string{"id", "name", "email", "picture"}, extraFields...)
-	query := netx.Params("fields", strings.Join(fields, ","))
-	req, err := bearer(ctx, p.endpoints.UserInfoURL+"?"+query.String(), t)
+	req, err := p.userInfoRequest(ctx, t, netx.Params("fields", strings.Join(fields, ",")))
 	if err != nil {
 		return nil, err
 	}

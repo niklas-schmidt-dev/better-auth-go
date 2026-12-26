@@ -37,7 +37,11 @@ func (c *Confirmation) TokenType() string { return c.tokenType() }
 
 type UsedAssertion = usedAssertion
 
+func (f *flow) Query() string { return f.query.String() }
+
 func (f *flow) IssuedAt() time.Time { return f.issuedAt }
+
+func (f *flow) PostLogin() string { return f.postLogin }
 
 func (f *flow) SignedInSince(s *betterauth.Session) bool { return f.signedInSince(s) }
 
@@ -54,4 +58,10 @@ func (p *Plugin) CheckConsent(ctx context.Context, c *Client, userID, reference 
 	return p.checkConsent(ctx, c, approved{userID: userID, reference: reference, scopes: scopes})
 }
 
-func (p *Plugin) RevokeConsent(ctx context.Context, c *Consent) error { return p.revokeConsent(ctx, c) }
+func (p *Plugin) RevokeUser(ctx context.Context, userID string) error {
+	return p.revokeUser(ctx, userID)
+}
+
+func (p *Plugin) RevokeConsent(ctx context.Context, c *Consent) error {
+	return p.endConsent(ctx, c, func(context.Context) error { return nil })
+}

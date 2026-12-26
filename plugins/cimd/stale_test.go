@@ -167,6 +167,20 @@ func TestStandInLimits(t *testing.T) {
 		e.web.set(clientID, status(503))
 		e.refused(t, clientID, http503)
 	})
+	inTime(t, "refused by the policy during an outage", func(t *testing.T) {
+		allowed := true
+		e := start(t, func(c *cimd.Config) {
+			staleFor(time.Hour)(c)
+			c.AllowDocument = func(context.Context, string) (bool, error) { return allowed, nil }
+		})
+		e.web.queue(clientID, named("Client"), status(503))
+		e.want(t, clientID)
+		e.want(t, clientID)
+		allowed = false
+		e.refused(t, clientID, "client_id URL is not permitted by the server's fetch policy")
+		allowed = true
+		e.refused(t, clientID, http503)
+	})
 	inTime(t, "one request per minute", func(t *testing.T) {
 		e := start(t, staleFor(time.Hour))
 		e.web.set(clientID, named("Client"))

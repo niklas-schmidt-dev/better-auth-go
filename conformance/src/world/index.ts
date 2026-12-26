@@ -25,6 +25,10 @@ export class World {
 	idp!: IdentityProvider;
 	/** A second, unrelated OpenID provider. */
 	otherIdp!: IdentityProvider;
+	/** One that takes only pushed authorization requests. */
+	pushIdp!: IdentityProvider;
+	/** One that binds tokens to DPoP keys and also takes pushed requests. */
+	boundIdp!: IdentityProvider;
 	stripe!: Stripe;
 	saml!: SAMLIdentityProvider;
 	/** TXT records by name. */
@@ -114,10 +118,11 @@ export class World {
 		this.handlers.clear();
 		this.idp = new IdentityProvider("idp.example.com", now);
 		this.otherIdp = new IdentityProvider("other-idp.example.com", now);
+		this.pushIdp = new IdentityProvider("push-idp.example.com", now, { push: "required" });
+		this.boundIdp = new IdentityProvider("bound-idp.example.com", now, { push: "offered", bound: true });
 		this.stripe = new Stripe(now);
 		this.saml = new SAMLIdentityProvider(now);
-		this.on(this.idp.host, this.idp.handle);
-		this.on(this.otherIdp.host, this.otherIdp.handle);
+		for (const idp of [this.idp, this.otherIdp, this.pushIdp, this.boundIdp]) this.on(idp.host, idp.handle);
 		this.on("api.stripe.com", this.stripe.handle);
 		this.on("api.pwnedpasswords.com", pwnedPasswords);
 		for (const [host, handler] of captcha) this.on(host, handler);

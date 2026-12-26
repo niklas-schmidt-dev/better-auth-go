@@ -191,7 +191,7 @@ scenario("cimd", "a server with problems", async (t) => {
 	const answers = publish(t);
 	const id = `${origin}/client.json`;
 	const good = { json: documentOf(id) };
-	const open = (label: string) => browser.open(authorizePath(id), { label });
+	const open = (label: string) => browser.open(authorizePath(id, { state: label }), { label });
 	const answer = async (label: string, value: WorldResponse) => {
 		answers.set(id, value);
 		return open(label);

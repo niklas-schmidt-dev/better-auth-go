@@ -127,6 +127,7 @@ func TestSAMLResponses(t *testing.T) {
 		}
 	}
 	const invalid = "Invalid SAML response"
+	const missing = "Unable to extract user ID or email from SAML response. Map an email attribute, or create a placeholder with `mapProfileToUser`."
 	for name, c := range map[string]struct {
 		config            sso.SAMLOptions
 		saml              object
@@ -171,7 +172,13 @@ func TestSAMLResponses(t *testing.T) {
 		"SHA-1":                         {change: func(a *samltest.Answer) { a.SignWith.SHA1 = true }},
 		"SHA-1, but refused":            {config: sso.SAMLOptions{Algorithms: sso.AlgorithmPolicy{Deprecated: sso.RejectDeprecated}}, change: func(a *samltest.Answer) { a.SignWith.SHA1 = true }, code: "saml_deprecated_algorithm", description: "SAML response uses deprecated signature algorithm: " + samltest.RSASHA1 + ". Please configure your IdP to use SHA-256 or stronger."},
 		"SHA-256 when SHA-1 is refused": {config: sso.SAMLOptions{Algorithms: sso.AlgorithmPolicy{Deprecated: sso.RejectDeprecated}}},
-		"no user":                       {change: func(a *samltest.Answer) { a.Edit = replace("ada@example.com", "") }, code: "saml_error", description: "Unable to extract user ID or email from SAML response"},
+		"no user":                       {change: func(a *samltest.Answer) { a.Edit = replace("ada@example.com", "") }, code: "missing_user_info", description: missing},
+		"no name for the user": {change: func(a *samltest.Answer) {
+			a.Edit = func(xml string) string {
+				from, to := strings.Index(xml, "<saml:NameID"), strings.Index(xml, "</saml:NameID>")
+				return xml[:from] + strings.TrimPrefix(xml[to:], "</saml:NameID>")
+			}
+		}, code: "missing_user_info", description: missing},
 		"two assertions": {change: func(a *samltest.Answer) {
 			a.Edit = func(xml string) string {
 				from, to := strings.Index(xml, "<saml:Assertion"), strings.Index(xml, "</samlp:Response>")

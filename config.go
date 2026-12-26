@@ -91,7 +91,10 @@ type Config struct {
 	// Trace observes requests, hooks and statements, for example to create
 	// OpenTelemetry spans.
 	Trace TraceFunc
-	// HTTPClient sends all outgoing requests that have no client of their own.
+	// HTTPClient sends all outgoing requests that have no client of their own. Some
+	// go to URLs that strangers have chosen, see [Auth.PublicClient]. That only
+	// checked addresses are connected to is certain if the Transport is an
+	// *http.Transport without a proxy, and not one that wraps it.
 	HTTPClient *http.Client
 	// LookupHost returns the addresses of a host before the server connects to it
 	// on behalf of somebody else, see [Auth.PublicClient]. The default is that of

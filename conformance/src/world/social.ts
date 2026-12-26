@@ -87,7 +87,7 @@ export const networks: Record<string, Network> = {
 		token: "api-m.paypal.com/v1/oauth2/token",
 		profile: { "api-m.paypal.com/v1/identity/oauth2/userinfo": (c) => ({ ...standard(c), user_id: c.sub, payer_id: "PAYER", verified_account: true }) },
 	},
-	polar: { token: "api.polar.sh/v1/oauth2/token", profile: { "api.polar.sh/v1/oauth2/userinfo": (c) => ({ id: c.sub, sub: c.sub, email: c.email, username: c.preferred_username, public_name: c.name, avatar_url: c.picture, email_verified: c.email_verified, profiles: [] }) } },
+	polar: { token: "api.polar.sh/v1/oauth2/token", profile: { "api.polar.sh/v1/oauth2/userinfo": (c) => ({ sub: c.sub, name: c.name, email: c.email, email_verified: c.email_verified }) } },
 	railway: { token: "backboard.railway.com/oauth/token", profile: { "backboard.railway.com/oauth/me": standard } },
 	reddit: { token: "www.reddit.com/api/v1/access_token", profile: { "oauth.reddit.com/api/v1/me": (c) => ({ id: "t2abc", name: c.preferred_username, icon_img: `${c.picture}?width=256`, has_verified_email: c.email_verified, oauth_client_id: "reddit-id", verified: true }) } },
 	roblox: { token: "apis.roblox.com/oauth/v1/token", profile: { "apis.roblox.com/oauth/v1/userinfo": (c) => ({ sub: c.sub, name: c.name, nickname: c.name, preferred_username: c.preferred_username, created_at: 1_600_000_000, profile: "https://www.roblox.com/users/1/profile", picture: c.picture }) } },

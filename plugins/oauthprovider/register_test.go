@@ -3,6 +3,7 @@ package oauthprovider_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -579,7 +580,10 @@ func TestAllowHTTPRedirect(t *testing.T) {
 	e := start(t, func(c *config) {
 		opened(c)
 		c.AllowHTTPRedirect = func(_ context.Context, u *netURL) (bool, error) {
-			return u.Hostname == "rp.internal.example.com" || u.Hostname == "localhost", nil
+			if u.Hostname == "broken.example.com" {
+				return true, errors.New("policy unavailable")
+			}
+			return slices.Contains([]string{"rp.internal.example.com", "localhost", "127.0.0.1"}, u.Hostname), nil
 		}
 	})
 	strict := start(t, opened)
@@ -587,7 +591,7 @@ func TestAllowHTTPRedirect(t *testing.T) {
 		return object{"redirect_uris": []string{uri}, "application_type": appType, "token_endpoint_auth_method": "none"}
 	}
 	wantError(t, strict.register(t, nil, in(private, "web")), 400, "invalid_redirect_uri", "")
-	for uri, ok := range map[string]bool{private: true, "http://localhost:3000/callback": true, "http://other.example.com/callback": false, "http://127.0.0.1/callback": false} {
+	for uri, ok := range map[string]bool{private: true, "http://localhost:3000/callback": true, "http://other.example.com/callback": false, "http://broken.example.com/callback": false} {
 		r := e.register(t, nil, in(uri, "web"))
 		if !ok {
 			wantError(t, r, 400, "invalid_redirect_uri", "")
@@ -598,7 +602,9 @@ func TestAllowHTTPRedirect(t *testing.T) {
 		e.grant(t, &c, params{"redirect_uri": uri})
 	}
 	// The exact names of the loopback interface stay the only ones for apps.
-	wantError(t, e.register(t, nil, in("http://localhost./callback", "native")), 400, "invalid_redirect_uri", "")
+	for _, uri := range []string{"http://localhost./callback", "http://127.1/callback", "http://0x7f.0.0.1/callback"} {
+		wantError(t, e.register(t, nil, in(uri, "native")), 400, "invalid_redirect_uri", "")
+	}
 	e.register(t, nil, in(private, "native")).Want(t, 201)
 
 	t.Run("ports have to match", func(t *testing.T) {

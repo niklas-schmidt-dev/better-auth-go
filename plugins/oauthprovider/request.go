@@ -172,7 +172,12 @@ func (q *AuthorizationRequest) scopes() ([]string, bool) {
 	if q.Scope == nil {
 		return nil, false
 	}
-	return slices.DeleteFunc(strings.Split(*q.Scope, " "), func(s string) bool { return s == "" }), true
+	return scopeList(*q.Scope), true
+}
+
+// scopeList splits a scope parameter. It never returns nil.
+func scopeList(s string) []string {
+	return slices.DeleteFunc(strings.Split(s, " "), func(s string) bool { return s == "" })
 }
 
 // params returns the request as query parameters.
@@ -249,11 +254,14 @@ type CodeGrant struct {
 type codeGrantJSON struct {
 	Type        string         `json:"type"`
 	Query       jsontext.Value `json:"query"`
-	SessionID   string         `json:"sessionId"`
 	UserID      string         `json:"userId"`
+	SessionID   string         `json:"sessionId"`
 	ReferenceID *string        `json:"referenceId,omitzero"`
 	AuthTime    *float64       `json:"authTime,omitzero"`
+	ACR         *string        `json:"acr,omitzero"`
+	AMR         []string       `json:"amr,omitzero"`
 	Resource    *[]string      `json:"resource,omitzero"`
+	ServerData  map[string]any `json:"serverContext,omitzero"`
 }
 
 func (g *CodeGrant) encode() (string, error) {
@@ -266,8 +274,9 @@ func (g *CodeGrant) encode() (string, error) {
 		resources = []string{}
 	}
 	b, err := jsonx.Marshal(codeGrantJSON{
-		Type: "authorization_code", Query: query, SessionID: g.SessionID, UserID: g.UserID,
-		ReferenceID: ptr(g.ReferenceID), AuthTime: &authTime, Resource: &resources,
+		Type: "authorization_code", Query: query, UserID: g.UserID, SessionID: g.SessionID,
+		ReferenceID: ptr(g.ReferenceID), AuthTime: &authTime, ACR: ptr(g.AuthContext.ACR), AMR: g.AuthContext.AMR,
+		Resource: &resources, ServerData: g.ServerData,
 	})
 	return string(b), err
 }
@@ -287,7 +296,10 @@ func decodeGrant(value string) (*CodeGrant, error) {
 	if err != nil || request.Claims != nil && parseClaims(request.Claims) == nil {
 		return nil, errMalformedGrant
 	}
-	g := &CodeGrant{Request: *request, UserID: v.UserID, SessionID: v.SessionID, ReferenceID: text(v.ReferenceID)}
+	g := &CodeGrant{
+		Request: *request, UserID: v.UserID, SessionID: v.SessionID, ReferenceID: text(v.ReferenceID),
+		AuthContext: AuthContext{ACR: text(v.ACR), AMR: v.AMR}, ServerData: v.ServerData,
+	}
 	if v.AuthTime != nil {
 		g.AuthTime = int64(*v.AuthTime)
 	}

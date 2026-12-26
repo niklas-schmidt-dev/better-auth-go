@@ -127,12 +127,8 @@ func (p *Plugin) registrationOptions(ctx context.Context, r *betterauth.Request,
 	if in.Attachment != "" {
 		selection.Attachment = in.Attachment
 	}
-	algorithms := c.Algorithms
-	if algorithms == nil {
-		algorithms = offered
-	}
-	params := make([]CredentialParameter, len(algorithms))
-	for i, a := range algorithms {
+	params := make([]CredentialParameter, len(c.Algorithms))
+	for i, a := range c.Algorithms {
 		params[i] = CredentialParameter{Algorithm: a, Type: publicKey}
 	}
 	name, displayName := in.Name, user.DisplayName

@@ -11,7 +11,6 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
-	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -73,53 +72,44 @@ func bareToken(s string) string {
 	return s
 }
 
-func (in *TokenActionInput) hinted(kind TokenKind) bool { return text(in.Hint) == string(kind) }
-
 func (p *Plugin) introspect(ctx context.Context, r *betterauth.Request, in *TokenActionInput) (Introspection, error) {
 	client, token, err := p.tokenClient(ctx, r, in, pathIntrospect, false)
 	if err != nil {
 		return nil, err
 	}
-	info, err := p.introspectToken(ctx, r, in, client, token)
-	if isAnswer(err) {
-		return inactive, nil
-	}
-	if err != nil {
+	info, err := p.introspectToken(ctx, r, client, token, TokenKind(text(in.Hint)))
+	if err != nil && !isAnswer(err) {
 		p.Auth().Logger().ErrorContext(ctx, "OAuth introspection failed", "error", err)
-		return nil, bare(http.StatusInternalServerError)
+		err = bare(http.StatusInternalServerError)
 	}
-	if info == nil {
-		return inactive, nil
-	}
-	return info, nil
+	return info, err
 }
 
-// introspectToken returns nil for an unknown token.
-func (p *Plugin) introspectToken(ctx context.Context, r *betterauth.Request, in *TokenActionInput, client *Client, token string) (Introspection, error) {
-	if !in.hinted(KindRefreshToken) {
-		found, err := p.accessToken(ctx, r, token, client.ClientID)
+func (p *Plugin) introspectToken(ctx context.Context, r *betterauth.Request, client *Client, token string, hint TokenKind) (Introspection, error) {
+	t, err := p.findToken(ctx, r, token, hint)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil {
+		return inactive, nil
+	}
+	if t.refresh != nil {
+		info, err := p.introspectRefreshToken(ctx, r, t.refresh, client.ClientID)
 		if err != nil {
 			return nil, err
 		}
-		if found != nil {
-			return p.withSubject(ctx, found.claims, client)
-		}
-		if in.hinted(KindAccessToken) {
-			return nil, nil
-		}
+		return p.presentToken(ctx, info, client)
 	}
-	plain, err := p.decodeRefreshToken(ctx, token)
-	if isAnswer(err) {
-		return nil, nil
-	}
+	found, err := p.checkAccessToken(ctx, r, t, client.ClientID)
 	if err != nil {
 		return nil, err
 	}
-	t, err := p.findRefreshToken(ctx, plain)
-	if t == nil || err != nil {
-		return nil, err
-	}
-	if t.ClientID != client.ClientID || t.RevokedAt != nil || t.ExpiresAt.Before(time.Now()) {
+	return p.presentToken(ctx, found.claims, client)
+}
+
+// introspectRefreshToken answers only the client that the token belongs to.
+func (p *Plugin) introspectRefreshToken(ctx context.Context, r *betterauth.Request, t *RefreshToken, askingClient string) (Introspection, error) {
+	if t.ClientID != askingClient || t.RevokedAt != nil || t.ExpiresAt.Before(time.Now()) {
 		return inactive, nil
 	}
 	sessionID, ended, err := p.refreshSession(ctx, t)
@@ -130,21 +120,23 @@ func (p *Plugin) introspectToken(ctx context.Context, r *betterauth.Request, in 
 		return inactive, nil
 	}
 	info := Introspection{
-		"active": true, "client_id": client.ClientID, "iss": p.configuredIssuer(r), "exp": t.ExpiresAt.Unix(), "iat": t.CreatedAt.Unix(),
+		"active": true, "client_id": t.ClientID, "iss": p.issuer(r), "exp": t.ExpiresAt.Unix(), "iat": t.CreatedAt.Unix(),
 		"scope": strings.Join(t.Scopes, " "), "token_type": t.Confirmation.tokenType(),
 	}
 	if sessionID != "" {
 		info["sid"] = sessionID
 	}
+	if text(t.ReferenceID) != "" {
+		info["reference_id"] = *t.ReferenceID
+	}
 	if t.Confirmation != nil {
 		info["cnf"] = t.Confirmation
 	}
-	if user, err := p.user(ctx, t.UserID); err != nil {
-		return nil, err
-	} else if user != nil {
+	user, err := p.user(ctx, t.UserID)
+	if user != nil {
 		info["sub"] = user.ID
 	}
-	return p.withSubject(ctx, info, client)
+	return info, err
 }
 
 // user returns nil for a user that no longer exists.
@@ -156,73 +148,93 @@ func (p *Plugin) user(ctx context.Context, id string) (*betterauth.User, error) 
 	return u, err
 }
 
-// withSubject replaces the user id by the pairwise subject of the client that
-// the token was issued to. It runs at the end, since the server itself needs the
-// id.
-func (p *Plugin) withSubject(ctx context.Context, info Introspection, asking *Client) (Introspection, error) {
-	userID, issuedTo := info.Text("sub"), info.Text("client_id")
-	if !info.Active() || userID == "" || issuedTo == "" || userID == issuedTo { // a client is no user
+// presentToken shows persons as the client that the token was issued to knows them, and
+// not as the one that asks: two clients must not learn that they have the same user. It
+// comes at the end, since the server itself needs the ids.
+func (p *Plugin) presentToken(ctx context.Context, info Introspection, asking *Client) (Introspection, error) {
+	issuedTo := info.Text("client_id")
+	if !info.Active() || info.Text("sub") == "" || issuedTo == "" {
 		return info, nil
 	}
 	client := asking
-	if issuedTo != asking.ClientID {
+	if asking == nil || issuedTo != asking.ClientID {
 		var err error
-		if client, err = p.Client(ctx, issuedTo); err != nil || client == nil {
-			return info, err
+		if client, err = p.Client(ctx, issuedTo); err != nil {
+			return nil, err
+		}
+		if client == nil {
+			return inactive, nil
 		}
 	}
-	subject, err := p.subject(userID, client)
+	return p.present(info, client)
+}
+
+// foundToken is an access token with what is known about it. Its claims have the ids of
+// users.
+type foundToken struct {
+	claims Introspection
+	// requested are the claims for the UserInfo endpoint. They are no claims of the
+	// token.
+	requested []string
+	grantID   string
+}
+
+func inactiveToken() *foundToken { return &foundToken{claims: maps.Clone(inactive)} }
+
+// accessToken looks up an access token, which is inactive if there is none.
+func (p *Plugin) accessToken(ctx context.Context, r *betterauth.Request, token, askingClient string) (*foundToken, error) {
+	t, err := p.findAccessToken(ctx, r, token)
 	if err != nil {
 		return nil, err
 	}
-	info = maps.Clone(info)
-	info["sub"] = subject
-	return info, nil
+	if t == nil {
+		return inactiveToken(), nil
+	}
+	return p.checkAccessToken(ctx, r, t, askingClient)
 }
 
-// foundToken is an access token that exists. The requested claims are for the
-// UserInfo endpoint only.
-type foundToken struct {
-	claims    Introspection
-	requested []string
-}
-
-// accessToken looks up a JWT or opaque access token. It returns nil if there is
-// none, and an inactive one if the asking client must not learn about it: that is
-// allowed for the client it was issued to and for those that serve one of its
-// resources (RFC 7662 §4). An empty id stands for the server itself.
-func (p *Plugin) accessToken(ctx context.Context, r *betterauth.Request, token, askingClient string) (*foundToken, error) {
-	claims, err := p.jwtAccessToken(ctx, r, token)
-	switch {
-	case errors.Is(err, errNotJWT):
-		return p.opaqueAccessToken(ctx, r, token, askingClient)
-	case err != nil:
-		return nil, err
-	case claims == nil:
-		return &foundToken{claims: inactive}, nil
+// checkAccessToken checks everything that verifying or finding the token has not. A
+// token is also inactive if the asking client must not learn about it: that is allowed
+// for the client it was issued to and for those that serve one of its resources
+// (RFC 7662 §4). An empty id stands for the server itself.
+func (p *Plugin) checkAccessToken(ctx context.Context, r *betterauth.Request, t *ownToken, askingClient string) (*foundToken, error) {
+	if t.opaque != nil {
+		return p.checkOpaqueToken(ctx, r, t.opaque, askingClient)
+	}
+	claims := t.jwt
+	// All of them have to exist, or the URL of the UserInfo endpoint, which is
+	// always there, would hide that the resource was deleted.
+	userInfo := p.userInfoURL(r)
+	audience := audienceOf(claims["aud"])
+	if ok, err := p.audienceExists(ctx, audience, userInfo); !ok || err != nil {
+		return inactiveToken(), err
 	}
 	issuedTo := claims.Text("azp")
-	if issuedTo == "" { // a token of the jwt plugin, not of this one
-		return &foundToken{claims: inactive}, nil
-	}
 	client, err := p.Client(ctx, issuedTo)
 	if err != nil {
 		return nil, err
 	}
-	audience := slices.DeleteFunc(audienceOf(claims["aud"]), func(s string) bool { return s == p.userInfoURL(r) })
-	if ok, err := p.mayIntrospect(ctx, client, askingClient, audience); !ok || err != nil {
-		return &foundToken{claims: inactive}, err
+	resources := slices.DeleteFunc(slices.Clone(audience), func(s string) bool { return s == userInfo })
+	if ok, err := p.mayIntrospect(ctx, client, askingClient, resources); !ok || err != nil {
+		return inactiveToken(), err
 	}
 	if sid := claims.Text("sid"); sid != "" {
 		if live, err := p.liveSession(ctx, sid); live == "" || err != nil {
-			return &foundToken{claims: inactive}, err
+			return inactiveToken(), err
 		}
+	}
+	if !p.restoreUsers(claims) {
+		return inactiveToken(), nil
 	}
 	claims["client_id"], claims["active"], claims["token_type"] = issuedTo, true, oauth.SchemeBearer
 	if oauth.ConfirmationThumbprint(claims["cnf"]) != "" {
 		claims["token_type"] = oauth.SchemeDPoP
 	}
-	return &foundToken{claims: claims}, nil
+	found := &foundToken{claims: claims}
+	if p.config.RevocableJWTs {
+		found.grantID = claims.Text("grant_id")
+	}
+	return found, nil
 }
 
 func (p *Plugin) mayIntrospect(ctx context.Context, client *Client, askingClient string, resources []string) (bool, error) {
@@ -235,88 +247,50 @@ func (p *Plugin) mayIntrospect(ctx context.Context, client *Client, askingClient
 	return p.linkedToAny(ctx, askingClient, resources)
 }
 
-var errNotJWT = errors.New("oauthprovider: not a JWT access token of this server")
-
-// jwtAccessToken verifies a JWT access token. It returns nil without an error for
-// one that is no longer valid, and errNotJWT for anything that may be an opaque
-// token.
-func (p *Plugin) jwtAccessToken(ctx context.Context, r *betterauth.Request, token string) (Introspection, error) {
-	if p.config.OpaqueTokens {
-		return nil, errNotJWT
+// grant returns the id of the grant. It is stored only with a refresh token; otherwise
+// it follows from the code, as when the token was issued.
+func (t *AccessToken) grant() string {
+	if t.GrantID == nil && text(t.CodeID) != "" {
+		return codeGrantID(*t.CodeID)
 	}
-	t, err := jose.Verify[map[string]any](ctx, token, p.jwt.PublishedKeys(), jose.Expect{Issuers: []string{p.configuredIssuer(r)}})
-	switch {
-	case errors.Is(err, jose.ErrExpired):
-		return nil, nil
-	case err != nil && isInvalidJWT(err):
-		return nil, errNotJWT
-	case err != nil:
-		return nil, err
-	}
-	// All of them have to exist, or the URL of the UserInfo endpoint, which is
-	// always there, would hide that the resource was deleted.
-	ok, err := p.audienceExists(ctx, audienceOf(t.Claims["aud"]), p.userInfoURL(r))
-	if !ok || err != nil {
-		return nil, err
-	}
-	return t.Claims, nil
+	return text(t.GrantID)
 }
 
-func (p *Plugin) findOpaqueToken(ctx context.Context, token string) (*AccessToken, error) {
-	plain, ok := strings.CutPrefix(token, p.config.Prefix.AccessToken)
-	if !ok {
-		return nil, nil
-	}
-	stored, err := p.StoredToken(ctx, Token{KindAccessToken, plain})
-	if err != nil {
-		return nil, err
-	}
-	t, err := p.Auth().DB().First[AccessToken](ctx, db.Eq("token", stored))
-	if errors.Is(err, db.ErrNotFound) {
-		return nil, nil
-	}
-	return t, err
-}
-
-func (p *Plugin) opaqueAccessToken(ctx context.Context, r *betterauth.Request, token, askingClient string) (*foundToken, error) {
-	t, err := p.findOpaqueToken(ctx, token)
-	if t == nil || err != nil {
-		return nil, err
-	}
-	dead := &foundToken{claims: inactive}
+func (p *Plugin) checkOpaqueToken(ctx context.Context, r *betterauth.Request, t *AccessToken, askingClient string) (*foundToken, error) {
 	if t.ExpiresAt.Before(time.Now()) || t.RevokedAt != nil {
-		return dead, nil
+		return inactiveToken(), nil
 	}
 	client, err := p.Client(ctx, t.ClientID)
 	if err != nil {
 		return nil, err
 	}
 	if ok, err := p.mayIntrospect(ctx, client, askingClient, t.Resources); !ok || err != nil {
-		return dead, err
+		return inactiveToken(), err
 	}
 	// A session that was deleted leaves NULL here; its tokens are marked as
 	// revoked, see sessionEnded.
 	sessionID := text(t.SessionID)
 	if sessionID != "" {
 		if live, err := p.liveSession(ctx, sessionID); live == "" || err != nil {
-			return dead, err
+			return inactiveToken(), err
+		}
+	}
+	in := ClaimsInput{Client: client, Scopes: t.Scopes, Resources: t.Resources, ReferenceID: text(t.ReferenceID), GrantID: t.grant()}
+	if t.UserID != nil {
+		// Without a subject the token would look like one of the client itself.
+		if in.User, err = p.user(ctx, *t.UserID); in.User == nil || err != nil {
+			return inactiveToken(), err
 		}
 	}
 	userInfo := p.userInfoURL(r)
 	if ok, err := p.audienceExists(ctx, t.Resources, userInfo); !ok || err != nil {
-		return dead, err
+		return inactiveToken(), err
 	}
 	resourceClaims, err := p.resourceClaims(ctx, t.Resources)
 	if err != nil {
 		return nil, err
 	}
-	in := ClaimsInput{Client: client, Scopes: t.Scopes, Resources: t.Resources, ReferenceID: text(t.ReferenceID)}
-	if t.UserID != nil {
-		if in.User, err = p.user(ctx, *t.UserID); err != nil {
-			return nil, err
-		}
-	}
-	custom, err := p.accessTokenClaims(ctx, in, nil, resourceClaims)
+	custom, err := p.accessTokenClaims(ctx, in, t.Claims, resourceClaims)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +298,7 @@ func (p *Plugin) opaqueAccessToken(ctx context.Context, r *betterauth.Request, t
 	for _, name := range []string{"sid", "azp", "active", "token_type"} {
 		delete(claims, name)
 	}
-	claims["active"], claims["iss"] = true, p.configuredIssuer(r)
+	claims["active"], claims["iss"] = true, p.issuer(r)
 	claims["client_id"], claims["azp"] = t.ClientID, t.ClientID
 	claims["exp"], claims["iat"] = t.ExpiresAt.Unix(), t.CreatedAt.Unix()
 	claims["scope"], claims["token_type"] = strings.Join(t.Scopes, " "), t.Confirmation.tokenType()
@@ -341,13 +315,16 @@ func (p *Plugin) opaqueAccessToken(ctx context.Context, r *betterauth.Request, t
 	if sessionID != "" {
 		claims["sid"] = sessionID
 	}
-	if t.Confirmation != nil {
-		claims["cnf"] = map[string]any{"jkt": t.Confirmation.Thumbprint}
-		if t.Confirmation.Certificate != "" {
-			claims["cnf"] = map[string]any{"x5t#S256": t.Confirmation.Certificate}
-		}
+	if in.ReferenceID != "" {
+		claims["reference_id"] = in.ReferenceID
 	}
-	return &foundToken{claims: claims, requested: t.UserInfo}, nil
+	if t.Actor != nil {
+		claims["act"] = asObject(t.Actor)
+	}
+	if t.Confirmation != nil {
+		claims["cnf"] = asObject(t.Confirmation)
+	}
+	return &foundToken{claims: claims, requested: t.UserInfo, grantID: in.GrantID}, nil
 }
 
 const invalidAccessToken = "Invalid access token"
@@ -359,14 +336,12 @@ func invalidTokenError() *betterauth.Error {
 
 // IntrospectAccessToken returns what is known about an access token of this
 // server. If clientID is not empty, a token the client must not know about is
-// inactive. An unknown token is an error with status 401.
+// inactive, as an unknown one is. "sub" is the id of the user, also where the client
+// knows the user by another one.
 func (p *Plugin) IntrospectAccessToken(ctx context.Context, r *betterauth.Request, token, clientID string) (Introspection, error) {
 	found, err := p.accessToken(ctx, r, token, clientID)
 	if err != nil {
 		return nil, err
-	}
-	if found == nil {
-		return nil, invalidTokenError()
 	}
 	return found.claims, nil
 }
@@ -374,20 +349,56 @@ func (p *Plugin) IntrospectAccessToken(ctx context.Context, r *betterauth.Reques
 // RequireAccessToken returns the claims of an access token, or an error with
 // status 401 and a challenge if it is not active. "sub" is the id of the user.
 //
-// It checks the token, not the request: a token with a cnf claim also needs the
-// check of oauth.DPoPPolicy.EnforceBinding.
+// It checks the token, not the request, and therefore refuses one that is bound to a
+// key. [Plugin.VerifyRequest] accepts those.
 func (p *Plugin) RequireAccessToken(ctx context.Context, r *betterauth.Request, token string) (Introspection, error) {
-	found, err := p.requireAccessToken(ctx, r, token)
-	if err != nil {
+	found, err := p.accessToken(ctx, r, token, "")
+	switch {
+	case err != nil:
 		return nil, err
+	case !found.claims.Active():
+		return nil, invalidTokenError()
+	case oauth.ConfirmationThumbprint(found.claims["cnf"]) != "":
+		return nil, p.refused(r, &oauth.TokenError{
+			Status: http.StatusUnauthorized, Code: oauth.CodeInvalidToken, Description: "DPoP-bound access token requires verification of the whole request",
+		}, oauth.SchemeBearer, nil)
 	}
 	return found.claims, nil
 }
 
-func (p *Plugin) requireAccessToken(ctx context.Context, r *betterauth.Request, token string) (*foundToken, error) {
-	found, err := p.accessToken(ctx, r, token, "")
-	if err == nil && (found == nil || !found.claims.Active()) {
-		err = invalidTokenError()
+// Introspect returns what is known about an access token, for the Introspect of
+// oauth.AccessTokenConfig: an API in this process then sees at once that a token was
+// revoked, and accepts opaque ones. The server needs Config.BaseURL if ctx belongs to no
+// request to it.
+//
+// The subjects are those the token has, or for an opaque one those that its client
+// knows. Use [Plugin.IntrospectAccessToken] for the ids of users.
+func (p *Plugin) Introspect(ctx context.Context, token string) (map[string]any, error) {
+	r, _ := betterauth.RequestFrom(ctx)
+	t, err := p.findAccessToken(ctx, r, token)
+	if err != nil {
+		return nil, err
 	}
-	return found, err
+	if t == nil {
+		return maps.Clone(inactive), nil
+	}
+	carried := maps.Clone(t.jwt)
+	found, err := p.checkAccessToken(ctx, r, t, "")
+	if err != nil {
+		return nil, err
+	}
+	if !found.claims.Active() {
+		return maps.Clone(inactive), nil
+	}
+	if carried == nil {
+		claims, err := p.presentToken(ctx, found.claims, nil)
+		return asObject(claims), err // with the types of decoded JSON, like those of a JWT
+	}
+	for _, name := range subjectClaims {
+		delete(found.claims, name)
+		if v, ok := carried[name]; ok {
+			found.claims[name] = v
+		}
+	}
+	return found.claims, nil
 }

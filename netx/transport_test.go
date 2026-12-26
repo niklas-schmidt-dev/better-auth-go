@@ -104,6 +104,12 @@ func TestPublicTransport(t *testing.T) {
 	if _, err := fetch(t, tr, "http://unknown.example.com/"); !errors.Is(err, netx.ErrUnresolved) {
 		t.Errorf("error %v", err)
 	}
+	// Only somebody else could resolve the name.
+	direct := &netx.PublicTransport{Base: base, Lookup: zone, AllowUnresolved: true}
+	w.dialed = nil
+	if _, err := fetch(t, direct, "http://unknown.example.com/"); !errors.Is(err, netx.ErrUnresolved) || w.dialed != nil {
+		t.Errorf("error %v, dialed %q", err, w.dialed)
+	}
 }
 
 // TestPublicTransportRedirect is about a client that follows redirects.
@@ -159,6 +165,16 @@ func TestPublicTransportOthers(t *testing.T) {
 			if _, err := fetch(t, tr, "http://a.example.com/"); err != nil || sent() != "a.example.com" {
 				t.Errorf("error %v, sent to %q", err, sent())
 			}
+			if _, err := fetch(t, tr, "http://unknown.example.com/"); !errors.Is(err, netx.ErrUnresolved) || sent() != "a.example.com" {
+				t.Errorf("error %v, sent to %q", err, sent())
+			}
+			tr = &netx.PublicTransport{Base: base, Lookup: zone, AllowUnresolved: true}
+			if _, err := fetch(t, tr, "http://internal.example.com/"); err == nil || sent() != "a.example.com" {
+				t.Errorf("error %v, sent to %q", err, sent())
+			}
+			if _, err := fetch(t, tr, "http://unknown.example.com/"); err != nil || sent() != "unknown.example.com" {
+				t.Errorf("error %v, sent to %q", err, sent())
+			}
 		})
 	}
 	t.Run("TLS dialer", func(t *testing.T) {
@@ -176,6 +192,26 @@ func TestPublicTransportOthers(t *testing.T) {
 			t.Errorf("error %v, dialed %q", err, w.dialed)
 		}
 	})
+}
+
+// TestPublicTransportOldDialers covers the fields that http.Transport had before those with
+// a context, and still uses.
+func TestPublicTransportOldDialers(t *testing.T) {
+	t.Parallel()
+	w, failed, dialed := newWire(t, echoHost), errors.New("no TLS"), ""
+	base := &http.Transport{DisableKeepAlives: true}
+	//lint:ignore SA1019 this is about the old fields
+	base.Dial = func(network, address string) (net.Conn, error) { return w.dial(context.Background(), network, address) }
+	//lint:ignore SA1019 this is about the old fields
+	base.DialTLS = func(_, address string) (net.Conn, error) { dialed = address; return nil, failed }
+	tr := &netx.PublicTransport{Base: base, Lookup: zone}
+	if body, err := fetch(t, tr, "http://a.example.com/"); body != "a.example.com" || !slices.Equal(w.dialed, []string{public4 + ":80"}) {
+		t.Errorf("body %q, error %v, dialed %q", body, err, w.dialed)
+	}
+	// Somebody else makes this connection, by name.
+	if _, err := fetch(t, &netx.PublicTransport{Base: base, Lookup: zone, AllowUnresolved: true}, "https://unknown.example.com/"); !errors.Is(err, failed) || dialed != "unknown.example.com:443" {
+		t.Errorf("error %v, dialed %q", err, dialed)
+	}
 }
 
 func TestPublicTransportLimits(t *testing.T) {

@@ -27,6 +27,7 @@ const (
 	codeUnsupportedTokenType = "unsupported_token_type"
 	codeAccessDenied         = "access_denied"
 	codeServerError          = "server_error"
+	codeUnavailable          = "temporarily_unavailable"
 	codeNotFound             = "not_found"
 )
 
@@ -88,8 +89,8 @@ type fieldCodes struct {
 	other  string // invalid_request by default
 }
 
-// fieldCode distinguishes a member that is missing from one with a value that is
-// not supported. Empty codes fall back to fieldCodes.other. any applies to every
+// fieldCode distinguishes a member that is missing from one of the right type whose
+// value is not accepted. Empty codes fall back to fieldCodes.other. any applies to every
 // problem.
 type fieldCode struct{ missing, unsupported, any string }
 
@@ -108,7 +109,7 @@ func (c fieldCodes) translate(invalid *bind.Error) (code, description string) {
 		code = mapping.any
 	case issue.Missing():
 		code = mapping.missing
-	case issue.Code == bind.CodeInvalidValue:
+	case issue.Code == bind.CodeInvalidValue || issue.Code == bind.CodeCustom:
 		code = mapping.unsupported
 	}
 	if code == "" {
@@ -139,8 +140,8 @@ func describe(issue *bind.Issue) string {
 }
 
 // answer is a Spec.OnInvalid.
-func (c fieldCodes) answer(_ context.Context, _ *betterauth.Request, invalid *bind.Error) error {
-	return badRequest(c.translate(invalid))
+func (c fieldCodes) answer(_ context.Context, r *betterauth.Request, invalid *bind.Error) error {
+	return uncached(r, badRequest(c.translate(invalid)))
 }
 
 func invalidField(field, message string) error { return bind.Invalid(message, field) }

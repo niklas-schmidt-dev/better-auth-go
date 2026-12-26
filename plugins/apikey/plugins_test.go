@@ -1,6 +1,7 @@
 package apikey_test
 
 import (
+	"context"
 	"encoding/base32"
 	"net/url"
 	"testing"
@@ -13,24 +14,14 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/twofactor"
 )
 
-// Endpoints of other plugins take a key instead of a session. They must neither
-// answer with session cookies nor replace the user's sessions.
+// Endpoints of other plugins take a key instead of a session, but do not answer with
+// session cookies. Those that change how the user signs in do not take it.
 func TestSessionOnOtherPlugins(t *testing.T) {
 	t.Parallel()
 	var (
 		sms     betterauthtest.Recorder[phonenumber.Message]
 		mails   betterauthtest.Recorder[emailotp.Mail]
-		factors = twofactor.New(twofactor.Config{})
-		tokens  = func(s *site) (list []string) {
-			sessions, err := s.Sessions.AllByUser(t.Context(), s.userID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, v := range sessions {
-				list = append(list, v.Token)
-			}
-			return list
-		}
+		factors = twofactor.New(twofactor.Config{OTP: twofactor.OTP{Send: func(context.Context, twofactor.Message) error { return nil }}})
 	)
 	s := newSite(t, apikey.Config{EnableSessions: true, RateLimit: betterauth.RateLimitRule{Max: -1}}, func(c *betterauth.Config) {
 		c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true}
@@ -47,29 +38,32 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 		}
 		return u
 	}
-	quiet := func(r *betterauthtest.Reply) *betterauthtest.Reply {
+
+	sessions := func() int {
 		t.Helper()
-		if r.Want(t, 200); len(r.Cookies()) != 0 {
-			t.Errorf("cookies %v", r.Cookies())
+		list, err := s.Sessions.AllByUser(t.Context(), s.userID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return r
+		return len(list)
 	}
+	before := sessions()
 
 	s.Client().Post(t, "/email-otp/send-verification-otp", body{"email": betterauthtest.TestUser().Email, "type": "email-verification"}).Want(t, 200)
-	quiet(program.Post(t, "/email-otp/verify-email", body{"email": betterauthtest.TestUser().Email, "otp": mails.Last(t).Code}))
-	if !user().EmailVerified {
-		t.Error("the address is not verified")
+	r := program.Post(t, "/email-otp/verify-email", body{"email": betterauthtest.TestUser().Email, "otp": mails.Last(t).Code}).Want(t, 200)
+	if len(r.Cookies()) != 0 || !user().EmailVerified {
+		t.Errorf("cookies %v, user %+v", r.Cookies(), user())
 	}
 
 	s.Client().Post(t, "/phone-number/send-otp", body{"phoneNumber": "+15555550123"}).Want(t, 200)
-	program.Post(t, "/phone-number/verify", body{"phoneNumber": "+15555550123", "code": sms.Last(t).Code, "updatePhoneNumber": true}).Want(t, 200)
-	if n := user().Extra["phoneNumber"]; n != "+15555550123" {
+	program.Post(t, "/phone-number/verify", body{"phoneNumber": "+15555550123", "code": sms.Last(t).Code, "updatePhoneNumber": true}).WantError(t, 401, betterauth.ErrUserNotFound)
+	if n := user().Extra["phoneNumber"]; n != nil {
 		t.Errorf("phone number %v", n)
 	}
 
-	before := tokens(s)
 	password := body{"password": betterauthtest.TestUser().Password}
-	uri := program.Post(t, "/two-factor/enable", password).Want(t, 200).Decode[struct {
+	program.Post(t, "/two-factor/enable", password).Want(t, 401)
+	uri := s.user.Post(t, "/two-factor/enable", password).Want(t, 200).Decode[struct {
 		URI string `json:"totpURI"`
 	}](t).URI
 	u, err := url.Parse(uri)
@@ -84,17 +78,23 @@ func TestSessionOnOtherPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quiet(program.Post(t, "/two-factor/verify-totp", body{"code": code.Code}))
-	if user().Extra["twoFactorEnabled"] != true {
-		t.Error("the second factor is not on")
+	program.Post(t, "/two-factor/verify-totp", body{"code": code.Code}).WantError(t, 401, twofactor.ErrInvalidCookie)
+	program.Post(t, "/two-factor/send-otp", body{}).WantError(t, 401, twofactor.ErrInvalidCookie)
+	if user().Extra["twoFactorEnabled"] == true {
+		t.Error("the second factor is on")
 	}
-	if after := tokens(s); len(after) != len(before) || after[0] != before[0] {
-		t.Errorf("sessions %v, before %v", after, before)
-	}
-	codes := program.Post(t, "/two-factor/generate-backup-codes", password).Want(t, 200).Decode[struct {
+	s.user.Post(t, "/two-factor/verify-totp", body{"code": code.Code}).Want(t, 200)
+
+	program.Get(t, "/get-session").Want(t, 200)
+	program.Post(t, "/two-factor/generate-backup-codes", password).Want(t, 401)
+	program.Post(t, "/two-factor/disable", password).Want(t, 401)
+	codes := s.user.Post(t, "/two-factor/generate-backup-codes", password).Want(t, 200).Decode[struct {
 		Codes []string `json:"backupCodes"`
 	}](t).Codes
 	if len(codes) == 0 {
 		t.Error("no backup codes")
+	}
+	if n := sessions(); n != before {
+		t.Errorf("%d sessions, %d before", n, before)
 	}
 }

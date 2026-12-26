@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -242,6 +243,9 @@ const (
 	FormatOpaque TokenFormat = "opaque"
 )
 
+// valid accepts "", which follows the configuration.
+func (f TokenFormat) valid() bool { return f == "" || f == FormatJWT || f == FormatOpaque }
+
 // Actor is somebody who acts for the user of a token (RFC 8693 §4.1).
 type Actor struct {
 	// Subject is a user id or, for ActorService, a client id.
@@ -251,6 +255,15 @@ type Actor struct {
 	Actor *Actor `json:"act,omitzero"`
 	// Extra holds further claims.
 	Extra map[string]any `json:",embed"`
+}
+
+func (a *Actor) clone() *Actor {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.Actor, c.Extra = a.Actor.clone(), maps.Clone(a.Extra)
+	return &c
 }
 
 // ActorKind says what the subject of an [Actor] is. Any other value counts as
@@ -274,6 +287,12 @@ type Detail struct {
 	Extra map[string]any `json:",embed"`
 }
 
+func (d Detail) clone() Detail {
+	d.Locations, d.Actions, d.DataTypes = slices.Clone(d.Locations), slices.Clone(d.Actions), slices.Clone(d.DataTypes)
+	d.Privileges, d.Extra = slices.Clone(d.Privileges), maps.Clone(d.Extra)
+	return d
+}
+
 // Confirmation binds a token to a key its holder has to prove possession of
 // (RFC 7800). One member is set.
 type Confirmation struct {
@@ -290,6 +309,15 @@ func (c *Confirmation) tokenType() string {
 		return oauth.SchemeDPoP
 	}
 	return oauth.SchemeBearer
+}
+
+// check refuses a confirmation of an extension that is not exactly one of the two. With
+// both, the proof of one would drop the other.
+func (c *Confirmation) check(source string) error {
+	if c == nil || (c.Thumbprint == "") != (c.Certificate == "") {
+		return nil
+	}
+	return serverError("invalid confirmation in " + source + ": it must have exactly one of jkt or x5t#S256")
 }
 
 func (c *Confirmation) thumbprint() string {
@@ -334,6 +362,13 @@ type RefreshToken struct {
 
 // TableKey implements db.Model.
 func (RefreshToken) TableKey() string { return "oauthRefreshToken" }
+
+func (t *RefreshToken) thumbprint() string {
+	if t == nil {
+		return ""
+	}
+	return t.Confirmation.thumbprint()
+}
 
 // sessionBound reports whether a grant with the scopes, derived from this token,
 // ends with the session of the user. Without offline_access it does (OIDC

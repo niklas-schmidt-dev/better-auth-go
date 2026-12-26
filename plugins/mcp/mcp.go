@@ -193,6 +193,11 @@ func (p *Plugin) Protect(next http.Handler, scopes ...string) (http.Handler, err
 // Config.Resource by default, and everything else that is left out is described
 // at the method of the provider.
 //
+// Each token is looked up in the records of the provider. Opaque tokens work, and one
+// that was revoked, or whose session or client is gone, fails at once. With c.Keys, and
+// on a server without a static base URL, only the signature counts. The Subject of a
+// token is the one that its client knows, see oauthprovider.Plugin.Subject.
+//
 // A handler that finds out that the request needs another scope, for example for
 // one of its tools, answers with
 //
@@ -211,6 +216,9 @@ func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTo
 	}
 	if err := complete(&c); err != nil {
 		return nil, err
+	}
+	if c.Keys == nil && c.Introspection == nil && c.Introspect == nil && p.Issuer(nil) != "" {
+		c.Introspect = p.Introspect
 	}
 	return p.Plugin.AccessTokenVerifier(c)
 }

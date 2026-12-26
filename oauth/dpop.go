@@ -33,17 +33,23 @@ func DPoPAlgorithms() []jose.Algorithm {
 // DPoPProofRequest describes the HTTP request a proof is made for.
 type DPoPProofRequest struct {
 	Method string
-	URL    string
+	// URL may have a query and a fragment, which are not part of the proof.
+	URL string
 	// AccessToken binds the proof to the token sent along, if any.
 	AccessToken string
 	// Nonce is the value of the server's DPoP-Nonce header, if any.
 	Nonce string
 }
 
-// NewDPoPProof creates the DPoP header value for a request (RFC 9449). The key
-// must be a private key; the server learns its public part.
+// NewDPoPProof creates the DPoP header value for a request (RFC 9449), which
+// works once. The key must be a private key with one of the [DPoPAlgorithms]; the
+// server learns its public part. [DPoPTransport] does this for every request.
 func NewDPoPProof(key *jose.Key, r DPoPProofRequest) (string, error) {
-	htu, err := normalizeHTU(r.URL)
+	if err := checkProofKey(key); err != nil {
+		return "", err
+	}
+	target, _, _ := strings.Cut(r.URL, "#")
+	htu, err := normalizeHTU(target)
 	if err != nil {
 		return "", err
 	}
@@ -52,6 +58,8 @@ func NewDPoPProof(key *jose.Key, r DPoPProofRequest) (string, error) {
 		return "", err
 	}
 	jwk.ID, jwk.Algorithm = "", ""
+	id := make([]byte, 16)
+	_, _ = rand.Read(id) // never fails
 	return jose.Sign(key.WithID(""), jose.Header{Type: dpopProofType, JWK: &jwk}, struct {
 		ID         string           `json:"jti"`
 		Method     string           `json:"htm"`
@@ -59,7 +67,7 @@ func NewDPoPProof(key *jose.Key, r DPoPProofRequest) (string, error) {
 		IssuedAt   jose.NumericDate `json:"iat"`
 		AccessHash string           `json:"ath,omitzero"`
 		Nonce      string           `json:"nonce,omitzero"`
-	}{rand.Text(), r.Method, htu, jose.At(time.Now()), accessTokenHash(r.AccessToken), r.Nonce})
+	}{base64.RawURLEncoding.EncodeToString(id), r.Method, htu, jose.At(time.Now()), accessTokenHash(r.AccessToken), r.Nonce})
 }
 
 // normalizeHTU returns the form in which the htu claim of proofs is compared:

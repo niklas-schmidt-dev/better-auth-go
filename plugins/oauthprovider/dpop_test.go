@@ -93,23 +93,25 @@ func TestDPoP(t *testing.T) {
 		t.Parallel()
 		proof := withProof(key.proof(t, "POST", e.BaseURL+"/oauth2/token", ""))
 		decodeTokens(t, e.token(t, c, exchange(e.code(t, c, params{"resource": api})), proof))
-		wantError(t, e.token(t, c, exchange(e.code(t, c, params{"resource": api})), proof), 400, invalid, "DPoP proof jti has already been used")
+		code := e.code(t, c, params{"resource": api})
+		wantError(t, e.token(t, c, exchange(code), proof), 400, invalid, "DPoP proof jti has already been used")
+		decodeTokens(t, e.token(t, c, exchange(code), key.forToken(t, e))) // the code is not used up
 	})
 	t.Run("concurrent, one proof", func(t *testing.T) {
 		t.Parallel()
+		var database tap
+		e := start(t, func(c *config) { anyResource(c) }, options{server: database.use})
+		c := e.client(t)
 		code := e.code(t, c, params{"resource": api})
 		proof := withProof(key.proof(t, "POST", e.BaseURL+"/oauth2/token", ""))
-		won := 0
-		for _, r := range parallel(4, func(int) reply { return e.token(t, c, exchange(code), proof) }) {
-			if r.Status == 200 {
-				won++
-				confirmed(t, decodeTokens(t, r), key)
-			} else {
-				wantError(t, r, 400, "invalid_grant", "invalid code")
-			}
-		}
-		if won > 1 {
-			t.Errorf("%d requests got tokens", won)
+		var first *tokens
+		database.once("insert verification", func() { // when the proof is about to be used
+			first = decodeTokens(t, e.token(t, c, exchange(code), proof))
+		})
+		wantError(t, e.token(t, c, exchange(code), proof), 400, invalid, "DPoP proof jti has already been used")
+		confirmed(t, first, key)
+		if e.introspect(t, c, first.AccessToken)["active"] != true {
+			t.Error("the token of the first request is not active")
 		}
 	})
 	t.Run("client has to use it", func(t *testing.T) {

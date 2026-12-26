@@ -245,10 +245,13 @@ func TestConcurrentCodeExchange(t *testing.T) {
 						wantError(t, r, 400, "invalid_grant", "")
 					}
 				}
-				// The refused requests may revoke the tokens while the first request is
-				// still storing them, which then fails as well.
-				if won > 1 || won == 0 && name == "default" {
+				if won > 1 {
 					t.Fatalf("%d requests got tokens", won)
+				}
+				// The refused requests have revoked the tokens, while the first request was
+				// still storing them or later.
+				if a, r := count[oauthprovider.AccessToken](t, e), count[oauthprovider.RefreshToken](t, e); a != 0 || r != 0 {
+					t.Fatalf("%d access and %d refresh tokens are left", a, r)
 				}
 			}
 		})
@@ -359,7 +362,7 @@ func TestAccessTokenDuringRevocation(t *testing.T) {
 	first := e.grant(t, c, params{"scope": "openid offline_access"})
 	second := decodeTokens(t, e.token(t, c, refresh(first.RefreshToken)))
 	database.once("delete oauthRefreshToken", func() {
-		decodeTokens(t, e.token(t, c, refresh(second.RefreshToken)))
+		wantError(t, e.token(t, c, refresh(second.RefreshToken)), 400, "invalid_grant", "grant revoked during token issuance")
 	})
 	wantError(t, e.token(t, c, refresh(first.RefreshToken)), 400, "invalid_grant", "invalid refresh token")
 	database.on(nil)
@@ -465,7 +468,6 @@ func TestRefreshRefusals(t *testing.T) {
 		text   string
 	}{
 		"more scopes":            {c, form{"scope": "openid email offline_access"}, 400, "invalid_scope", "unable to issue scope email"},
-		"empty scope":            {c, form{"scope": ""}, 400, "invalid_scope", ""},
 		"other client":           {other, form{"scope": "openid profile offline_access"}, 400, "invalid_grant", "invalid refresh token"},
 		"other resource":         {c, form{"resource": "https://b.example.com"}, 400, "invalid_target", "requested resource invalid"},
 		"no token":               {c, form{"refresh_token": "-"}, 400, "invalid_request", "Missing a required refresh_token for refresh_token grant"},
@@ -581,10 +583,12 @@ func TestRefreshRace(t *testing.T) {
 	t.Run("rotation wins against revocation", func(t *testing.T) {
 		t.Parallel()
 		revoked, rotated, e, c, token := race(t, revoke, rotate)
-		next := decodeTokens(t, rotated)
-		wantError(t, revoked, 400, "invalid_request", "")
-		wantError(t, rotate(e, c, next.RefreshToken), 400, "invalid_grant", "")
+		wantError(t, rotated, 400, "invalid_grant", "grant revoked during token issuance")
+		revoked.Want(t, 200)
 		wantError(t, rotate(e, c, token), 400, "invalid_grant", "")
+		if a, r := count[oauthprovider.AccessToken](t, e), count[oauthprovider.RefreshToken](t, e); a != 0 || r != 0 {
+			t.Errorf("%d access and %d refresh tokens are left", a, r)
+		}
 	})
 	t.Run("revocation wins against rotation", func(t *testing.T) {
 		t.Parallel()
@@ -889,7 +893,9 @@ func TestMachineTokens(t *testing.T) {
 	})
 	t.Run("empty scope", func(t *testing.T) {
 		t.Parallel()
-		wantError(t, e.token(t, c, request(form{"scope": ""})), 400, "invalid_scope", "")
+		if got := decodeTokens(t, e.token(t, c, request(form{"scope": ""}))); got.Scope != "read:posts write:posts" {
+			t.Errorf("scope is %q", got.Scope)
+		}
 	})
 	t.Run("no client", func(t *testing.T) {
 		t.Parallel()
@@ -1019,7 +1025,7 @@ func TestPrefixes(t *testing.T) {
 		}
 		e.userInfo(t, got.AccessToken).Want(t, 200)
 		wantError(t, e.userInfo(t, strings.TrimPrefix(got.AccessToken, "hello_at_")), 401, "invalid_token", "")
-		wantError(t, e.token(t, c, refresh(strings.TrimPrefix(got.RefreshToken, "hello_rt_"))), 400, "invalid_token", "refresh token not found")
+		wantError(t, e.token(t, c, refresh(strings.TrimPrefix(got.RefreshToken, "hello_rt_"))), 400, "invalid_grant", "session not found")
 		got = decodeTokens(t, e.token(t, c, refresh(got.RefreshToken)))
 	}
 	t.Run("secret without prefix", func(t *testing.T) {
@@ -1069,7 +1075,7 @@ func TestRefreshFormat(t *testing.T) {
 		}
 		got = decodeTokens(t, e.token(t, c, refresh(got.RefreshToken)))
 	}
-	wantError(t, e.token(t, c, refresh("rt_foreign")), 400, "invalid_token", "refresh token not found")
+	wantError(t, e.token(t, c, refresh("rt_foreign")), 400, "invalid_grant", "session not found")
 }
 
 func TestGenerators(t *testing.T) {
@@ -1204,7 +1210,7 @@ func TestTokenRequestFormat(t *testing.T) {
 	c := e.client(t)
 	wantError(t, e.token(t, c, form{}), 400, "invalid_request", "")
 	wantNoStore(t, wantError(t, e.token(t, c, form{"grant_type": "urn:unknown"}), 400, "unsupported_grant_type", "unsupported grant_type urn:unknown"))
-	wantError(t, e.token(t, c, form{"grant_type": "client_credentials", "resource": "relative"}), 400, "invalid_request", "resource: Invalid input")
+	wantError(t, e.token(t, c, form{"grant_type": "client_credentials", "resource": "relative"}), 400, "invalid_target", "resource: resource must be an absolute URI")
 	if r := e.app.Post(t, "/oauth2/token", map[string]any{"grant_type": "client_credentials"}, backend); r.Status != http.StatusUnsupportedMediaType {
 		t.Errorf("JSON is answered with %d %s", r.Status, r.Body)
 	}

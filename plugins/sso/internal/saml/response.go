@@ -43,6 +43,7 @@ type Response struct {
 	AssertionID  string
 	Issuer       string
 	NameID       string
+	NameIDFormat string // may be empty
 	SessionIndex string
 	Attributes   []Attribute
 	Algorithms   Algorithms
@@ -319,7 +320,7 @@ func (v *verified) read() (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	res.NameID = text(name)
+	res.NameID, res.NameIDFormat = text(name), attr(name, "Format")
 	for statement := range children(a, nsAssertion, "AuthnStatement") {
 		if index := attr(statement, "SessionIndex"); index != "" && res.SessionIndex == "" {
 			res.SessionIndex = index

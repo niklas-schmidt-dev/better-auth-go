@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/deviceauthorization"
 )
 
@@ -50,10 +52,18 @@ type DeviceAPI struct {
 //		jwt.New(jwt.Config{}), provider, oauthprovider.NewDeviceAuthorization(deviceauthorization.Config{}),
 //	}
 //
-// The device asks for codes at /device/code and polls /oauth2/token. Users look
-// up and approve codes as described in package deviceauthorization. Clients that
-// are not registered with the provider are refused, unless
-// c.ValidateClient accepts them; those get sessions at /device/token.
+// The device asks for codes at /device/code and polls /oauth2/token. The page at
+// c.VerificationURI sends the browser to
+//
+//	/oauth2/authorize?user_code=<code>
+//
+// where the user signs in and approves the code on the pages of the provider. The
+// consent page is always shown. Then the browser returns with the parameters user_code
+// and status, "approved" or "denied", or with error and error_description.
+//
+// Clients that are not registered with the provider are refused, unless
+// c.ValidateClient accepts them. Their codes are approved as described in package
+// deviceauthorization, and they get sessions at /device/token.
 //
 // c.Grant is replaced.
 func NewDeviceAuthorization(c deviceauthorization.Config) *DeviceAuthorization {
@@ -67,7 +77,7 @@ func NewDeviceAuthorization(c deviceauthorization.Config) *DeviceAuthorization {
 			{Name: columnDeviceACR, Kind: db.KindString, Nullable: true, Optional: true},
 			{Name: columnDeviceAMR, Kind: db.KindStrings, Nullable: true, Optional: true},
 		},
-		AuthorizeRequest: d.authorizeRequest, CheckSession: d.checkSession, Describe: d.describe,
+		AuthorizeRequest: d.authorizeRequest, CheckSession: d.checkSession, CheckApproval: d.checkApproval,
 		Errors: deviceErrors,
 	}
 	d.Plugin = deviceauthorization.New(c)
@@ -105,7 +115,9 @@ func (d *DeviceAuthorization) Register(reg *betterauth.Registry) error {
 		}
 		d.provider = p
 		return p.Extend(&Extension{
-			Grants: map[string]GrantHandler{deviceauthorization.GrantType: d.exchange},
+			Name:      d.ID(),
+			Grants:    map[string]GrantHandler{deviceauthorization.GrantType: d.exchange},
+			Approvals: map[string]*ApprovalHandler{"user_code": {Load: d.loadApproval, Deny: d.deny, ErrorPage: d.page}},
 			Metadata: func(ctx context.Context, _ MetadataInput) (map[string]any, error) {
 				r, _ := betterauth.RequestFrom(ctx)
 				return map[string]any{"device_authorization_endpoint": endpointURL(r, pathDeviceCode)}, nil
@@ -247,17 +259,29 @@ func (in *DeviceCodeInput) resources(r *betterauth.Request) ([]string, error) {
 // deviceGrant reads the columns of the grant. The client is empty for a code of
 // a client that is not registered with the provider.
 func deviceGrant(code *deviceauthorization.DeviceCode) (clientID string, resources []string) {
-	switch v := code.Extra[columnDeviceClient].(type) {
-	case string:
-		clientID = v
-	case *string:
-		clientID = text(v)
-	}
-	resources, _ = code.Extra[columnDeviceResources].([]string)
+	clientID = deviceText(code, columnDeviceClient)
+	resources = deviceValue[[]string](code, columnDeviceResources)
 	if len(resources) == 0 { // some databases have no NULL for lists
 		resources = nil
 	}
 	return clientID, resources
+}
+
+func deviceText(code *deviceauthorization.DeviceCode, column string) string {
+	return deviceValue[string](code, column)
+}
+
+// deviceValue returns the zero value for NULL.
+func deviceValue[T any](code *deviceauthorization.DeviceCode, column string) T {
+	switch v := code.Extra[column].(type) {
+	case T:
+		return v
+	case *T:
+		if v != nil {
+			return *v
+		}
+	}
+	return *new(T)
 }
 
 // checkSession keeps codes of registered clients from becoming sessions, also
@@ -269,12 +293,93 @@ func (d *DeviceAuthorization) checkSession(_ context.Context, code *deviceauthor
 	return badRequest(codeInvalidGrant, "This device code must be exchanged at the OAuth token endpoint (/oauth2/token).")
 }
 
-func (d *DeviceAuthorization) describe(_ context.Context, code *deviceauthorization.DeviceCode) (map[string]any, error) {
-	clientID, resources := deviceGrant(code)
-	if clientID == "" || resources == nil {
-		return nil, nil
+// checkApproval keeps codes of registered clients away from the endpoints that know
+// nothing about consent.
+func (d *DeviceAuthorization) checkApproval(_ context.Context, code *deviceauthorization.DeviceCode) error {
+	if clientID, _ := deviceGrant(code); clientID == "" {
+		return nil
 	}
-	return map[string]any{"resource": audienceClaim(resources)}, nil
+	return badRequest(codeInvalidRequest, "Approve this device code through the OAuth provider: send the user to /oauth2/authorize?user_code="+
+		netx.EscapeComponent(code.UserCode)+".")
+}
+
+// registeredCode returns the code of a registered client.
+func (d *DeviceAuthorization) registeredCode(ctx context.Context, userCode string) (code *deviceauthorization.DeviceCode, clientID string, err error) {
+	if code, err = d.FindByUserCode(ctx, userCode); err != nil {
+		return nil, "", err
+	}
+	if clientID, _ = deviceGrant(code); clientID == "" {
+		return nil, "", badRequest(codeInvalidRequest, deviceauthorization.ErrInvalidUserCode.Message)
+	}
+	return code, clientID, nil
+}
+
+// loadApproval lets the user approve a code on the pages of the provider. The code is
+// tied to the user only at the end, since the account may still change on the way.
+func (d *DeviceAuthorization) loadApproval(ctx context.Context, in ApprovalInput) (*ApprovalRequest, error) {
+	code, clientID, err := d.registeredCode(ctx, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := code.CheckPending(); err != nil {
+		return nil, err
+	}
+	client, err := d.provider.Client(ctx, clientID)
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		return nil, badRequest(codeInvalidClient, "client_id is required")
+	}
+	scope := text(code.Scope)
+	if narrowed, given := in.Signed.Get("scope"); given {
+		scope = narrowed
+	}
+	_, resources := deviceGrant(code)
+	q := netx.Params("user_code", code.UserCode, "client_id", client.ClientID, "scope", strings.Join(scopeList(scope), " "))
+	for _, uri := range resources {
+		q.Add("resource", uri)
+	}
+	return &ApprovalRequest{
+		Query: q, Client: client,
+		RequireConsent: true, // so that the user sees who asks (RFC 8628 §5.4)
+		Approve: func(ctx context.Context, a Approval) (string, error) {
+			granted, _ := a.Query.Get("scope")
+			err := d.Decide(ctx, code, deviceauthorization.Decision{Status: deviceauthorization.Approved, UserID: a.UserID, Fields: db.Patch{
+				"scope": granted, columnDeviceReference: ptr(a.ReferenceID), columnDeviceAuthTime: a.AuthTime,
+				columnDeviceACR: ptr(a.AuthContext.ACR), columnDeviceAMR: nullable(a.AuthContext.AMR),
+			}})
+			if err != nil {
+				return "", err
+			}
+			return d.outcome(ctx, code, deviceauthorization.Approved)
+		},
+	}, nil
+}
+
+func (d *DeviceAuthorization) deny(ctx context.Context, userCode, userID string) (string, error) {
+	code, _, err := d.registeredCode(ctx, userCode)
+	if err != nil {
+		return "", err
+	}
+	if err := d.Decide(ctx, code, deviceauthorization.Decision{Status: deviceauthorization.Denied, UserID: userID}); err != nil {
+		return "", err
+	}
+	return d.outcome(ctx, code, deviceauthorization.Denied)
+}
+
+// page is where the user has entered the code. It shows the outcome as well.
+func (d *DeviceAuthorization) page(ctx context.Context, userCode string) string {
+	r, _ := betterauth.RequestFrom(ctx)
+	u, err := d.VerificationURI(r, userCode)
+	if err != nil {
+		return "" // the error page of the provider
+	}
+	return u
+}
+
+func (d *DeviceAuthorization) outcome(ctx context.Context, code *deviceauthorization.DeviceCode, status deviceauthorization.Status) (string, error) {
+	return netx.AppendQuery(d.page(ctx, code.UserCode), netx.Params("status", string(status)))
 }
 
 // exchange is the grant of the token endpoint.
@@ -288,51 +393,51 @@ func (d *DeviceAuthorization) exchange(ctx context.Context, g *Grant) (TokenResp
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	var (
-		scopes, bound, resources []string
-		proof                    *binding
-	)
-	redeemed, err := d.Redeem(ctx, deviceauthorization.Redemption{
-		DeviceCode: deviceCode,
-		Authorize: func(_ context.Context, code *deviceauthorization.DeviceCode) (db.Query, error) {
-			owned := db.Eq(columnDeviceClient, client.ClientID)
-			var clientID string
-			if clientID, bound = deviceGrant(code); clientID == "" {
-				return owned, badRequest(codeInvalidGrant, "invalid device code")
-			}
-			// First, since the error about scopes names one of the request.
-			if clientID != client.ClientID {
-				return owned, badRequest(codeInvalidGrant, "Client ID mismatch")
-			}
-			scopes = strings.Fields(text(code.Scope))
-			return owned, client.allowScopes(scopes)
-		},
-		Prepare: func(ctx context.Context, _ *deviceauthorization.DeviceCode) error {
-			if resources = g.Input.Resource.list(); resources == nil {
-				resources = bound
-			} else if bound == nil || !containsAll(bound, resources) {
-				return badRequest(codeInvalidTarget, "Requested resource was not authorized by the user")
-			}
-			policy, err := g.p.policy(ctx, g.r, client.ClientID, resources, scopes)
-			if err != nil || client.Confirmation != nil {
-				return err
-			}
-			proof, err = g.p.bind(ctx, g.r, bindingRequest{client: client.Client, required: policy.dpopRequired})
-			return err
-		},
+	var scopes, bound []string
+	redemption, err := d.PrepareRedemption(ctx, deviceCode, func(_ context.Context, code *deviceauthorization.DeviceCode) (db.Query, error) {
+		owned := db.Eq(columnDeviceClient, client.ClientID)
+		var clientID string
+		if clientID, bound = deviceGrant(code); clientID == "" {
+			return owned, badRequest(codeInvalidGrant, "invalid device code")
+		}
+		// First, since the error about scopes names one of the request.
+		if clientID != client.ClientID {
+			return owned, badRequest(codeInvalidGrant, "Client ID mismatch")
+		}
+		scopes = strings.Fields(text(code.Scope))
+		return owned, client.allowScopes(scopes)
 	})
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	resources := g.Input.Resource.list()
+	if resources == nil {
+		resources = bound
+	} else if bound == nil || !containsAll(bound, resources) {
+		return TokenResponse{}, badRequest(codeInvalidTarget, "Requested resource was not authorized by the user")
+	}
+	policy, err := g.p.policy(ctx, g.r, client.ClientID, resources, scopes)
+	if err != nil {
+		return TokenResponse{}, err
+	}
+	code, user := &redemption.Code, redemption.User
+	reference := deviceText(code, columnDeviceReference)
+	valid := func(ctx context.Context) error {
+		return g.p.checkConsent(ctx, client.Client, approved{userID: user.ID, reference: reference, scopes: scopes, resources: bound})
+	}
+	if err := valid(ctx); err != nil {
+		return TokenResponse{}, err
+	}
 	confirmation := client.Confirmation
-	if proof != nil {
-		// After the code is taken; see binding.
-		if err := proof.claim(ctx); err != nil {
+	if confirmation == nil {
+		if confirmation, err = g.p.bindToProof(ctx, g.r, bindingRequest{client: client.Client, required: policy.dpopRequired}); err != nil {
 			return TokenResponse{}, err
 		}
-		confirmation = proof.confirmation
 	}
 	return g.Issue(ctx, Issue{
-		Client: client.Client, User: redeemed.User, Scopes: scopes, Resources: resources, GrantedResources: bound, Confirmation: confirmation,
+		Client: client.Client, User: user, Scopes: scopes, Resources: resources, GrantedResources: bound, ReferenceID: reference,
+		AuthTime:    deviceValue[time.Time](code, columnDeviceAuthTime),
+		AuthContext: AuthContext{ACR: deviceText(code, columnDeviceACR), AMR: deviceValue[[]string](code, columnDeviceAMR)}, Confirmation: confirmation,
+		Request: code, Consume: redemption.Claim, Recheck: valid, policy: policy,
 	})
 }

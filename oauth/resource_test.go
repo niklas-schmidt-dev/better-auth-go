@@ -950,6 +950,32 @@ func TestMiddleware(t *testing.T) {
 		if res, _ = send(t, srv, "/", "DPoP "+bound); res.StatusCode != 401 || res.Header.Get("DPoP-Nonce") != "" || res.Header.Get("Cache-Control") != "" {
 			t.Errorf("without a proof: status %d, header %v", res.StatusCode, res.Header)
 		}
+		// Whatever the handler does, nobody may cache an answer with a nonce.
+		for name, answer := range map[string]func(w http.ResponseWriter){
+			"nothing": func(http.ResponseWriter) {},
+			"text":    func(w http.ResponseWriter) { _, _ = io.WriteString(w, "text") },
+			"status":  func(w http.ResponseWriter) { w.WriteHeader(http.StatusEarlyHints); w.WriteHeader(http.StatusAccepted) },
+			"stream":  func(w http.ResponseWriter) { w.(http.Flusher).Flush() },
+			"control": func(w http.ResponseWriter) {
+				c := http.NewResponseController(w)
+				if err := errors.Join(c.SetWriteDeadline(time.Now().Add(time.Minute)), c.Flush()); err != nil {
+					t.Error(err)
+				}
+			},
+		} {
+			srv := protect(t, func(c *oauth.AccessTokenConfig) { c.DPoP.Nonces = oauth.NewDPoPNonces(keys, 0) }, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Cache-Control", "public, max-age=600")
+				w.Header().Set("Access-Control-Expose-Headers", "X-Own")
+				answer(w)
+			}))
+			res, _ := send(t, srv, "/", "DPoP "+bound, proof(srv.URL+"/", oauth.NewDPoPNonces(keys, 0).Issue()))
+			if hasNonce(res, "X-Own, DPoP-Nonce"); res.StatusCode >= 300 {
+				t.Errorf("%s: status %d", name, res.StatusCode)
+			}
+			if res, _ = send(t, srv, "/", "Bearer "+sign(t, rsaKey(), nil)); res.Header.Get("Cache-Control") != "public, max-age=600" {
+				t.Errorf("%s: header %v without a proof", name, res.Header)
+			}
+		}
 	})
 	t.Run("outage", func(t *testing.T) {
 		var log bytes.Buffer

@@ -254,6 +254,20 @@ func TestTokenRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	signed := func(audience oauth.AssertionAudience) oauth.ClientAuth {
+		auth, err := oauth.SignedAssertion(key, oauth.AssertionOptions{Audience: audience})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth
+	}
+	audience := func(want, typ string) func(t *testing.T, r betterauthtest.OutgoingRequest) {
+		return func(t *testing.T, r betterauthtest.OutgoingRequest) {
+			if _, err := jose.Verify[jose.Claims](t.Context(), r.Form().Get("client_assertion"), key, jose.Expect{Audiences: []string{want}, Type: typ}); err != nil {
+				t.Error(err)
+			}
+		}
+	}
 	for name, test := range map[string]struct {
 		edit func(*genericoauth.ProviderConfig)
 		want func(t *testing.T, r betterauthtest.OutgoingRequest)
@@ -276,6 +290,28 @@ func TestTokenRequest(t *testing.T) {
 			}
 			if f.Get("audience") != "api" || f.Get("grant_type") != "authorization_code" || f.Has("code_verifier") || r.Header.Get("X-Staging") != "token" {
 				t.Errorf("form %v, header %v", f, r.Header)
+			}
+		}},
+		"private key, for the issuer": {func(c *genericoauth.ProviderConfig) {
+			c.ClientSecret, c.Auth = "", signed(oauth.AudienceIssuer)
+		}, audience(issuer, "client-authentication+jwt")},
+		"private key, for the issuer by default": {func(c *genericoauth.ProviderConfig) {
+			c.ClientSecret, c.Auth = "", signed("")
+		}, audience(issuer, "client-authentication+jwt")},
+		"private key, no issuer": {func(c *genericoauth.ProviderConfig) {
+			c.DiscoveryURL, c.Scopes, c.ClientSecret, c.Auth = "", nil, "", signed("")
+			c.AuthorizationURL, c.TokenURL, c.UserInfoURL = issuer+"/authorize", issuer+"/token", issuer+"/userinfo"
+			c.AccountSubject = func(_ context.Context, _ *oauth.Tokens, p *oauth.Profile) (string, error) { return p.Email, nil }
+		}, audience(issuer+"/token", "JWT")},
+		"custom": {func(c *genericoauth.ProviderConfig) {
+			c.ClientSecret, c.TokenHeader = "", http.Header{"X-Staging": {"token"}}
+			c.Auth = oauth.ClientAuthFunc(func(_ context.Context, r *oauth.TokenRequest) error {
+				r.Header.Set("Authorization", oauth.EncodeBasicCredentials("client", "secret"))
+				return nil
+			})
+		}, func(t *testing.T, r betterauthtest.OutgoingRequest) {
+			if user, _, _ := oauth.DecodeBasicCredentials(r.Header.Get("Authorization")); user != "client" || r.Header.Get("X-Staging") != "token" || r.Form().Has("client_id") {
+				t.Errorf("header %v, form %v", r.Header, r.Form())
 			}
 		}},
 		"private key": {func(c *genericoauth.ProviderConfig) {
@@ -305,6 +341,25 @@ func TestTokenRequest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Without an issuer there is nobody to make the assertion for, so no request is
+// sent.
+func TestAssertionWithoutIssuer(t *testing.T) {
+	t.Parallel()
+	key, err := jose.GenerateKey(jose.ES256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := oauth.SignedAssertion(key, oauth.AssertionOptions{Audience: oauth.AudienceIssuer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := start(t, newIDP(), one(plain(func(c *genericoauth.ProviderConfig) { c.ClientSecret, c.Auth = "", auth })))
+	to := signIn(t, srv.Client(), "acme", nil)
+	if n := len(srv.Network.Requests("idp.test")); to != "/failed?error=invalid_code" || n != 0 {
+		t.Errorf("sent to %s after %d requests", to, n)
 	}
 }
 
@@ -1136,6 +1191,13 @@ func TestConfiguration(t *testing.T) {
 		return one(plain(func(c *genericoauth.ProviderConfig) { c.Auth, c.ClientSecret = method, secret }))
 	}
 	assertion := oauth.PrivateKeyJWT(func(context.Context, oauth.AssertionRequest) (string, error) { return "", nil })
+	header := func(name string) []genericoauth.ProviderConfig {
+		return one(plain(func(c *genericoauth.ProviderConfig) { c.TokenHeader = http.Header{name: {"Bearer token"}} }))
+	}
+	es384, err := jose.GenerateKey(jose.ES384)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const duplicate, shadow = "duplicate provider ids found", "shadows a social provider"
 	for name, test := range map[string]struct {
 		providers []genericoauth.ProviderConfig
@@ -1154,6 +1216,12 @@ func TestConfiguration(t *testing.T) {
 		"basic without secret":      {auth(oauth.AuthBasic, ""), "requires a client secret", "", ""},
 		"post without secret":       {auth(oauth.AuthPost, ""), "requires a client secret", "", ""},
 		"verified without document": {one(plain(func(c *genericoauth.ProviderConfig) { c.RequireVerifiedIDToken = true })), "needs a DiscoveryURL", "", ""},
+		"issuer without document":   {one(plain(func(c *genericoauth.ProviderConfig) { c.Issuer = issuer })), "Issuer needs a DiscoveryURL", "", ""},
+		"push without endpoint":     {one(plain(func(c *genericoauth.ProviderConfig) { c.PushedAuthorization = betterauth.On })), "needs a PushedAuthorizationURL", "", ""},
+		"unusable DPoP key":         {one(plain(func(c *genericoauth.ProviderConfig) { c.DPoPKey = es384 })), "DPoP proofs cannot be signed with ES384", "", ""},
+		"Authorization":             {header("Authorization"), "Auth to an oauth.ClientAuthFunc", "", ""},
+		"authorization":             {header("authorization"), "Auth to an oauth.ClientAuthFunc", "", ""},
+		"AUTHORIZATION":             {header("AUTHORIZATION"), "Auth to an oauth.ClientAuthFunc", "", ""},
 		"multi-tenant Entra ID":     {one(genericoauth.MicrosoftEntraID("common", genericoauth.ProviderConfig{ClientID: "id"})), "concrete Microsoft Entra tenant GUID", "", ""},
 		"no tenant":                 {one(genericoauth.MicrosoftEntraID("", genericoauth.ProviderConfig{ClientID: "id"})), "concrete Microsoft Entra tenant GUID", "", ""},
 	} {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -240,6 +241,7 @@ func TestRate(t *testing.T) {
 
 func TestAllowDocument(t *testing.T) {
 	t.Parallel()
+	const notPermitted = "client_id URL is not permitted by the server's fetch policy"
 	inTime(t, "refuses before the request", func(t *testing.T) {
 		calls := 0
 		e := start(t, func(c *cimd.Config) {
@@ -253,7 +255,7 @@ func TestAllowDocument(t *testing.T) {
 		e.web.set(allowed, named("Allowed"))
 		e.web.set(clientID, named("Blocked"))
 		r := e.authorize(t, clientID, nil).Want(t, 400)
-		if got := r.Decode[map[string]any](t); got["error_description"] != "client_id URL is not permitted by the server's fetch policy" {
+		if got := r.Decode[map[string]any](t); got["error_description"] != notPermitted {
 			t.Errorf("answer %s", r.Body)
 		}
 		e.fetched(t, clientID, 0)
@@ -264,6 +266,86 @@ func TestAllowDocument(t *testing.T) {
 		e.authorize(t, allowed, nil)
 		if calls != 2 {
 			t.Errorf("asked %d times", calls)
+		}
+	})
+	inTime(t, "a refusal costs nothing", func(t *testing.T) {
+		const allowed = "https://allowed.example/client.json"
+		e := start(t, func(c *cimd.Config) {
+			always(c)
+			c.Limits.PerMinute, c.Limits.PerOriginPerMinute = 2, 1
+			c.AllowDocument = func(_ context.Context, id string) (bool, error) { return id == allowed, nil }
+		})
+		for i := range 4 {
+			e.refused(t, "https://flood-"+strconv.Itoa(i)+".example/client.json", notPermitted)
+		}
+		e.refused(t, "https://allowed.example/not-this-one.json", notPermitted)
+		e.web.set(allowed, named("Allowed"))
+		e.want(t, allowed)
+		e.fetched(t, allowed, 1)
+	})
+	inTime(t, "neither does a URL that is not valid", func(t *testing.T) {
+		e := start(t, func(c *cimd.Config) { c.MaxEntries, c.Limits.RetryInterval, c.Limits.PerMinute = 2, minute, 2 })
+		for _, host := range []string{"10.0.0.1", "192.168.0.1", "127.0.0.1"} {
+			e.refused(t, "https://"+host+"/client.json", "client_id URL must not target a private or reserved address")
+		}
+		e.web.set(clientID, named("Client"))
+		e.want(t, clientID)
+		e.fetched(t, clientID, 1)
+	})
+
+	// Each request is asked for by itself, and the tests decide when.
+	type decision chan bool
+	asking := func(c *cimd.Config) chan decision {
+		asked := make(chan decision, 9)
+		c.AllowDocument = func(context.Context, string) (bool, error) {
+			d := make(decision)
+			asked <- d
+			return <-d, nil
+		}
+		return asked
+	}
+	for name, second := range map[string]bool{"asked while another one fetches": true, "refused while another one fetches": false} {
+		inTime(t, name, func(t *testing.T) {
+			var asked chan decision
+			e := start(t, func(c *cimd.Config) { asked = asking(c); c.Limits.PerOriginPerMinute = 1 })
+			released := make(chan struct{})
+			e.web.set(clientID, after(released, named("Client", "Cache-Control", "no-store")))
+			first := e.begin(t.Context(), clientID)
+			<-asked <- true
+			synctest.Wait()
+			e.fetched(t, clientID, 1)
+			other := e.begin(t.Context(), clientID)
+			<-asked <- second
+			if !second {
+				<-other.done
+				wantRefused(t, other.err, 400, "invalid_client", notPermitted)
+			}
+			synctest.Wait()
+			close(released)
+			first.name(t)
+			if second {
+				other.name(t)
+			}
+			e.fetched(t, clientID, 1)
+		})
+	}
+	inTime(t, "document that came meanwhile", func(t *testing.T) {
+		var asked chan decision
+		e := start(t, func(c *cimd.Config) { asked = asking(c); c.Limits.RetryInterval = -1 })
+		e.web.queue(clientID, named("Old", "Cache-Control", "max-age=60"), named("New", "Cache-Control", "max-age=60"))
+		for i, name := range []string{"Old", "New"} {
+			first, second := e.begin(t.Context(), clientID), e.begin(t.Context(), clientID)
+			<-asked <- true
+			synctest.Wait()
+			<-asked <- true
+			for _, r := range []*result{first, second} {
+				// Not the stored client, which was read before the document changed.
+				if got := r.name(t); got != name {
+					t.Errorf("got %q, want %q", got, name)
+				}
+			}
+			e.fetched(t, clientID, i+1)
+			time.Sleep(61 * time.Second)
 		}
 	})
 	inTime(t, "fails", func(t *testing.T) {

@@ -156,6 +156,75 @@ func TestVerifyIDToken(t *testing.T) {
 		})
 	}
 
+	t.Run("Cognito issuers", func(t *testing.T) {
+		// Both keys have the same id, so only the issuer tells them apart.
+		const first, second, replaced = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool", "https://issuer-cognito-idp.us-east-1.amazonaws.com/us-east-1_pool", "https://emulator.test/jwks"
+		const path = "/.well-known/jwks.json"
+		keys := []recordedResponse{
+			{URL: first + path, Body: keysResponse(t, testKey).responses[0].Body},
+			{URL: second + path, Body: keysResponse(t, otherKey).responses[0].Body},
+			{URL: replaced, Body: keysResponse(t, testKey).responses[0].Body},
+		}
+		for _, tt := range []struct {
+			issuer, keysURL string
+			key             *jose.Key
+			ok              bool
+			asked           string
+		}{
+			{first, "", testKey, true, first + path},
+			{second, "", otherKey, true, second + path},
+			{first, "", otherKey, false, first + path},
+			{second, "", testKey, false, second + path},
+			{second, replaced, testKey, true, replaced},
+			{"https://issuer-cognito-idp.us-east-1.amazonaws.com/us-east-1_other", "", testKey, false, first + path},
+		} {
+			tr := &transport{responses: keys}
+			c := withTransport(tr)
+			c.KeysURL = tt.keysURL
+			now := time.Now().Unix()
+			token := testToken(t, tt.key, map[string]any{"iss": tt.issuer, "sub": "user-1", "aud": "client", "iat": now, "exp": now + 60})
+			err := oauth.VerifyIDToken(t.Context(), Cognito(testPool(c)), token, "")
+			if (err == nil) != tt.ok || len(tr.requests) != 1 || tr.requests[0].URL != tt.asked {
+				t.Errorf("%s with the keys at %q: error %v after the requests %v", tt.issuer, tt.keysURL, err, tr.requests)
+			}
+		}
+	})
+	t.Run("keys from another endpoint", func(t *testing.T) {
+		// They do not make another issuer acceptable.
+		const emulator, tenant = "https://emulator.test", "11111111-2222-3333-4444-555555555555"
+		microsoft := func(authority string) func(Config) oauth.Provider {
+			return func(c Config) oauth.Provider {
+				return Microsoft(MicrosoftConfig{Config: c, TenantID: tenant, Authority: authority})
+			}
+		}
+		for name, tt := range map[string]struct {
+			provider func(Config) oauth.Provider
+			issuer   string
+			foreign  string
+		}{
+			"google":              {testProviders["google"], "https://accounts.google.com", emulator + "/issuer"},
+			"apple":               {testProviders["apple"], "https://appleid.apple.com", emulator + "/issuer"},
+			"facebook":            {testProviders["facebook"], "https://www.facebook.com", emulator + "/issuer"},
+			"cognito":             {testProviders["cognito"], "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool", emulator + "/issuer"},
+			"microsoft":           {microsoft(""), "https://login.microsoftonline.com/" + tenant + "/v2.0", emulator + "/" + tenant + "/v2.0"},
+			"microsoft authority": {microsoft(emulator), emulator + "/" + tenant + "/v2.0", "https://login.microsoftonline.com/" + tenant + "/v2.0"},
+		} {
+			tr := keysResponse(t, testKey)
+			c := withTransport(tr)
+			c.KeysURL = emulator + "/jwks"
+			p := tt.provider(c)
+			for issuer, ok := range map[string]bool{tt.issuer: true, tt.foreign: false} {
+				now := time.Now().Unix()
+				token := testToken(t, testKey, map[string]any{"iss": issuer, "sub": "user-1", "aud": "client", "tid": tenant, "iat": now, "exp": now + 60})
+				if err := oauth.VerifyIDToken(t.Context(), p, token, ""); (err == nil) != ok {
+					t.Errorf("%s with the issuer %s: %v", name, issuer, err)
+				}
+			}
+			if len(tr.requests) != 1 || tr.requests[0].URL != emulator+"/jwks" {
+				t.Errorf("%s: requests %v", name, tr.requests)
+			}
+		}
+	})
 	t.Run("symmetric algorithm", func(t *testing.T) {
 		tr := keysResponse(t, testKey)
 		key, err := jose.NewHMACKey(jose.HS256, []byte("secret"))
@@ -277,7 +346,7 @@ func TestMapProfile(t *testing.T) {
 	}
 	setEmail := func(c *Config) {
 		c.MapProfile = func(_ context.Context, p *oauth.Profile) error {
-			p.Email = "real@example.com"
+			p.Email, p.Name, p.Image = "real@example.com", "Real Name", "https://example.com/real.png"
 			return nil
 		}
 	}
@@ -287,10 +356,20 @@ func TestMapProfile(t *testing.T) {
 		"vk":     {"user": map[string]any{"user_id": "vk-1"}},
 		"roblox": {"sub": "1"},
 		"tiktok": {"data": map[string]any{"user": map[string]any{"open_id": "open-1"}}},
+
+		"cognito": {"sub": "co-1"},
+		"discord": {"id": "80351110224678912"},
+		"linear":  {"data": map[string]any{"viewer": map[string]any{"id": "lin-1", "avatarUrl": nil}}},
+		"notion":  {"bot": map[string]any{"owner": map[string]any{"user": map[string]any{"id": "no-1", "avatar_url": nil}}}},
+		"paybin":  {"sub": "pb-1"},
+		"polar":   {"sub": "po-1", "name": nil, "email": nil},
+		"slack":   {"ok": true, "https://slack.com/user_id": "U1"},
+		"spotify": {"id": "sp-1", "display_name": nil},
+		"twitch":  {"data": []any{map[string]any{"id": "tw-1", "display_name": "Twitcher"}}},
 	} {
 		t.Run("email of "+id, func(t *testing.T) {
 			p, err := load(t, id, raw, setEmail)
-			if err != nil || p.Email != "real@example.com" {
+			if err != nil || p.Email != "real@example.com" || p.Name != "Real Name" || p.Image != "https://example.com/real.png" || p.Subject == "" {
 				t.Errorf("profile = %+v, error = %v", p, err)
 			}
 		})
@@ -371,6 +450,20 @@ func TestAccountSubject(t *testing.T) {
 
 func TestLoadProfile(t *testing.T) {
 	t.Parallel()
+	t.Run("without an access token", func(t *testing.T) {
+		t.Parallel()
+		for _, id := range []string{"paybin", "twitch"} {
+			tr := new(transport)
+			c := withTransport(tr)
+			c.LoadProfile = func(_ context.Context, tokens *oauth.Tokens) (*oauth.Profile, error) {
+				return &oauth.Profile{Email: "custom@example.com", Raw: map[string]any{"sub": tokens.IDToken}}, nil
+			}
+			p, err := testProviders[id](c).Profile(t.Context(), &oauth.Tokens{IDToken: "custom-1"}, oauth.ProfileHint{})
+			if err != nil || p.Subject != "custom-1" || p.Email != "custom@example.com" || len(tr.requests) != 0 {
+				t.Errorf("%s: profile %+v, error %v, requests %v", id, p, err, tr.requests)
+			}
+		}
+	})
 	t.Run("replaces the request", func(t *testing.T) {
 		tr := new(transport)
 		c := withTransport(tr)

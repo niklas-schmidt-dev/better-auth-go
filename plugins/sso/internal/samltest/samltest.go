@@ -133,6 +133,7 @@ type Answer struct {
 	ACS, Audience string
 	InResponseTo  string
 	NameID        string // default ada@example.com
+	NameIDFormat  string // default Email
 	Attributes    [][2]string
 	SessionIndex  string
 	AssertionID   string // random by default
@@ -194,7 +195,7 @@ func (idp *IDP) XML(tb testing.TB, a Answer) string {
 	}
 	xml := fmt.Sprintf(`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r%[1]s" Version="2.0" IssueInstant="%[2]s" Destination="%[3]s"%[4]s><saml:Issuer>%[5]s</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>`+
 		`<saml:Assertion ID="%[6]s" Version="2.0" IssueInstant="%[2]s"><saml:Issuer>%[5]s</saml:Issuer><saml:Subject><saml:NameID Format="%[7]s">%[8]s</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="%[9]s" Recipient="%[3]s"%[4]s/></saml:SubjectConfirmation></saml:Subject><saml:Conditions%[10]s><saml:AudienceRestriction><saml:Audience>%[11]s</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="%[2]s" SessionIndex="%[12]s"/><saml:AttributeStatement>%[13]s</saml:AttributeStatement></saml:Assertion></samlp:Response>`,
-		uuid.New(), Time(now), a.ACS, request, idp.EntityID, or(a.AssertionID, "_a"+uuid.New().String()), Email, escape.Replace(a.NameID),
+		uuid.New(), Time(now), a.ACS, request, idp.EntityID, or(a.AssertionID, "_a"+uuid.New().String()), or(a.NameIDFormat, Email), escape.Replace(a.NameID),
 		Time(now.Add(a.NotOnOrAfter)), times, a.Audience, or(a.SessionIndex, "_session"), attributes.String())
 	if a.Edit != nil {
 		xml = a.Edit(xml)

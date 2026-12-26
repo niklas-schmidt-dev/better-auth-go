@@ -45,11 +45,11 @@ func TestIntrospect(t *testing.T) {
 		"refresh token with hint":     {opaque.RefreshToken, "refresh_token", true},
 		"refresh token":               {opaque.RefreshToken, "-", true},
 		"unknown hint":                {opaque.RefreshToken, "other", true},
-		"refresh token, wrong hint":   {opaque.RefreshToken, "access_token", false},
-		"access token, wrong hint":    {opaque.AccessToken, "refresh_token", false},
+		"refresh token, wrong hint":   {opaque.RefreshToken, "access_token", true},
+		"access token, wrong hint":    {opaque.AccessToken, "refresh_token", true},
 		"unknown with hint":           {"unknown", "access_token", false},
 		"unknown":                     {"unknown", "-", false},
-		"JWT, wrong hint":             {signed.AccessToken, "refresh_token", false},
+		"JWT, wrong hint":             {signed.AccessToken, "refresh_token", true},
 		"ID token is no access token": {opaque.IDToken, "-", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -302,9 +302,10 @@ func TestIntrospectPrefixes(t *testing.T) {
 // of the decoder.
 func TestRefreshFormatErrors(t *testing.T) {
 	t.Parallel()
-	begin := func(t *testing.T, decode func(e *env, s string) (string, error)) (*env, *oauthprovider.ClientInfo, *tokens) {
+	begin := func(t *testing.T, opaque bool, decode func(e *env, s string) (string, error)) (*env, *oauthprovider.ClientInfo, *tokens) {
 		var e *env
 		e = start(t, func(c *config) {
+			c.OpaqueTokens = opaque
 			c.RefreshFormat = &oauthprovider.RefreshFormat{
 				Encode: func(_ context.Context, t oauthprovider.SessionToken) (string, error) { return "v1." + t.Token, nil },
 				Decode: func(_ context.Context, s string) (string, error) { return decode(e, s) },
@@ -313,34 +314,18 @@ func TestRefreshFormatErrors(t *testing.T) {
 		c := e.client(t)
 		return e, c, e.grant(t, c, params{"scope": "openid offline_access"})
 	}
-	for name, foreign := range map[string]error{"foreign": oauthprovider.ErrForeignToken, "malformed": jose.ErrMalformed, "decryption": jose.ErrDecrypt} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			e, c, tokens := begin(t, func(_ *env, s string) (string, error) {
-				s, ok := strings.CutPrefix(s, "v1.")
-				if !ok {
-					return "", foreign
-				}
-				return s, nil
-			})
-			for _, hint := range []string{"-", "access_token", "refresh_token"} {
-				inactive(t, e.introspect(t, c, "unknown", form{"token_type_hint": hint}))
+	for name, foreign := range map[string]error{"foreign": oauthprovider.ErrForeignToken, "malformed": jose.ErrMalformed, "decryption": jose.ErrDecrypt, "refusal": oauthprovider.Error(400, "invalid_request", "no token")} {
+		for _, opaque := range []bool{false, true} {
+			if opaque {
+				name += ", without the jwt plugin"
 			}
-			inactive(t, e.introspect(t, c, tokens.AccessToken, form{"token_type_hint": "refresh_token"}))
-			if in := e.introspect(t, c, tokens.RefreshToken); in["active"] != true {
-				t.Errorf("introspection is %v", in)
-			}
-			wantError(t, e.post(t, "/oauth2/revoke", c, form{"token": "unknown"}), 400, "invalid_request", "token not found")
-			for _, token := range []string{"unknown", tokens.AccessToken} {
-				wantError(t, e.post(t, "/oauth2/revoke", c, form{"token": token, "token_type_hint": "refresh_token"}), 400, "invalid_token", "refresh token not found")
-			}
-			e.post(t, "/oauth2/revoke", c, form{"token": tokens.RefreshToken}).Want(t, 200)
-		})
+			foreignFormat(t, name, foreign, opaque, begin)
+		}
 	}
 	for name, failure := range map[string]error{"plain error": errStore, "timeout": context.DeadlineExceeded} {
 		t.Run("failure/"+name, func(t *testing.T) {
 			t.Parallel()
-			e, c, tokens := begin(t, func(*env, string) (string, error) { return "", failure })
+			e, c, tokens := begin(t, false, func(*env, string) (string, error) { return "", failure })
 			for _, hint := range []string{"-", "refresh_token"} {
 				for _, path := range []string{"/oauth2/introspect", "/oauth2/revoke"} {
 					r := e.post(t, path, c, form{"token": tokens.RefreshToken, "token_type_hint": hint}).Want(t, http.StatusInternalServerError)
@@ -353,6 +338,33 @@ func TestRefreshFormatErrors(t *testing.T) {
 	}
 }
 
+// foreignFormat has values that the decoder of refresh tokens does not know. They may be
+// tokens of another kind.
+func foreignFormat(t *testing.T, name string, foreign error, opaque bool, begin func(*testing.T, bool, func(*env, string) (string, error)) (*env, *oauthprovider.ClientInfo, *tokens)) {
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		e, c, tokens := begin(t, opaque, func(_ *env, s string) (string, error) {
+			s, ok := strings.CutPrefix(s, "v1.")
+			if !ok {
+				return "", foreign
+			}
+			return s, nil
+		})
+		for _, hint := range []string{"-", "access_token", "refresh_token"} {
+			inactive(t, e.introspect(t, c, "unknown", form{"token_type_hint": hint}))
+		}
+		for _, token := range []string{tokens.AccessToken, tokens.RefreshToken} {
+			if in := e.introspect(t, c, token, form{"token_type_hint": "refresh_token"}); in["active"] != true {
+				t.Errorf("introspection is %v", in)
+			}
+		}
+		for _, token := range []string{"unknown", tokens.AccessToken, tokens.RefreshToken} {
+			e.post(t, "/oauth2/revoke", c, form{"token": token, "token_type_hint": "refresh_token"}).Want(t, 200)
+			inactive(t, e.introspect(t, c, token))
+		}
+	})
+}
+
 func TestRevoke(t *testing.T) {
 	t.Parallel()
 	e := start(t, anyResource)
@@ -363,36 +375,30 @@ func TestRevoke(t *testing.T) {
 	for name, tc := range map[string]struct {
 		refresh bool
 		hint    string
-		ok      bool
 	}{
-		"access token with hint":    {false, "access_token", true},
-		"access token":              {false, "-", true},
-		"unknown hint":              {false, "other", true},
-		"access token, wrong hint":  {false, "refresh_token", false},
-		"refresh token with hint":   {true, "refresh_token", true},
-		"refresh token":             {true, "-", true},
-		"refresh token, wrong hint": {true, "access_token", false},
+		"access token with hint":    {false, "access_token"},
+		"access token":              {false, "-"},
+		"unknown hint":              {false, "other"},
+		"access token, wrong hint":  {false, "refresh_token"},
+		"refresh token with hint":   {true, "refresh_token"},
+		"refresh token":             {true, "-"},
+		"refresh token, wrong hint": {true, "access_token"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			c := e.client(t) // reuse of a revoked token ends all its grants
+			c := e.client(t)
 			tokens := e.grant(t, c, params{"scope": allScopes})
 			token := tokens.AccessToken
 			if tc.refresh {
 				token = tokens.RefreshToken
 			}
-			r := revoke(t, c, token, tc.hint)
-			if !tc.ok {
-				wantError(t, r, 400, "invalid_request", "")
-				if in := e.introspect(t, c, token); in["active"] != true {
-					t.Error("the token was revoked nevertheless")
+			// The second request finds a revoked token, or none.
+			for range 2 {
+				if r := revoke(t, c, token, tc.hint).Want(t, 200); string(r.Body) != "null" {
+					t.Errorf("body is %q", r.Body)
 				}
-				return
+				inactive(t, e.introspect(t, c, token))
 			}
-			if r.Want(t, 200); len(r.Body) != 0 {
-				t.Errorf("body is %q", r.Body)
-			}
-			inactive(t, e.introspect(t, c, token))
 			if tc.refresh { // RFC 7009 §2.1
 				wantError(t, e.token(t, c, refresh(token)), 400, "invalid_grant", "")
 			}
@@ -420,12 +426,23 @@ func TestRevoke(t *testing.T) {
 		t.Parallel()
 		c, other := e.client(t), e.client(t)
 		tokens := e.grant(t, c, params{"scope": allScopes})
-		if r := revoke(t, other, tokens.AccessToken, "-"); r.Status == 200 && len(r.Body) == 0 {
-			t.Error("revoked")
+		signed := e.grant(t, c, params{"resource": api})
+		// A client that anybody can claim to be learns nothing.
+		open := e.client(t, public)
+		for _, token := range []string{tokens.AccessToken, tokens.RefreshToken, signed.AccessToken} {
+			for _, hint := range []string{"-", "refresh_token"} {
+				wantError(t, revoke(t, other, token, hint), 400, "invalid_request", "client is not authorized to revoke the presented token")
+				revoke(t, open, token, hint).Want(t, 200)
+			}
 		}
-		revoke(t, other, tokens.RefreshToken, "-")
 		e.userInfo(t, tokens.AccessToken).Want(t, 200)
 		decodeTokens(t, e.token(t, c, refresh(tokens.RefreshToken)))
+	})
+	t.Run("unknown token", func(t *testing.T) {
+		t.Parallel()
+		for _, hint := range []string{"-", "access_token", "refresh_token"} {
+			revoke(t, c, "unknown", hint).Want(t, 200)
+		}
 	})
 	// A used refresh token ends the grant, but only that of its client.
 	t.Run("used token", func(t *testing.T) {
@@ -433,10 +450,10 @@ func TestRevoke(t *testing.T) {
 		a, b := e.client(t), e.client(t)
 		first, second := e.grant(t, a, params{"scope": allScopes}), e.grant(t, b, params{"scope": allScopes})
 		rotated := decodeTokens(t, e.token(t, a, refresh(first.RefreshToken)))
-		wantError(t, revoke(t, b, first.RefreshToken, "refresh_token"), 400, "invalid_request", "refresh token revoked")
+		wantError(t, revoke(t, b, first.RefreshToken, "refresh_token"), 400, "invalid_request", "client is not authorized to revoke the presented token")
 		second = decodeTokens(t, e.token(t, b, refresh(second.RefreshToken)))
 		rotated = decodeTokens(t, e.token(t, a, refresh(rotated.RefreshToken)))
-		wantError(t, revoke(t, a, first.RefreshToken, "refresh_token"), 400, "invalid_request", "refresh token revoked")
+		revoke(t, a, first.RefreshToken, "refresh_token").Want(t, 200)
 		wantError(t, e.token(t, a, refresh(rotated.RefreshToken)), 400, "invalid_grant", "")
 		decodeTokens(t, e.token(t, b, refresh(second.RefreshToken)))
 	})
@@ -492,13 +509,12 @@ func TestInvalidJWTs(t *testing.T) {
 		"other client": {"sub": "x", "azp": "nobody", "iss": e.BaseURL, "aud": api, "iat": now, "exp": now + 60},
 		"audience":     {"sub": "x", "azp": c.ClientID, "iss": e.BaseURL, "aud": "https://unknown.example.com", "iat": now, "exp": now + 60},
 	} {
-		token, err := j.Sign(t.Context(), claims, jwt.SignOptions{})
+		token, err := j.Sign(t.Context(), claims, jwt.SignOptions{Type: "at+jwt"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		tokens[name] = token
 	}
-	unknown := e.post(t, "/oauth2/revoke", c, form{"token": "unknown-opaque-token"})
 	for name, token := range tokens {
 		t.Run(name, func(t *testing.T) {
 			inactive(t, e.introspect(t, c, token))
@@ -507,17 +523,10 @@ func TestInvalidJWTs(t *testing.T) {
 				t.Errorf("challenge is %q", got)
 			}
 			r = e.post(t, "/oauth2/revoke", c, form{"token": token})
-			switch name {
-			case "expired", "no client", "audience": // signed by the server, but not valid any more
-				if r.Status != 200 || string(r.Body) != "null" {
-					t.Errorf("revocation is answered with %d %s", r.Status, r.Body)
-				}
-			case "other client":
-				wantError(t, r, 400, "unsupported_token_type", "")
-			default:
-				if r.Status != unknown.Status || string(r.Body) != string(unknown.Body) {
-					t.Errorf("revocation is answered with %d %s, for an unknown token with %s", r.Status, r.Body, unknown.Body)
-				}
+			if name == "other client" {
+				wantError(t, r, 400, "invalid_request", "")
+			} else if r.Want(t, 200); string(r.Body) != "null" {
+				t.Errorf("revocation is answered with %s", r.Body)
 			}
 		})
 	}
@@ -538,6 +547,29 @@ func TestInvalidJWTs(t *testing.T) {
 	for _, path := range []string{"/oauth2/introspect", "/oauth2/revoke"} {
 		if r := e.post(t, path, c, form{"token": valid}).Want(t, 500); strings.Contains(string(r.Body), errStore.Error()) {
 			t.Errorf("the cause is in the answer: %s", r.Body)
+		}
+	}
+}
+
+// TestAccessTokenType has tokens that the server has signed. Only the type tells which
+// of them are access tokens (RFC 9068 §4).
+func TestAccessTokenType(t *testing.T) {
+	t.Parallel()
+	e := start(t, anyResource)
+	c := e.client(t)
+	j, _ := e.Auth.Plugin[*jwt.Plugin]()
+	for typ, active := range map[string]bool{"": false, "JWT": false, "at+jwt": true, "application/at+jwt": true, "AT+JWT": true} {
+		now := time.Now().Unix()
+		claims := map[string]any{"sub": e.userID(t), "azp": c.ClientID, "iss": e.BaseURL, "aud": api, "scope": "openid", "iat": now, "exp": now + 60}
+		token, err := j.Sign(t.Context(), claims, jwt.SignOptions{Type: typ})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in := e.introspect(t, c, token); in["active"] != active {
+			t.Errorf("type %q: %v", typ, in)
+		}
+		if r := e.userInfo(t, token); (r.Status == 200) != active {
+			t.Errorf("type %q: UserInfo is answered with %d", typ, r.Status)
 		}
 	}
 }

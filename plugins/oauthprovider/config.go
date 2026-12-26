@@ -51,7 +51,8 @@ type Config struct {
 	Advertised Advertised
 
 	// AccessTokenClaims, IDTokenClaims and UserInfoClaims add claims. Names the
-	// provider owns, such as iss and sub, are dropped with a warning.
+	// provider owns, such as iss and sub, are dropped with a warning. A nil value is
+	// null in the token.
 	AccessTokenClaims func(ctx context.Context, in ClaimsInput) (map[string]any, error)
 	IDTokenClaims     func(ctx context.Context, in ClaimsInput) (map[string]any, error)
 	UserInfoClaims    func(ctx context.Context, in UserInfoInput) (map[string]any, error)
@@ -75,7 +76,8 @@ type Config struct {
 	// that they cannot compare notes. It needs 32 characters and must not change.
 	PairwiseSecret string
 	// PairwiseAccessTokens puts the identifier for the client into JWT access
-	// tokens as well. The user id is in them only encrypted.
+	// tokens as well. The user id is in them only encrypted. They still have the id of
+	// the session in sid, which is the same for all clients the user signs in to.
 	PairwiseAccessTokens bool
 
 	// GrantTypes are authorization_code, client_credentials and refresh_token by
@@ -124,8 +126,7 @@ type Config struct {
 	Lifetimes Lifetimes
 	// ReuseInterval is how long a refresh token that was already used gets the
 	// same answer again, for clients that lost it. By default any reuse is
-	// treated as theft and ends all grants of the user to the client, which is also
-	// what a negative value says.
+	// treated as theft and ends the grant, which is also what a negative value says.
 	ReuseInterval time.Duration
 	// RevocableJWTs lets clients revoke JWT access tokens, also by revoking the
 	// refresh token of the same grant. This server then looks into the database
@@ -394,8 +395,8 @@ type Registration struct {
 	// ApplicationType applies to clients that do not state theirs. The default is
 	// ApplicationWeb.
 	ApplicationType ApplicationType
-	// SecretExpiresIn is announced to clients as the lifetime of their secret. It
-	// is not enforced.
+	// SecretExpiresIn is the lifetime of a client's secret. By default it is
+	// unlimited.
 	SecretExpiresIn time.Duration
 	// AllowEndSession lets a client sign users out, as Client.EnableEndSession says.
 	// It is asked once, when the client is created by somebody who is no
@@ -405,10 +406,10 @@ type Registration struct {
 
 // NewClient is a client that is about to be created.
 type NewClient struct {
-	ClientID string
-	Source   ClientSource
-	// Metadata is what the client claims about itself.
-	Metadata *ClientMetadata
+	Source ClientSource
+	// Document is what the client says about itself, valid and with the defaults filled
+	// in. The post-logout redirect URIs then must be on origins of the client.
+	Document *ClientDocument
 }
 
 // ClientSource says how a client comes to the server.
@@ -442,7 +443,8 @@ type InitialToken struct {
 type InitialGrant struct {
 	// ReferenceID owns the client. It may be empty.
 	ReferenceID string
-	// MachineScopes are Client.MachineScopes of the new client.
+	// MachineScopes are Client.MachineScopes of the new client, which has to register
+	// the grant type client_credentials.
 	MachineScopes []string
 }
 
@@ -471,7 +473,8 @@ type ResourceConfig struct {
 	KeyID     string
 	// AccessTokenFormat overrides Config.AccessTokenFormat.
 	AccessTokenFormat TokenFormat
-	// AllowedScopes limits the scopes of tokens. nil allows all.
+	// AllowedScopes limits the scopes of tokens. nil allows all, and an empty list is
+	// an error, since it would do the same.
 	AllowedScopes []string
 	Claims        map[string]any
 	DPoPRequired  bool
@@ -541,6 +544,8 @@ const (
 	KindRefreshToken TokenKind = "refresh_token"
 	KindCode         TokenKind = "authorization_code"
 	KindRequestURI   TokenKind = "request_uri"
+	// KindAuthRequestID is the auth_req_id of package ciba.
+	KindAuthRequestID TokenKind = "auth_req_id"
 )
 
 // Token is a code or token as it is issued, to be hashed.
@@ -590,7 +595,11 @@ type RateLimits struct {
 	UserInfo   betterauth.RateLimitRule // 60
 }
 
-const maxLeeway = time.Minute
+const (
+	maxLeeway = time.Minute
+	// longestMaximum is a sanity check: revocations are remembered for this long.
+	longestMaximum = 10 * 365 * 24 * time.Hour
+)
 
 func (c *Config) applyDefaults() {
 	if c.Scopes == nil {
@@ -625,9 +634,6 @@ func (c *Config) applyDefaults() {
 
 // check finds settings that cannot work.
 func (c *Config) check() error {
-	if err := c.pending(); err != nil {
-		return err
-	}
 	if c.LoginPage == "" || c.ConsentPage == "" {
 		return errors.New("LoginPage and ConsentPage are required")
 	}
@@ -646,6 +652,11 @@ func (c *Config) check() error {
 	}
 	if c.RequireOpenID && !slices.Contains(c.Scopes, scopeOpenID) {
 		return errors.New(`RequireOpenID needs "openid" in Scopes`)
+	}
+	for _, r := range c.Resources {
+		if r.AllowedScopes != nil && len(r.AllowedScopes) == 0 {
+			return fmt.Errorf("Resources: AllowedScopes of %s must not be empty: nil allows all scopes, and Disabled issues no tokens", r.Identifier)
+		}
 	}
 	for _, id := range slices.Concat(c.Registration.Resources, c.Registration.AdditionalResources) {
 		if !slices.ContainsFunc(c.Resources, func(r ResourceConfig) bool { return r.Identifier == id }) {
@@ -668,6 +679,16 @@ func (c *Config) check() error {
 	if s := c.PairwiseSecret; s != "" && len(s) < 32 {
 		return errors.New("PairwiseSecret needs at least 32 characters")
 	}
+	switch l := &c.Lifetimes; {
+	case c.PairwiseAccessTokens && c.PairwiseSecret == "":
+		return errors.New("PairwiseAccessTokens needs PairwiseSecret")
+	case c.AccessTokenFormat != FormatJWT && c.AccessTokenFormat != FormatOpaque:
+		return fmt.Errorf("AccessTokenFormat %q must be jwt or opaque", c.AccessTokenFormat)
+	case l.MaxAccessToken < time.Second || l.MaxAccessToken > longestMaximum:
+		return fmt.Errorf("Lifetimes.MaxAccessToken %v must be between a second and ten years", l.MaxAccessToken)
+	case c.DPoP.Nonce.ExpiresIn < time.Second:
+		return fmt.Errorf("DPoP.Nonce.ExpiresIn %v must be at least a second", c.DPoP.Nonce.ExpiresIn)
+	}
 	if slices.Contains(c.GrantTypes, oauth.GrantRefreshToken) && !slices.Contains(c.GrantTypes, oauth.GrantAuthorizationCode) {
 		return errors.New("GrantTypes: refresh_token needs authorization_code")
 	}
@@ -680,7 +701,7 @@ func (c *Config) check() error {
 	if f := c.RefreshFormat; f != nil && (f.Encode == nil || f.Decode == nil) {
 		return errors.New("RefreshFormat needs Encode and Decode")
 	}
-	return nil
+	return errors.Join(c.AuthContext.check(), c.PushedRequests.check())
 }
 
 // registrationScopes are the scopes of dynamically registered clients.

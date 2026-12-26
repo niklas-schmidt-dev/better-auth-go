@@ -3,13 +3,13 @@ package social
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
-
-const githubEmails = "https://api.github.com/user/emails"
 
 // GitHub returns the GitHub provider.
 func GitHub(c Config) oauth.Provider {
@@ -62,7 +62,7 @@ func githubProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 	wg.Go(func() { err = load(p.endpoints.UserInfoURL, &raw) })
 	wg.Go(func() {
 		// Without the scope user:email only the public address is available.
-		if load(githubEmails, &emails) != nil {
+		if endpoint := githubEmails(p.endpoints.UserInfoURL); endpoint == "" || load(endpoint, &emails) != nil {
 			emails = nil
 		}
 	})
@@ -85,6 +85,17 @@ func githubProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 		Image: raw.str("avatar_url"),
 		Raw:   raw,
 	}, nil
+}
+
+// githubEmails returns where the addresses of a user are, given the URL of the
+// user. It is "" for a URL that is not like that of GitHub.
+func githubEmails(user string) string {
+	u, err := url.Parse(user)
+	if err != nil || !strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/user") {
+		return ""
+	}
+	u.RawQuery = ""
+	return u.JoinPath("emails").String()
 }
 
 // userAgent is sent to the APIs that reject anonymous clients.

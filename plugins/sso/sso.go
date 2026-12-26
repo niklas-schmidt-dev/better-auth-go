@@ -22,6 +22,9 @@
 // Users then sign in with POST /sign-in/sso and their email address, the id of
 // the provider or the slug of its organization.
 //
+// Users need an email address. Config.MapProfile finds one for those whose
+// provider sends none.
+//
 // Whoever can register a provider decides whom it signs in. Three rules keep that
 // from reaching the accounts of others: a provider only links to an existing user
 // if its domain is verified and the address belongs to it, it cannot take the id
@@ -116,7 +119,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	// Identity providers post to these from their own origin. What they send is
 	// signed or, for logout, can be required to be.
 	reg.Errors(ErrProviderChanged, ErrMutationRejected, ErrMutationNeedsTransaction, ErrResolutionFailed,
-		ErrResolutionNeedsTransaction, ErrResolutionNeedsSessions, ErrDomainVerified, ErrIdentifierTooLong,
+		ErrResolutionNeedsTransaction, ErrResolutionNeedsSessions, ErrMappingFailed, ErrMissingUserInfo, ErrDomainVerified, ErrIdentifierTooLong,
 		ErrNoPendingVerification, ErrInvalidDomain, ErrDomainVerificationFailed, ErrSingleLogoutDisabled, ErrInvalidLogoutResponse,
 		ErrInvalidLogoutRequest, ErrSingleLogoutNotOffered, ErrSAMLProviderNotFound, ErrCertificateMissing, ErrInvalidSPMetadata,
 		ErrSPMetadataMismatch)
@@ -130,11 +133,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.After(func(r *betterauth.Request) bool { return strings.HasPrefix(r.Path, "/callback/") }, p.joinByDomain)
 	reg.OnInit(func(context.Context) error {
 		p.organizations = p.Auth().Schema().Table("member") != nil && p.Auth().Schema().Table("organization") != nil
-		lookup := p.config.LookupHost
-		if lookup == nil {
-			lookup = p.Auth().Config().LookupHost
-		}
-		p.fetch = newFetcher(p.Auth().HTTPClient(), lookup)
+		p.fetch = newFetcher(p.Auth().HTTPClient(), p.Auth().Config().LookupHost)
 		return nil
 	})
 	reg.OnClose(func(context.Context) error { p.fetch.close(); return nil })

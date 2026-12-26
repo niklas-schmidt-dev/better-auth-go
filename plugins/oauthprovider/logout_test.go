@@ -524,7 +524,7 @@ func TestBackchannelLogout(t *testing.T) {
 		good, bad := e.client(t, tellsClient), e.client(t, tellsClient, func(in *clientInput) { in.SubjectType = ptr("pairwise") })
 		b, _ := e.session(t, good)
 		decodeTokens(t, e.token(t, bad, exchange(e.open(t, b, bad, nil).Query().Get("code"))))
-		patch[oauthprovider.Client](t, e, db.Patch{"redirectUris": []string{}}, db.Eq("clientId", bad.ClientID))
+		patch[oauthprovider.Client](t, e, db.Patch{"redirectUris": []string{}, "sectorIdentifier": nil}, db.Eq("clientId", bad.ClientID))
 		b.Post(t, "/sign-out", nil).Want(t, 200)
 		if len(received()) != 1 {
 			t.Errorf("%d requests", len(received()))

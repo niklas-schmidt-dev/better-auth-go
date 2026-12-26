@@ -27,7 +27,9 @@ import (
 // for concurrent use.
 type IdentityProvider struct {
 	// Issuer is the iss claim, and where discovery is served.
-	Issuer    string
+	Issuer string
+	// Endpoints may leave out all but the first two. PushedAuthorizationURL is not
+	// set by default.
 	Endpoints oauth.Endpoints
 	// ClientID and ClientSecret are the accepted credentials. Empty ones accept
 	// any client, for tests with several.
@@ -51,9 +53,10 @@ type IdentityProvider struct {
 	user     map[string]any
 	deny     string
 	handlers map[string]http.Handler
-	codes    map[string]grant // by authorization code
-	access   map[string]grant // by access token
-	refresh  map[string]grant // by refresh token
+	pushed   map[string]url.Values // by request_uri
+	codes    map[string]grant      // by authorization code
+	access   map[string]grant      // by access token
+	refresh  map[string]grant      // by refresh token
 }
 
 // grant is what an authorization request turned into.
@@ -186,6 +189,8 @@ func (p *IdentityProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusFound)
 	case pathOf(p.Endpoints.TokenURL):
 		p.serveToken(w, r)
+	case pathOf(p.Endpoints.PushedAuthorizationURL):
+		p.servePush(w, r)
 	case pathOf(p.Endpoints.UserInfoURL):
 		g, ok := p.granted(r)
 		if !ok {
@@ -242,6 +247,9 @@ func (p *IdentityProvider) discovery() map[string]any {
 	if p.SendIssuer {
 		doc["authorization_response_iss_parameter_supported"] = true
 	}
+	if p.Endpoints.PushedAuthorizationURL != "" {
+		doc["pushed_authorization_request_endpoint"] = p.Endpoints.PushedAuthorizationURL
+	}
 	for name, value := range p.Discovery {
 		if value == nil {
 			delete(doc, name)
@@ -260,6 +268,16 @@ func (p *IdentityProvider) Authorize(authorizationURL string) (string, error) {
 		return "", err
 	}
 	q := u.Query()
+	if uri := q.Get("request_uri"); uri != "" {
+		p.mu.Lock()
+		pushed := p.pushed[uri]
+		delete(p.pushed, uri)
+		p.mu.Unlock()
+		if pushed == nil || pushed.Get("client_id") != q.Get("client_id") {
+			return "", fmt.Errorf("unknown request_uri %q", uri)
+		}
+		q = pushed
+	}
 	callback, err := url.Parse(q.Get("redirect_uri"))
 	switch {
 	case err != nil || !callback.IsAbs():
@@ -296,29 +314,57 @@ func (p *IdentityProvider) Authorize(authorizationURL string) (string, error) {
 	return callback.String(), nil
 }
 
-func (p *IdentityProvider) serveToken(w http.ResponseWriter, r *http.Request) {
+// client returns the id of the client that has sent a form, or answers the
+// request itself.
+func (p *IdentityProvider) client(w http.ResponseWriter, r *http.Request) (id string, ok bool) {
 	fail := func(status int, code string) { writeJSON(w, status, map[string]any{"error": code}) }
 	if r.Method != http.MethodPost || r.ParseForm() != nil {
 		fail(http.StatusBadRequest, "invalid_request")
-		return
+		return "", false
 	}
 	id, given := r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	if h := r.Header.Get("Authorization"); h != "" {
 		var err error
 		if id, given, err = oauth.DecodeBasicCredentials(h); err != nil {
 			fail(http.StatusUnauthorized, "invalid_client")
-			return
+			return "", false
 		}
 	}
 	asserted := r.PostForm.Get("client_assertion") != ""
 	if p.ClientID != "" && id != p.ClientID && !asserted || p.ClientSecret != "" && !secret.Equal(given, p.ClientSecret) && !asserted {
 		fail(http.StatusUnauthorized, "invalid_client")
+		return "", false
+	}
+	return id, true
+}
+
+// servePush remembers an authorization request (RFC 9126).
+func (p *IdentityProvider) servePush(w http.ResponseWriter, r *http.Request) {
+	id, ok := p.client(w, r)
+	if !ok {
 		return
 	}
+	request, uri := maps.Clone(r.PostForm), "urn:ietf:params:oauth:request_uri:"+rand.Text()
+	request.Set("client_id", id)
+	p.mu.Lock()
+	if p.pushed == nil {
+		p.pushed = map[string]url.Values{}
+	}
+	p.pushed[uri] = request
+	p.mu.Unlock()
+	writeJSON(w, http.StatusCreated, map[string]any{"request_uri": uri, "expires_in": 60})
+}
+
+func (p *IdentityProvider) serveToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := p.client(w, r)
+	if !ok {
+		return
+	}
+	fail := func(status int, code string) { writeJSON(w, status, map[string]any{"error": code}) }
 
 	p.mu.Lock()
 	var g grant
-	ok := false
+	ok = false
 	switch r.PostForm.Get("grant_type") {
 	case oauth.GrantAuthorizationCode:
 		code := r.PostForm.Get("code")

@@ -56,7 +56,7 @@ func (v *verifier) key() string {
 }
 
 func (p *Plugin) identify(ctx context.Context, r *betterauth.Request) (*verifier, error) {
-	s, err := storedSession(ctx, r)
+	s, err := r.AuthenticateStored(ctx)
 	if err != nil {
 		return nil, err
 	}

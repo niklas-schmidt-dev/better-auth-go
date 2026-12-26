@@ -71,10 +71,11 @@ var byteOrderMark = []byte("\ufeff")
 var errNotJSON = errors.New("Metadata document is not valid JSON")
 
 // ParseDocument reads the metadata document that was found at the URL clientID
-// and checks it with the Profile and OriginBound of c. Members that are not known
-// are dropped. The error is meant for the publisher of the document, as are the
-// warnings about a valid one.
-func (c *Config) ParseDocument(clientID string, data []byte) (doc *oauthprovider.ClientDocument, warnings []string, err error) {
+// and checks it with the Profile and OriginBound of c. Members that are not known are
+// in Extra. The provider only stores those that one of its extensions has defined. The
+// error is meant for the publisher of the document, as are the warnings about a valid
+// one.
+func (c *ResolverConfig) ParseDocument(clientID string, data []byte) (doc *oauthprovider.ClientDocument, warnings []string, err error) {
 	data = bytes.TrimPrefix(data, byteOrderMark)
 	ordered, err := jsonx.Parse(data)
 	if err != nil {
@@ -111,7 +112,6 @@ func (c *Config) ParseDocument(clientID string, data []byte) (doc *oauthprovider
 	if err := c.checkDocument(clientID, doc, members); err != nil {
 		return nil, nil, err
 	}
-	doc.Extra = nil
 	if doc.AuthMethod == nil {
 		none := "none"
 		doc.AuthMethod = &none
@@ -131,7 +131,7 @@ func forbidden(member string) error {
 	return fmt.Errorf("metadata document MUST NOT contain %q", member)
 }
 
-func (c *Config) checkDocument(clientID string, doc *oauthprovider.ClientDocument, members map[string]any) error {
+func (c *ResolverConfig) checkDocument(clientID string, doc *oauthprovider.ClientDocument, members map[string]any) error {
 	mcp := c.Profile == ProfileMCP
 	switch {
 	case doc.ClientID != clientID:
@@ -157,7 +157,7 @@ func (c *Config) checkDocument(clientID string, doc *oauthprovider.ClientDocumen
 			return err
 		}
 	}
-	return c.checkOrigins(clientID, doc, members)
+	return c.checkOrigins(clientID, members)
 }
 
 func isNotRedirect(uri string) bool {
@@ -212,7 +212,7 @@ func checkInformative(name, uri string) error {
 	return nil
 }
 
-func (c *Config) checkOrigins(clientID string, doc *oauthprovider.ClientDocument, members map[string]any) error {
+func (c *ResolverConfig) checkOrigins(clientID string, members map[string]any) error {
 	id, err := netx.ParseURL(clientID)
 	if err != nil {
 		return errors.New("client_id is not a valid URL")
@@ -223,7 +223,7 @@ func (c *Config) checkOrigins(clientID string, doc *oauthprovider.ClientDocument
 	}
 	for _, name := range bound {
 		v, given := members[name]
-		if _, unknown := doc.Extra[name]; unknown || !given {
+		if !given {
 			continue
 		}
 		var uris []any

@@ -133,7 +133,7 @@ func parseFlow(q netx.Query) *flow {
 	issuedAt, _ := q.Get(paramIssuedAt)
 	f.issuedAt = millis(js.ParseNumber(issuedAt))
 	f.postLogin, _ = q.Get(paramPostLogin)
-	for _, name := range []string{paramSignature, paramExpiry, paramIssuedAt, paramPostLogin} {
+	for _, name := range []string{paramSignature, paramExpiry, paramIssuedAt, paramPostLogin, paramNames} {
 		f.query.Del(name)
 	}
 	return f

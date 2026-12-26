@@ -10,12 +10,29 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 )
 
-type originSet struct{ netx.Origins }
+// originSet holds the trusted origins of a request.
+type originSet struct {
+	netx.Origins
+	// configured are those without the origin of the request itself. It is nil if they
+	// are the same.
+	configured *netx.Origins
+}
 
 type originFunc = func(ctx context.Context) ([]string, error)
 
 // TrustsURL reports whether url belongs to a trusted origin.
 func (r *Request) TrustsURL(url string) bool { return r.origins.Trusts(url) }
+
+// TrustsTarget reports whether the server may send a request of its own to url, even if
+// the host is internal. That is TrustsURL, except that a server without a base URL does
+// not trust the origin that it has taken from the request: the client chooses the
+// header Host.
+func (r *Request) TrustsTarget(url string) bool {
+	if c := r.origins.configured; c != nil {
+		return c.Trusts(url)
+	}
+	return r.origins.Trusts(url)
+}
 
 // ListsOrigin reports whether an origin is trusted by name and not only through a
 // wildcard. That is needed where any page of a trusted domain could act for the
@@ -51,9 +68,9 @@ func (a *Auth) setupOrigins(env string) {
 // resolveOrigins computes the trusted origins of a request, which may be nil. ctx
 // belongs to its [Request].
 func (a *Auth) resolveOrigins(ctx context.Context, req *http.Request) (originSet, error) {
-	var more []string
+	var own, more []string
 	if a.staticBaseURL == "" && a.config.DynamicBaseURL == nil && req != nil {
-		more = a.base.Origins(req)
+		own = a.base.Origins(req)
 	}
 	for _, f := range a.originFuncs {
 		found, err := f(ctx)
@@ -62,10 +79,15 @@ func (a *Auth) resolveOrigins(ctx context.Context, req *http.Request) (originSet
 		}
 		more = append(more, found...)
 	}
-	if len(more) == 0 {
-		return originSet{a.origins}, nil
+	set := originSet{Origins: a.origins}
+	if len(more) > 0 {
+		set.Origins = a.origins.With(more...)
 	}
-	return originSet{a.origins.With(more...)}, nil
+	if len(own) > 0 {
+		configured := set.Origins
+		set.Origins, set.configured = configured.With(own...), &configured
+	}
+	return set, nil
 }
 
 // TrustsProvider reports whether the provider may link accounts without

@@ -130,7 +130,15 @@ func TestVerificationURI(t *testing.T) {
 		"/device?lang=en":                   {betterauthtest.BaseURL + "/device?lang=en", betterauthtest.BaseURL + "/device?lang=en&user_code=ABC-123"},
 		"https://example.com/d?user_code=x": {"https://example.com/d?user_code=x", "https://example.com/d?user_code=ABC-123"},
 	} {
-		_, srv := newServer(t, device.Config{VerificationURI: uri, GenerateUserCode: letters})
+		var p *device.Plugin
+		var srv *betterauthtest.Instance
+		p, srv = newServer(t, device.Config{VerificationURI: uri, GenerateUserCode: letters, OnRequest: func(ctx context.Context, _ device.CodeRequest) error {
+			r, _ := betterauth.RequestFrom(ctx)
+			if got, err := p.VerificationURI(r, "ABC-123"); err != nil || got != want[1] {
+				t.Errorf("%q: VerificationURI = %s, %v", uri, got, err)
+			}
+			return nil
+		}})
 		if res := requestCode(t, srv.Client(), nil); res.VerificationURI != want[0] || res.VerificationURIComplete != want[1] {
 			t.Errorf("%q: %s and %s", uri, res.VerificationURI, res.VerificationURIComplete)
 		}
@@ -758,8 +766,11 @@ func grant() *device.Grant {
 			}
 			return &betterauth.Error{Status: 400, Extra: map[string]any{"error": "invalid_grant", "error_description": "wrong endpoint"}}
 		},
-		Describe: func(_ context.Context, code *device.DeviceCode) (map[string]any, error) {
-			return map[string]any{"resource": code.Extra["resources"], "status": "forged", "user_code": "forged", "client_id": "forged", "scope": "forged"}, nil
+		CheckApproval: func(_ context.Context, code *device.DeviceCode) error {
+			if code.Extra["owner"] == nil {
+				return nil
+			}
+			return &betterauth.Error{Status: 400, Extra: map[string]any{"error": "invalid_request", "error_description": "wrong page"}}
 		},
 	}
 }
@@ -784,39 +795,50 @@ func TestGrant(t *testing.T) {
 		t.Error("OnRequest ran for a refused request")
 	}
 
-	codes := requestCode(t, c, map[string]any{"client_id": "app-1", "resource": "https://api.example.com", "scope": "read"})
-	v := lookup(t, phone, codes.UserCode).Want(t, 200).Decode[map[string]any](t)
-	if v["user_code"] != codes.UserCode || v["status"] != "pending" || v["client_id"] != "app-1" || v["scope"] != "read" || fmt.Sprint(v["resource"]) != "[https://api.example.com]" {
-		t.Errorf("answer %v", v)
+	codes := requestCode(t, c, map[string]any{"client_id": "app-1", "resource": "https://api.example.com", "scope": "read write"})
+	// The endpoints of the plugin do not serve the codes of the grant.
+	for _, r := range []*betterauthtest.Reply{
+		lookup(t, phone, codes.UserCode), decide(t, phone, "approve", codes.UserCode), decide(t, phone, "deny", codes.UserCode),
+	} {
+		if e := r.Want(t, 400).Decode[oauthError](t); e.Error != "invalid_request" || e.Description != "wrong page" {
+			t.Errorf("error %+v", e)
+		}
 	}
-	if v := lookup(t, srv.Client(), codes.UserCode).Decode[map[string]any](t); len(v) != 2 {
-		t.Errorf("answer to somebody else %v", v)
+	if row := stored(t, srv, codes.DeviceCode); row.Status != device.Pending || row.UserID != nil {
+		t.Errorf("row %+v", row)
 	}
-	decide(t, phone, "approve", codes.UserCode).Want(t, 200)
+
+	// The grant asks the user itself.
+	ctx := t.Context()
+	user := phone.Get(t, "/get-session").Decode[betterauth.SessionUser](t).User
+	code, err := p.FindByUserCode(ctx, strings.ToLower(codes.UserCode))
+	if err != nil || code.CheckPending() != nil {
+		t.Fatalf("FindByUserCode = %+v, %v", code, err)
+	}
+	if err := p.Decide(ctx, code, device.Decision{Status: device.Approved, UserID: user.ID, Fields: db.Patch{"scope": "read"}}); err != nil {
+		t.Fatal(err)
+	}
 	refused(t, c.Post(t, "/device/token", map[string]any{"grant_type": device.GrantType, "device_code": codes.DeviceCode, "client_id": "app-1"}), 400, "invalid_grant", nil)
 
 	// The grant redeems the code itself.
-	ctx, failure := t.Context(), errors.New("no such resource")
-	redeem := func(owner string, prepare func(context.Context, *device.DeviceCode) error) (*device.Redeemed, error) {
-		return p.Redeem(ctx, device.Redemption{
-			DeviceCode: codes.DeviceCode,
-			Authorize:  func(context.Context, *device.DeviceCode) (db.Query, error) { return db.Eq("owner", owner), nil },
-			Prepare:    prepare,
-		})
+	prepare := func(owner string) (*device.Redemption, error) {
+		time.Sleep(2 * time.Millisecond) // longer than the interval
+		return p.PrepareRedemption(ctx, codes.DeviceCode, func(context.Context, *device.DeviceCode) (db.Query, error) { return db.Eq("owner", owner), nil })
 	}
-	if _, err := redeem("app-1", func(context.Context, *device.DeviceCode) error { return failure }); err != failure {
-		t.Errorf("error %v", err)
+	rd, err := prepare("app-1")
+	if err != nil || rd.User.Email != betterauthtest.TestUser().Email || *rd.Code.Scope != "read" || fmt.Sprint(rd.Code.Extra["resources"]) != "[https://api.example.com]" {
+		t.Fatalf("PrepareRedemption = %+v, %v", rd, err)
 	}
-	time.Sleep(2 * time.Millisecond)
-	if _, err := redeem("app-2", nil); !hasError(err, "invalid_grant") {
+	if other, err := prepare("app-2"); err != nil || !hasError(other.Claim(ctx), "invalid_grant") {
 		t.Errorf("another client: %v", err)
 	}
-	time.Sleep(2 * time.Millisecond)
-	res, err := redeem("app-1", nil)
-	if err != nil || res.User.Email != betterauthtest.TestUser().Email || fmt.Sprint(res.Code.Extra["resources"]) != "[https://api.example.com]" {
-		t.Fatalf("Redeem = %+v, %v", res, err)
+	if err := rd.Claim(ctx); err != nil {
+		t.Error(err)
 	}
-	if _, err := redeem("app-1", nil); !hasError(err, "invalid_grant") {
+	if err := rd.Claim(ctx); !hasError(err, "invalid_grant") {
+		t.Errorf("second claim: %v", err)
+	}
+	if _, err := prepare("app-1"); !hasError(err, "invalid_grant") {
 		t.Errorf("second redemption: %v", err)
 	}
 
@@ -837,4 +859,151 @@ func TestGrantAlone(t *testing.T) {
 	_, srv := newServer(t, device.Config{Grant: grant()})
 	refused(t, srv.Client().Post(t, "/device/code", map[string]any{"client_id": "tv"}), 400, "invalid_client", nil)
 	requestCode(t, srv.Client(), map[string]any{"client_id": "app-1", "resource": "x"})
+}
+
+func TestPolling(t *testing.T) {
+	t.Parallel()
+	t.Run("a refused poll does not extend the wait", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			_, srv := newServer(t, device.Config{Interval: 2 * time.Second})
+			codes := requestCode(t, srv.Client(), nil)
+			refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "authorization_pending", device.ErrAuthorizationPending)
+			time.Sleep(time.Second)
+			refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "slow_down", device.ErrPollingTooFrequently)
+			time.Sleep(time.Second)
+			refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "authorization_pending", device.ErrAuthorizationPending)
+		})
+	})
+	t.Run("an expired code is not worth waiting for", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			_, srv := newServer(t, device.Config{ExpiresIn: time.Minute})
+			codes := requestCode(t, srv.Client(), nil)
+			time.Sleep(time.Minute - 500*time.Millisecond)
+			refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "authorization_pending", device.ErrAuthorizationPending)
+			time.Sleep(time.Second)
+			refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "expired_token", device.ErrExpiredDeviceCode)
+			refused(t, poll(t, srv.Client(), codes.DeviceCode), 400, "invalid_grant", device.ErrInvalidDeviceCode)
+		})
+	})
+}
+
+func TestDecisionRace(t *testing.T) {
+	t.Parallel()
+	t.Run("a denial comes between reading and writing", func(t *testing.T) {
+		t.Parallel()
+		var between func()
+		_, srv := newServer(t, device.Config{Grant: &device.Grant{
+			AuthorizeRequest: func(context.Context, *device.CodeInput) (*device.Authorization, error) { return nil, nil },
+			CheckApproval: func(context.Context, *device.DeviceCode) error { // runs after the code is read
+				if f := between; f != nil {
+					between = nil
+					f()
+				}
+				return nil
+			},
+		}, ValidateClient: func(context.Context, string) (bool, error) { return true, nil }})
+		phone := srv.SignIn(t)
+		codes := requestCode(t, srv.Client(), nil)
+		lookup(t, phone, codes.UserCode).Want(t, 200)
+		between = func() { decide(t, phone, "deny", codes.UserCode).Want(t, 200) }
+		refused(t, decide(t, phone, "approve", codes.UserCode), 400, "invalid_request", device.ErrAlreadyProcessed)
+		if got := stored(t, srv, codes.DeviceCode).Status; got != device.Denied {
+			t.Errorf("status %s", got)
+		}
+	})
+	t.Run("at once", func(t *testing.T) {
+		t.Parallel()
+		_, srv := newServer(t, device.Config{})
+		phone := srv.SignIn(t)
+		codes := requestCode(t, srv.Client(), nil)
+		lookup(t, phone, codes.UserCode).Want(t, 200)
+		statuses := make([]int, 8)
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Go(func() { statuses[i] = decide(t, phone, []string{"approve", "deny"}[i%2], codes.UserCode).Status })
+		}
+		wg.Wait()
+		won, want := 0, device.Status("")
+		for i, status := range statuses {
+			if status == 200 {
+				won++
+				want = []device.Status{device.Approved, device.Denied}[i%2]
+			}
+		}
+		if got := stored(t, srv, codes.DeviceCode).Status; won != 1 || got != want {
+			t.Errorf("%d decisions counted, the status is %s, want %s", won, got, want)
+		}
+	})
+	// A code is good until the moment it expires, which is too late to write.
+	t.Run("expired", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			p, srv := newServer(t, device.Config{ExpiresIn: time.Minute, Interval: -1})
+			phone := srv.SignIn(t)
+			open, approved := requestCode(t, srv.Client(), nil), requestCode(t, srv.Client(), nil)
+			lookup(t, phone, open.UserCode).Want(t, 200)
+			approve(t, phone, approved.UserCode)
+			rd, err := p.PrepareRedemption(t.Context(), approved.DeviceCode, func(context.Context, *device.DeviceCode) (db.Query, error) { return db.Eq("clientId", "tv"), nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Until(stored(t, srv, open.DeviceCode).ExpiresAt))
+			refused(t, decide(t, phone, "approve", open.UserCode), 400, "expired_token", device.ErrExpiredUserCode)
+			if got := stored(t, srv, open.DeviceCode).Status; got != device.Pending {
+				t.Errorf("status %s", got)
+			}
+			if err := rd.Claim(t.Context()); !hasError(err, "expired_token") || !errors.Is(err, device.ErrExpiredDeviceCode) {
+				t.Errorf("claim of an expired code: %v", err)
+			}
+		})
+	})
+}
+
+// A grant that asks the user itself does not depend on a lookup.
+func TestDecide(t *testing.T) {
+	t.Parallel()
+	p, srv := newServer(t, device.Config{})
+	owner, other := srv.SignIn(t), eve(t, srv)
+	id := func(c *betterauthtest.Client) string {
+		return c.Get(t, "/get-session").Decode[betterauth.SessionUser](t).User.ID
+	}
+	ownerID, otherID, ctx := id(owner), id(other), t.Context()
+	find := func(more map[string]any) *device.DeviceCode {
+		t.Helper()
+		code, err := p.FindByUserCode(ctx, requestCode(t, srv.Client(), more).UserCode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	for _, status := range []device.Status{device.Approved, device.Denied} {
+		code := find(nil)
+		if err := p.Decide(ctx, code, device.Decision{Status: status, UserID: ownerID}); err != nil {
+			t.Fatal(err)
+		}
+		if row := stored(t, srv, code.DeviceCode); row.Status != status || *row.UserID != ownerID {
+			t.Errorf("row %+v", row)
+		}
+		// Whoever has read the code before is too late.
+		for _, user := range []string{ownerID, otherID} {
+			if err := p.Decide(ctx, code, device.Decision{Status: device.Approved, UserID: user}); !errors.Is(err, device.ErrAlreadyProcessed) {
+				t.Errorf("second decision: %v", err)
+			}
+		}
+		if code, err := p.FindByUserCode(ctx, code.UserCode); err != nil || !errors.Is(code.CheckPending(), device.ErrAlreadyProcessed) {
+			t.Errorf("a decided code: %v", err)
+		}
+	}
+	bound := find(map[string]any{"user_id": ownerID})
+	if err := p.Decide(ctx, bound, device.Decision{Status: device.Denied, UserID: otherID}); !hasError(err, "access_denied") {
+		t.Errorf("decision about the code of somebody else: %v", err)
+	}
+	if err := p.Decide(ctx, bound, device.Decision{Status: device.Pending, UserID: ownerID}); err == nil {
+		t.Error("pending is no decision")
+	}
+	if _, err := p.FindByUserCode(ctx, "unknown"); !errors.Is(err, device.ErrInvalidUserCode) {
+		t.Errorf("error %v", err)
+	}
 }

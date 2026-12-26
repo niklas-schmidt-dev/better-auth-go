@@ -106,9 +106,11 @@ type Kind struct {
 	Permissions     access.Statements
 	PermissionsFunc func(ctx context.Context, referenceID string) (access.Statements, error)
 
-	// EnableSessions lets the key of a user take the place of a session: all
-	// endpoints and [betterauth.Auth.Session] accept it. Whoever has the key can
-	// then do what its user can.
+	// EnableSessions lets the key of a user take the place of a session: endpoints
+	// and [betterauth.Auth.Session] accept it. Whoever has the key can then do what
+	// its user can, except for what needs somebody who is signed in at the moment,
+	// such as a change of the password, the phone number or the second factor, and
+	// inviting members to an organization. See [betterauth.NeedStoredSession].
 	EnableSessions bool
 	// Headers may contain the key, "x-api-key" by default.
 	Headers []string

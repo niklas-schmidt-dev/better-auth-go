@@ -14,6 +14,7 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
+	"github.com/niklas-schmidt-dev/better-auth-go/opt"
 )
 
 // ClientQuery names a client.
@@ -101,7 +102,9 @@ func (p *Plugin) createClient(ctx context.Context, r *betterauth.Request, in *Cr
 	if err := p.authorizeClient(ctx, r, s, ActionCreate, ""); err != nil {
 		return ClientInfo{}, err
 	}
-	n := newClient{source: managed, spec: &clientSpec{ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata}}
+	n := newClient{source: SourceUser, spec: &clientSpec{
+		ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata,
+	}}
 	if err := p.setOwner(ctx, &n, s); err != nil {
 		return ClientInfo{}, err
 	}
@@ -117,7 +120,8 @@ func (p *Plugin) adminCreateClient(ctx context.Context, r *betterauth.Request, i
 		return ClientInfo{}, err
 	}
 	n := newClient{source: managed, machineScopes: normalScopes(in.MachineScopes), resources: Resources(in.Resources).list(), spec: &clientSpec{
-		ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata, subjectType: in.SubjectType, skipConsent: in.SkipConsent,
+		ClientMetadata: in.ClientMetadata, ClientAuthMetadata: in.ClientAuthMetadata, subjectType: in.SubjectType,
+		idTokenAlgorithm: in.IDTokenAlgorithm, secretExpiresAt: in.SecretExpiresAt, skipConsent: in.SkipConsent,
 		enableEndSession: in.EnableEndSession, requirePKCE: in.RequirePKCE, metadata: in.Metadata,
 	}}
 	if err := p.setOwner(ctx, &n, s); err != nil {
@@ -240,14 +244,14 @@ func (p *Plugin) updateClient(ctx context.Context, r *betterauth.Request, in *Up
 	if err != nil {
 		return ClientInfo{}, err
 	}
-	if c, err = p.changeClient(ctx, r, c, &AdminClientUpdate{ClientMetadata: in.Update}); err != nil {
+	if c, err = p.changeClient(ctx, r, c, &AdminClientUpdate{ClientChanges: in.Update.ClientChanges, IDTokenAlgorithm: in.Update.IDTokenAlgorithm}, byOwner); err != nil {
 		return ClientInfo{}, err
 	}
 	return c.info(), nil
 }
 
-// adminUpdateClient also lets somebody who is allowed to configure scopes do that
-// for clients of others, but nothing else.
+// adminUpdateClient also changes what the server decides about the clients of others,
+// and of those without an owner.
 func (p *Plugin) adminUpdateClient(ctx context.Context, r *betterauth.Request, in *AdminUpdateClientInput) (ClientInfo, error) {
 	s, err := session(ctx, r)
 	if err != nil {
@@ -270,11 +274,15 @@ func (p *Plugin) adminUpdateClient(ctx context.Context, r *betterauth.Request, i
 	if err != nil {
 		return ClientInfo{}, err
 	}
-	rest := in.Update
-	rest.MachineScopes = nil
-	onlyScopes := in.Update.MachineScopes != nil && reflect.ValueOf(rest).IsZero()
-	if !owns && !onlyScopes {
-		return ClientInfo{}, bare(http.StatusUnauthorized)
+	by := byAdministrator
+	if !owns {
+		by = byStranger
+		rest := in.Update
+		rest.MachineScopes, rest.EnableEndSession = nil, nil
+		if !reflect.ValueOf(rest).IsZero() || in.Update.MachineScopes == nil && in.Update.EnableEndSession == nil {
+			return ClientInfo{}, Error(http.StatusUnauthorized, "",
+				"only the client's owner can update it; on other clients, send only enable_end_session or client_credentials_scopes")
+		}
 	}
 	if in.Update.MachineScopes != nil {
 		in.Update.MachineScopes = normalScopes(in.Update.MachineScopes)
@@ -298,13 +306,22 @@ func (p *Plugin) adminUpdateClient(ctx context.Context, r *betterauth.Request, i
 			}
 		}
 	}
-	if c, err = p.changeClient(ctx, r, c, &in.Update); err != nil {
+	if c, err = p.changeClient(ctx, r, c, &in.Update, by); err != nil {
 		return ClientInfo{}, err
 	}
 	return c.adminInfo(), nil
 }
 
-func (p *Plugin) changeClient(ctx context.Context, r *betterauth.Request, c *Client, u *AdminClientUpdate) (*Client, error) {
+// editor says who changes a client.
+type editor uint8
+
+const (
+	byOwner         editor = iota
+	byAdministrator        // who owns it
+	byStranger             // an administrator who does not
+)
+
+func (p *Plugin) changeClient(ctx context.Context, r *betterauth.Request, c *Client, u *AdminClientUpdate, by editor) (*Client, error) {
 	if reflect.ValueOf(u).Elem().IsZero() {
 		return c, nil
 	}
@@ -312,23 +329,19 @@ func (p *Plugin) changeClient(ctx context.Context, r *betterauth.Request, c *Cli
 	if err != nil {
 		return nil, err
 	}
-	merged.apply(&u.ClientMetadata)
+	merged.apply(u)
 	src, d := managed, (*ClientDiscovery)(nil)
 	if text(c.DiscoveryID) != "" {
-		src, d = discovered, p.discovery(*c.DiscoveryID)
+		src, d = SourceDocument, p.discovery(*c.DiscoveryID)
 	}
 	if err := merged.complete(p.defaultApplicationType(src, merged)); err != nil {
 		return nil, err
 	}
-	if err := p.checkClient(ctx, r, merged, src, d); err != nil {
+	if err := p.checkChange(ctx, r, c, u, by, merged, src, d); err != nil {
 		return nil, err
 	}
 
-	change := &clientSpec{
-		ClientMetadata: u.ClientMetadata, ClientAuthMetadata: ClientAuthMetadata{DPoPBound: u.DPoPBound},
-		skipConsent: u.SkipConsent, enableEndSession: u.EnableEndSession, disabled: u.Disabled, metadata: u.Metadata,
-	}
-	set := change.client().patch(&u.ClientMetadata)
+	set := u.patch()
 	grants := u.GrantTypes
 	if grants == nil {
 		grants = c.GrantTypes
@@ -339,7 +352,10 @@ func (p *Plugin) changeClient(ctx context.Context, r *betterauth.Request, c *Cli
 	case u.MachineScopes != nil:
 		set["clientCredentialsScopes"] = u.MachineScopes
 	}
-	if src != discovered { // there it says when the document was read
+	if u.RedirectURIs != nil && c.Sector != nil { // see Client.Sector
+		set["sectorIdentifier"] = sectorOf(c.ClientID, u.RedirectURIs)
+	}
+	if src != SourceDocument { // there it says when the document was read
 		set["updatedAt"] = seconds()
 	}
 	updated, err := p.Auth().DB().Update[Client](ctx, set, db.Eq("clientId", c.ClientID))
@@ -349,30 +365,77 @@ func (p *Plugin) changeClient(ctx context.Context, r *betterauth.Request, c *Cli
 	return updated, err
 }
 
-// patch returns the columns that are set.
-func (c *Client) patch(given *ClientMetadata) db.Patch {
-	set := db.Patch{}
+// checkChange checks the client as it will be.
+func (p *Plugin) checkChange(ctx context.Context, r *betterauth.Request, c *Client, u *AdminClientUpdate, by editor, merged *clientSpec, src ClientSource, d *ClientDiscovery) error {
+	if by == byStranger {
+		// The metadata stays as it is. Other rules may have applied when it was stored.
+		if u.MachineScopes != nil && c.KeysURI != nil {
+			if problem := p.checkKeysURI(ctx, r, *c.KeysURI, c.ClientID, d); problem != "" {
+				return badRequest(codeInvalidMetadata, problem)
+			}
+		}
+		if is(u.EnableEndSession) && !is(c.EnableEndSession) {
+			return c.checkLogoutOrigins()
+		}
+		return nil
+	}
+	if err := u.checkLinks(); err != nil {
+		return err
+	}
+	if err := p.checkClient(ctx, r, merged, src, d); err != nil {
+		return err
+	}
+	if err := p.checkExtensionMetadata(ctx, merged, merged.metadata); err != nil {
+		return err
+	}
+	if by == byOwner && is(c.EnableEndSession) {
+		// What an administrator has allowed stays.
+		added := slices.DeleteFunc(slices.Clone(u.PostLogoutRedirectURIs), func(uri string) bool { return slices.Contains(c.PostLogoutRedirectURIs, uri) })
+		if err := checkLogoutOrigins(added, merged.RedirectURIs, "its redirect_uris"); err != nil {
+			return err
+		}
+	}
+	return u.SecretExpiresAt.check()
+}
+
+// patch returns the columns that are given.
+func (u *AdminClientUpdate) patch() db.Patch {
+	m, set := &u.ClientChanges, db.Patch{}
 	for name, v := range map[string]any{
-		"disabled": c.Disabled, "skipConsent": c.SkipConsent, "enableEndSession": c.EnableEndSession, "name": c.Name, "uri": c.URI,
-		"icon": c.Icon, "tos": c.Terms, "policy": c.Policy, "softwareId": c.SoftwareID, "softwareVersion": c.SoftwareVersion,
-		"softwareStatement": c.SoftwareStatement, "backchannelLogoutUri": c.BackchannelLogoutURI,
-		"backchannelLogoutSessionRequired": c.BackchannelLogoutSessionRequired, "applicationType": c.ApplicationType,
-		"dpopBoundAccessTokens": c.DPoPBound,
+		"disabled": u.Disabled, "skipConsent": u.SkipConsent, "enableEndSession": u.EnableEndSession, "name": m.Name, "uri": m.URI,
+		"icon": m.LogoURI, "tos": m.TermsURI, "policy": m.PolicyURI, "softwareId": m.SoftwareID, "softwareVersion": m.SoftwareVersion,
+		"softwareStatement": m.SoftwareStatement, "backchannelLogoutSessionRequired": m.BackchannelLogoutSessionRequired,
+		"frontchannelLogoutSessionRequired": m.FrontchannelLogoutSessionRequired, "applicationType": m.ApplicationType,
+		"dpopBoundAccessTokens": u.DPoPBound, "requirePushedAuthorizationRequests": u.RequirePushedRequests,
+		"idTokenSignedResponseAlg": u.IDTokenAlgorithm,
 	} {
 		if !reflect.ValueOf(v).IsNil() {
 			set[name] = v
 		}
 	}
-	for name, list := range map[string]Strings{
-		"scopes": c.Scopes, "contacts": c.Contacts, "redirectUris": given.RedirectURIs, "postLogoutRedirectUris": c.PostLogoutRedirectURIs,
-		"grantTypes": c.GrantTypes, "responseTypes": c.ResponseTypes,
+	for name, list := range map[string][]string{
+		"contacts": m.Contacts, "redirectUris": m.RedirectURIs, "postLogoutRedirectUris": m.PostLogoutRedirectURIs,
+		"grantTypes": m.GrantTypes, "responseTypes": m.ResponseTypes,
 	} {
 		if list != nil {
-			set[name] = []string(list)
+			set[name] = list
 		}
 	}
-	if c.Metadata != nil {
-		set["metadata"] = nullableObject(c.Metadata)
+	if m.Scope != nil {
+		set["scopes"] = splitScopes(*m.Scope)
+	}
+	for channel, uri := range map[string]opt.Value[string]{"backchannelLogout": u.BackchannelLogoutURI, "frontchannelLogout": u.FrontchannelLogoutURI} {
+		if v, ok := uri.Get(); ok {
+			set[channel+"Uri"] = v
+		} else if uri.IsNull() {
+			set[channel+"Uri"], set[channel+"SessionRequired"] = nil, nil
+		}
+	}
+	if u.SecretExpiresAt != nil {
+		set["expiresAt"] = u.SecretExpiresAt.column()
+	}
+	if u.Metadata != nil {
+		set["metadata"] = nullableObject(withoutReservedMetadata(u.Metadata))
 	}
 	return set
 }
@@ -410,8 +473,10 @@ func (p *Plugin) deleteClient(ctx context.Context, r *betterauth.Request, in *Cl
 	if err != nil {
 		return none, err
 	}
-	_, err = p.Auth().DB().Delete[Client](ctx, db.Eq("clientId", c.ClientID))
-	return none, err
+	return none, p.endClient(ctx, c.ClientID, func(ctx context.Context) error {
+		_, err := p.Auth().DB().Delete[Client](ctx, db.Eq("clientId", c.ClientID))
+		return err
+	})
 }
 
 // RotateKeysInput replaces the keys of a client that has neither a session nor a secret.
@@ -443,7 +508,7 @@ func (p *Plugin) rotateKeys(ctx context.Context, r *betterauth.Request, in *Rota
 		return RotateKeysResult{}, err
 	}
 	c, err := p.verifyAssertion(ctx, r, assertionCheck{
-		token: in.ClientAssertion, kind: in.ClientAssertionType, audience: endpointURL(r, pathRotateKeys), endpointOnly: true,
+		token: in.ClientAssertion, kind: in.ClientAssertionType, endpoint: endpointURL(r, pathRotateKeys), endpointOnly: true,
 		accept: func(c *Client) error {
 			if err := p.refuseTrusted(c.ClientID); err != nil {
 				return err

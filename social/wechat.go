@@ -19,6 +19,8 @@ type WeChatConfig struct {
 	Config
 	// Language of the sign-in page: "cn", the default, or "en".
 	Language string
+	// RefreshURL replaces the URL of refresh requests, which is not TokenURL.
+	RefreshURL string
 }
 
 // WeChat returns the WeChat provider for website applications. WeChat does not
@@ -52,7 +54,7 @@ func WeChat(c WeChatConfig) oauth.Provider {
 				"secret", p.cfg.ClientSecret, "code", req.Code, "grant_type", oauth.GrantAuthorizationCode))
 		},
 		refresh: func(ctx context.Context, p *provider, refreshToken string) (*oauth.Tokens, error) {
-			return wechatToken(ctx, p, "https://api.weixin.qq.com/sns/oauth2/refresh_token",
+			return wechatToken(ctx, p, cmp.Or(c.RefreshURL, "https://api.weixin.qq.com/sns/oauth2/refresh_token"),
 				netx.Params("appid", p.cfg.ClientID, "grant_type", oauth.GrantRefreshToken, "refresh_token", refreshToken))
 		},
 		subject: anyID("unionid", "openid"),
@@ -63,7 +65,7 @@ func WeChat(c WeChatConfig) oauth.Provider {
 // wechatToken sends a token request. WeChat takes the parameters, including the
 // secret, in the query of a GET request and reports failures with status 200.
 func wechatToken(ctx context.Context, p *provider, endpoint string, query netx.Query) (*oauth.Tokens, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.String(), nil)
+	req, err := wechatRequest(ctx, endpoint, query)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +82,14 @@ func wechatToken(ctx context.Context, p *provider, endpoint string, query netx.Q
 	return tokens, nil
 }
 
+func wechatRequest(ctx context.Context, endpoint string, query netx.Query) (*http.Request, error) {
+	u, err := oauth.EndpointURL(endpoint, query)
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+}
+
 func wechatError(raw claims) error {
 	if code, _ := raw["errcode"].(float64); code != 0 {
 		return fmt.Errorf("social: WeChat error %v: %s", code, cmp.Or(raw.str("errmsg"), "unknown error"))
@@ -94,7 +104,7 @@ func wechatProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 		return nil, noProfile(errors.New("the token response has no openid"))
 	}
 	query := netx.Params("access_token", t.AccessToken, "openid", openID, "lang", "zh_CN")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.endpoints.UserInfoURL+"?"+query.String(), nil)
+	req, err := wechatRequest(ctx, p.endpoints.UserInfoURL, query)
 	if err != nil {
 		return nil, err
 	}

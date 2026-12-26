@@ -41,14 +41,12 @@ type server struct {
 
 func start(t *testing.T, c sso.Config, configure ...func(*betterauth.Config)) *server {
 	t.Helper()
-	if c.LookupHost == nil {
-		c.LookupHost = resolveTo("93.184.216.34")
-	}
 	s := &server{plugin: sso.New(c), idp: betterauthtest.NewIdentityProvider(issuer), saml: samltest.New()}
 	s.idp.SetUser(object{"sub": "idp-user-1", "email": "ada@example.com", "email_verified": true, "name": "Ada Lovelace", "picture": "https://idp.example.com/ada.png"})
 	configure = append([]func(*betterauth.Config){func(b *betterauth.Config) {
 		b.TrustedOrigins = append(b.TrustedOrigins, issuer, "https://saml.example.com", "https://app.example.com")
 		b.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		b.LookupHost = resolveTo("93.184.216.34")
 		b.Plugins = append(b.Plugins, s.plugin)
 	}}, configure...)
 	s.Instance = betterauthtest.New(t, configure...)

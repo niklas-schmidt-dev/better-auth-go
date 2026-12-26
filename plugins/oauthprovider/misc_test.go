@@ -65,11 +65,15 @@ func TestSignInAge(t *testing.T) {
 	t.Parallel()
 	signed := time.UnixMilli(1774295570569)
 	for query, want := range map[string]time.Time{
-		"ba_iat=1774295570569": signed, "client_id=x": {}, "ba_iat=0": {}, "ba_iat=-5": {}, "ba_iat=abc": {}, "ba_iat=": {}, "ba_iat=Infinity": {},
+		"ba_iat=1774295570569": signed, "client_id=x": {}, "ba_iat=0": {}, "ba_iat=-5": {}, "ba_iat=abc": {}, "ba_iat=": {}, "ba_iat=Infinity": {}, "ba_iat=9e15": {},
 	} {
 		if got := oauthprovider.ParseFlow(netx.ParseQuery(query)).IssuedAt(); !got.Equal(want) {
 			t.Errorf("%s: %s", query, got)
 		}
+	}
+	page := oauthprovider.ParseFlow(netx.ParseQuery("client_id=abc&exp=1777026604&sig=x&ba_iat=1774295570569&ba_pl=session-1&ba_param=client_id&ba_param=exp"))
+	if page.Query() != "client_id=abc" || page.PostLogin() != "session-1" || !page.IssuedAt().Equal(signed) {
+		t.Errorf("request is %s for %q", page.Query(), page.PostLogin())
 	}
 	f := oauthprovider.ParseFlow(netx.ParseQuery("ba_iat=" + strconv.FormatInt(signed.UnixMilli(), 10)))
 	for created, want := range map[time.Time]bool{signed: true, signed.Add(time.Second): true, signed.Add(-time.Millisecond): false, {}: false} {

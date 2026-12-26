@@ -7,9 +7,9 @@
 //	})
 //
 // The app opens the sign-in page of the website with its client id, a state and
-// a PKCE challenge. Once the user is signed in there, the server issues an
-// authorization code, which the website passes to the app through a link. The app
-// exchanges it for a session of its own at /electron/token.
+// a PKCE challenge. Once the user is signed in there, with a second factor if one is
+// needed, the server issues an authorization code, which the website passes to the app
+// through a link. The app exchanges it for a session of its own at /electron/token.
 package electron
 
 import (
@@ -18,12 +18,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/cookie"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
@@ -36,7 +38,8 @@ type Config struct {
 	// the client in the app uses.
 	ClientID string
 	// CodeExpiresIn is the lifetime of an authorization code, 5 minutes by
-	// default.
+	// default. It is also how long the user has for a sign-in that takes several
+	// requests.
 	CodeExpiresIn time.Duration
 	// RedirectCookieExpiresIn is how long the website can read the code from the
 	// cookie "<CookiePrefix>.<ClientID>", 2 minutes by default.
@@ -84,7 +87,7 @@ func New(c Config) *Plugin {
 	c.RedirectCookieExpiresIn = cmp.Or(c.RedirectCookieExpiresIn, 2*time.Minute)
 	p := &Plugin{config: c}
 	p.API.Token = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "electronToken", Methods: []string{http.MethodPost}, Path: "/electron/token",
+		Name: "electronToken", Methods: []string{http.MethodPost}, Path: "/electron/token", NoStore: true,
 		Doc: betterauth.Doc{Description: "Exchange the electron token for a session"},
 	}, p.token)
 	p.API.InitOAuthProxy = betterauth.NewEndpoint(betterauth.Spec{
@@ -92,8 +95,8 @@ func New(c Config) *Plugin {
 		Doc: betterauth.Doc{Description: "Initialize the OAuth proxy for the electron app"},
 	}, p.initOAuthProxy)
 	p.API.TransferUser = betterauth.NewEndpoint(betterauth.Spec{
-		Name: "electronTransferUser", Methods: []string{http.MethodPost}, Path: "/electron/transfer-user", NeedsHeader: true,
-		Use: []betterauth.Middleware{betterauth.NeedSession},
+		Name: "electronTransferUser", Methods: []string{http.MethodPost}, Path: "/electron/transfer-user", NeedsHeader: true, NoStore: true,
+		Use: []betterauth.Middleware{betterauth.NeedStoredSession},
 		Doc: betterauth.Doc{Description: "Transfer the user to the electron app"},
 	}, p.transferUser)
 	return p
@@ -111,13 +114,14 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 
 	reg.Endpoints(&p.API)
 	reg.Errors(ErrInvalidClientID, errInvalidToken, ErrStateMismatch, ErrMissingCodeChallenge, ErrInvalidCodeVerifier, ErrMissingState, ErrMissingPKCE)
-	reg.After(betterauth.Always, p.answerRequest)
+	reg.After(betterauth.Always, p.keepRequest)
+	reg.AfterAll(p.concerns, p.answerRequest)
 	return nil
 }
 
 // issuesCode reports whether a sign-in with the method ends the request of the
 // app. The TypeScript plugin leaves out these methods, after which the website has
-// to call TransferUser.
+// to call TransferUser. The second factor has a rule of its own, see secondStep.
 func issuesCode(m betterauth.SignInMethod) bool {
 	switch m {
 	case "", betterauth.MethodSIWE, betterauth.MethodOIDC, betterauth.MethodSAML, betterauth.MethodTwoFactor:
@@ -126,79 +130,145 @@ func issuesCode(m betterauth.SignInMethod) bool {
 	return true
 }
 
-// request is what the app asks for. It travels in the query and, while the user
-// signs in, in a signed cookie.
+// secondStep matches the endpoints of the two-factor plugin that end a sign-in.
+var secondStep = betterauth.Paths("/two-factor/verify-totp", "/two-factor/verify-otp", "/two-factor/verify-backup-code")
+
+func firstStep(r *betterauth.Request) bool {
+	return strings.HasPrefix(r.Path, "/sign-in") || strings.HasPrefix(r.Path, "/sign-up")
+}
+
+// request is what the app asks for. It travels in the query and, if the sign-in takes
+// several requests, in a signed cookie.
 type request struct {
 	ClientID      string `json:"client_id"`
 	CodeChallenge string `json:"code_challenge"`
 	State         string `json:"state"`
+	// UserID is set in the cookie if a user has to prove a second factor. The
+	// request is not for anybody else then.
+	UserID string `json:"userId,omitzero"`
+	// ExpiresAt is when the cookie ends, in milliseconds. It does not depend on the
+	// browser.
+	ExpiresAt float64 `json:"expiresAt"`
 }
 
-func requestFrom(value func(name string) (string, bool)) (q request, ok bool) {
-	var valid [3]bool
-	q.ClientID, valid[0] = value("client_id")
-	q.CodeChallenge, valid[1] = value("code_challenge")
-	q.State, valid[2] = value("state")
-	return q, valid[0] && valid[1] && valid[2] && q.CodeChallenge != "" && q.State != ""
-}
+func (q *request) complete() bool { return q.CodeChallenge != "" && q.State != "" }
 
 const requestCookie = "transfer_token"
 
-// keepRequest renews the cookie when a session begins that is no sign-in, or a step
-// in between.
-func (p *Plugin) keepRequest(r *betterauth.Request) error {
-	c := r.NewCookie(requestCookie, p.config.CodeExpiresIn)
-	value, ok := r.SignedCookie(c.Name)
-	if !ok || value == "" {
+// asked returns the request in the query, or nil.
+func (p *Plugin) asked(r *betterauth.Request) *request {
+	for _, name := range []string{"client_id", "code_challenge", "state"} {
+		if len(r.Query[name]) != 1 {
+			return nil
+		}
+	}
+	q := &request{ClientID: r.Query.Get("client_id"), CodeChallenge: r.Query.Get("code_challenge"), State: r.Query.Get("state")}
+	if q.ClientID != p.config.ClientID || !q.complete() {
 		return nil
 	}
-	c.Value = value
+	return q
+}
+
+// remembered returns the request in the cookie, or nil if there is none that is still
+// good.
+func (p *Plugin) remembered(r *betterauth.Request) *request {
+	text, ok := r.SignedCookie(r.NewCookie(requestCookie, 0).Name)
+	if !ok || text == "" {
+		return nil
+	}
+	// Other cookies are signed with the same key, so it may be anything.
+	q := &request{}
+	if err := jsonx.Unmarshal([]byte(text), q); err != nil || !q.complete() || q.ExpiresAt <= float64(time.Now().UnixMilli()) {
+		return nil
+	}
+	return q
+}
+
+// remember puts a request into the cookie, until q.ExpiresAt.
+func (p *Plugin) remember(r *betterauth.Request, q request) error {
+	value, err := jsonx.Marshal(q)
+	if err != nil {
+		return err
+	}
+	left := math.Ceil((q.ExpiresAt - float64(time.Now().UnixMilli())) / 1000)
+	c := r.NewCookie(requestCookie, time.Duration(left)*time.Second)
+	c.Value = string(value)
 	return r.SetSignedCookie(c)
 }
 
-// answerRequest issues a code when a user the app has sent signs in.
+func (p *Plugin) start(r *betterauth.Request, q request, userID string) error {
+	q.UserID, q.ExpiresAt = userID, float64(time.Now().Add(p.config.CodeExpiresIn).UnixMilli())
+	return p.remember(r, q)
+}
+
+func (p *Plugin) forget(r *betterauth.Request) error {
+	return r.SetCookie(r.NewCookie(requestCookie, 0).Expired())
+}
+
+// keepRequest renews the cookie when a session begins that is no sign-in. Its end stays
+// the same.
+func (p *Plugin) keepRequest(_ context.Context, r *betterauth.Request) error {
+	if s := r.NewSession(); s == nil || issuesCode(s.Method) || secondStep(r) {
+		return nil
+	}
+	if q := p.remembered(r); q != nil {
+		return p.remember(r, *q)
+	}
+	return nil
+}
+
+// concerns matches the requests that begin or end a sign-in.
+func (p *Plugin) concerns(r *betterauth.Request) bool {
+	if secondStep(r) || r.PendingUser() != "" {
+		return true
+	}
+	if s := r.NewSession(); s != nil {
+		return issuesCode(s.Method)
+	}
+	return firstStep(r)
+}
+
+// answerRequest issues a code when a user the app has sent has signed in. It runs when
+// everybody else has agreed to the sign-in.
 func (p *Plugin) answerRequest(ctx context.Context, r *betterauth.Request) error {
-	c := r.NewCookie(requestCookie, p.config.CodeExpiresIn)
-	asked, complete := requestFrom(func(name string) (string, bool) { v := r.Query[name]; return r.Query.Get(name), len(v) == 1 })
-	complete = complete && asked.ClientID == p.config.ClientID
-	if complete && (strings.HasPrefix(r.Path, "/sign-in") || strings.HasPrefix(r.Path, "/sign-up")) {
-		// The sign-in may end with another request.
-		value, err := jsonx.Marshal(asked)
-		if err != nil {
-			return err
-		}
-		c.Value = string(value)
-		if err := r.SetSignedCookie(c); err != nil {
+	if secondStep(r) {
+		// A code from before is not the answer to this sign-in.
+		if err := p.clearCode(r); err != nil {
 			return err
 		}
 	}
 	started := r.NewSession()
-	if started == nil {
-		return nil
-	}
-	if !issuesCode(started.Method) {
-		return p.keepRequest(r)
-	}
-	s := &started.SessionUser
-	if stored, ok := r.SignedCookie(c.Name); ok && stored != "" {
-		// Other cookies are signed with the same key, so it may be anything.
-		var members map[string]any
-		complete = false
-		if jsonx.Unmarshal([]byte(stored), &members) == nil {
-			asked, complete = requestFrom(func(name string) (string, bool) { v, ok := members[name].(string); return v, ok })
+	if err := r.Err(); err != nil {
+		if _, redirect := betterauth.RedirectLocation(err); !redirect || started == nil {
+			return nil
 		}
 	}
-	if err := r.SetCookie(c.Expired()); err != nil {
-		return err
-	}
-	if !complete || asked.ClientID != p.config.ClientID {
+	asked := p.asked(r)
+	if started == nil {
+		if user := r.PendingUser(); user != "" || asked != nil && firstStep(r) {
+			if err := p.clearCode(r); err != nil || asked == nil {
+				return err
+			}
+			return p.start(r, *asked, user)
+		}
 		return nil
 	}
-	if current := r.Session(); current != nil {
-		s = current
+	if asked == nil || !firstStep(r) {
+		if q := p.remembered(r); q != nil {
+			asked = q
+		}
 	}
-	code, err := p.issue(ctx, r, s, asked)
-	if err != nil || r.Err() != nil {
+	if asked == nil || asked.ClientID != p.config.ClientID {
+		return nil
+	}
+	if asked.UserID == "" && secondStep(r) || asked.UserID != "" && asked.UserID != started.User.ID {
+		return p.forget(r)
+	}
+	code, err := p.issue(ctx, r, &started.SessionUser, asked)
+	if err != nil || code == "" {
+		return err
+	}
+	if err := p.forget(r); err != nil || r.Err() != nil {
 		return err // a redirect stays one; the website finds the code in the cookie
 	}
 	var members map[string]any
@@ -233,13 +303,32 @@ func hash(token string) string {
 
 func identifier(code string) string { return "electron:" + code }
 
-// issue stores a code for the user of s and puts it into the redirect cookie.
-func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser, asked request) (string, error) {
+// codeCookie has the code for the scripts of the website.
+func (p *Plugin) codeCookie(r *betterauth.Request) cookie.Cookie {
+	c := r.NewCookie("session_token", p.config.RedirectCookieExpiresIn)
+	c.Name, c.HTTPOnly = p.config.CookiePrefix+"."+p.config.ClientID, false
+	return c
+}
+
+func (p *Plugin) clearCode(r *betterauth.Request) error {
+	return r.SetCookie(p.codeCookie(r).Expired())
+}
+
+// issue stores a code for the user of s and puts it into the cookie for the website.
+// It returns "" if the session has ended.
+func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser, asked *request) (string, error) {
 	if asked.State == "" {
 		return "", ErrMissingState.WithStatus(http.StatusBadRequest)
 	}
 	if asked.CodeChallenge == "" {
 		return "", ErrMissingPKCE.WithStatus(http.StatusBadRequest)
+	}
+	source, err := p.Auth().Sessions.Get(ctx, s.Session.Token)
+	if errors.Is(err, db.ErrNotFound) || err == nil && (source.User.ID != s.User.ID || !source.Session.ExpiresAt.After(time.Now())) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	code := secret.RandomStringFrom(32, secret.Alphanumeric)
 	value, err := jsonx.Marshal(grant{s.User.ID, hash(s.Session.Token), asked.CodeChallenge, asked.State})
@@ -262,8 +351,8 @@ func (p *Plugin) issue(ctx context.Context, r *betterauth.Request, s *betterauth
 	if err != nil {
 		return "", err
 	}
-	c := r.NewCookie("session_token", p.config.RedirectCookieExpiresIn)
-	c.Name, c.Value, c.HTTPOnly = p.config.CookiePrefix+"."+p.config.ClientID, base64.URLEncoding.EncodeToString(token), false
+	c := p.codeCookie(r)
+	c.Value = base64.URLEncoding.EncodeToString(token)
 	return code, r.SetCookie(c)
 }
 
@@ -285,8 +374,8 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 		return betterauth.SignInResult{}, err
 	}
 	var g grant
-	if err := jsonx.Unmarshal([]byte(v.Value), &g); err != nil {
-		return betterauth.SignInResult{}, errInvalidToken.WithStatus(http.StatusInternalServerError)
+	if err := jsonx.Unmarshal([]byte(v.Value), &g); err != nil || g.SourceSession == "" {
+		return betterauth.SignInResult{}, errInvalidToken.WithStatus(http.StatusNotFound)
 	}
 	switch {
 	case !secret.Equal(g.State, in.State):
@@ -296,13 +385,12 @@ func (p *Plugin) token(ctx context.Context, r *betterauth.Request, in *TokenInpu
 	case !secret.Equal(oauth.CodeChallenge(in.CodeVerifier), g.CodeChallenge):
 		return betterauth.SignInResult{}, ErrInvalidCodeVerifier.WithStatus(http.StatusBadRequest)
 	}
-	// The session in the browser may have been revoked since, for example because
-	// a second factor is missing.
+	// The session in the browser may have been revoked since.
 	sessions, err := p.Auth().Sessions.ByUser(ctx, g.UserID)
 	if err != nil {
 		return betterauth.SignInResult{}, err
 	}
-	if g.SourceSession == "" || !slices.ContainsFunc(sessions, func(s betterauth.Session) bool { return secret.Equal(hash(s.Token), g.SourceSession) }) {
+	if !slices.ContainsFunc(sessions, func(s betterauth.Session) bool { return secret.Equal(hash(s.Token), g.SourceSession) }) {
 		return betterauth.SignInResult{}, errInvalidToken.WithStatus(http.StatusNotFound)
 	}
 	user, err := p.Auth().Users.Get(ctx, g.UserID)
@@ -345,7 +433,10 @@ func (p *Plugin) transferUser(ctx context.Context, r *betterauth.Request, in *Tr
 	if in.ClientID != p.config.ClientID {
 		return TransferUserResult{}, ErrInvalidClientID.WithStatus(http.StatusBadRequest)
 	}
-	code, err := p.issue(ctx, r, r.Session(), request{in.ClientID, in.CodeChallenge, in.State})
+	code, err := p.issue(ctx, r, r.Session(), &request{ClientID: in.ClientID, CodeChallenge: in.CodeChallenge, State: in.State})
+	if err == nil && code == "" {
+		err = ErrInvalidClientID.WithStatus(http.StatusBadRequest)
+	}
 	if err != nil {
 		return TransferUserResult{}, err
 	}

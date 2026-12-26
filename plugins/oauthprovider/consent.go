@@ -21,7 +21,10 @@ type ConsentInput struct {
 	// Scope and Claims limit the consent to a part of the request.
 	Scope  *string      `json:"scope" doc:"List of accept of accepted space-separated scopes. If none is provided, then all originally requested scopes are accepted."`
 	Claims *ClaimsParam `json:"claims" doc:"Accepted OIDC claims request object. If none is provided, then all originally requested claims are accepted."`
-	Query  *string      `json:"oauth_query" doc:"The redirected page's query parameters"`
+	// ReferenceID is what the user has chosen to consent for. PostLogin.Reference
+	// decides about it.
+	ReferenceID *string `json:"reference_id" check:"min=1" doc:"The reference the user chose for this consent, such as an organization ID. postLogin.consentReferenceId receives it and decides whether to accept it."`
+	Query       *string `json:"oauth_query" doc:"The redirected page's query parameters"`
 }
 
 // ClaimsParam is a claims parameter (OpenID Connect Core §5.5): a string with
@@ -67,31 +70,49 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 	if clientID == "" {
 		return RedirectResult{}, badRequest(codeInvalidClient, "client_id is required")
 	}
-	requested := []string{}
-	if scope, given := q.Get("scope"); given {
-		requested = splitScopes(scope)
-	}
-	scopes := requested
+	offered := consentParts{scopes: scopeList(get("scope")), resources: values(q, "resource")}
+	approved := offered
 	if in.Scope != nil {
-		if scopes = splitScopes(*in.Scope); !containsAll(requested, scopes) {
+		if approved.scopes = scopeList(*in.Scope); !containsAll(offered.scopes, approved.scopes) {
 			return RedirectResult{}, badRequest(codeInvalidRequest, "Scope not originally requested")
 		}
 	}
 	supported := p.supportedClaims()
 	wanted := parseClaims(get("claims"))
-	claims := wanted.userInfoClaims(supported)
+	offered.claims = wanted.userInfoClaims(supported)
+	approved.claims = offered.claims
 	if in.Claims != nil {
-		accepted := parseClaims(in.Claims.Value).userInfoClaims(supported)
-		if !containsAll(claims, accepted) {
+		approved.claims = parseClaims(in.Claims.Value).userInfoClaims(supported)
+		if !containsAll(offered.claims, approved.claims) {
 			return RedirectResult{}, badRequest(codeInvalidRequest, "Claim not originally requested")
 		}
-		claims = accepted
+	}
+	s := r.Session() // see betterauth.NeedSession
+	if h, parameter := p.approvalHandler(input(q)); h != nil {
+		// What the extension records must not come from a session that was revoked.
+		var err error
+		if s, err = r.AuthenticateStored(ctx); err != nil {
+			return RedirectResult{}, err
+		}
+		if s == nil {
+			return p.approvalProblem(ctx, r, h, get(parameter), sessionGone())
+		}
+		if !in.Accept {
+			target, err := h.Deny(ctx, get(parameter), s.User.ID)
+			if err != nil {
+				return p.approvalProblem(ctx, r, h, get(parameter), err)
+			}
+			return RedirectResult{Redirect: true, URL: target}, nil
+		}
 	}
 	if !in.Accept {
 		return p.denied(ctx, r, clientID, q)
 	}
+	if in.ReferenceID != nil && p.config.PostLogin.Reference == nil {
+		// The user would believe to have consented for it.
+		return RedirectResult{}, badRequest(codeInvalidRequest, "reference_id requires postLogin.consentReferenceId")
+	}
 
-	s := r.Session() // see betterauth.NeedSession
 	loggedIn := false
 	if prompt := Prompt(get("prompt")); prompt.Has(promptLogin) {
 		// The page must not be opened without the login that was asked for.
@@ -100,26 +121,23 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 			return p.resume(ctx, r, q, resumption{})
 		}
 	}
-	reference, err := p.consentReference(ctx, Interaction{User: &s.User, Session: &s.Session, Scopes: scopes})
+	reference, err := p.consentReference(ctx, Interaction{
+		User: &s.User, Session: &s.Session, Scopes: slices.Clone(approved.scopes), Query: slices.Clone(q),
+		Consent: &ConsentChoice{ReferenceID: text(in.ReferenceID)},
+	})
 	if err != nil {
 		return RedirectResult{}, err
 	}
-	var resources Strings
-	for _, v := range values(q, "resource") {
-		resources = append(resources, v)
-	}
-	if err := p.saveConsent(ctx, &Consent{
-		ClientID: clientID, UserID: &s.User.ID, ReferenceID: ptr(reference), Scopes: scopes, UserInfo: append(Strings{}, claims...), Resources: resources,
-	}); err != nil {
+	if err := p.saveConsent(ctx, consentKey{clientID, s.User.ID, reference}, offered, approved); err != nil {
 		return RedirectResult{}, err
 	}
 
 	q = withoutPrompt(q, promptConsent)
 	if in.Scope != nil {
-		q.Set("scope", *in.Scope)
+		q.Set("scope", strings.Join(approved.scopes, " "))
 	}
 	if in.Claims != nil {
-		rest, err := wanted.restricted(claims)
+		rest, err := wanted.restricted(approved.claims)
 		if err != nil {
 			return RedirectResult{}, err
 		}
@@ -131,7 +149,14 @@ func (p *Plugin) consent(ctx context.Context, r *betterauth.Request, in *Consent
 		q = withoutMaxAge(withoutPrompt(q, promptLogin))
 	}
 	answerJSON(r)
-	return p.resume(ctx, r, q, resumption{postLoginDone: f.postLogin != "" && f.postLogin == s.Session.ID})
+	return p.resume(ctx, r, q, resumption{
+		postLoginDone: f.postLogin != "" && f.postLogin == s.Session.ID, consent: &acceptance{reference},
+	})
+}
+
+func (p *Plugin) approvalProblem(ctx context.Context, r *betterauth.Request, h *ApprovalHandler, id string, problem error) (RedirectResult, error) {
+	target, err := p.approvalError(ctx, r, h, id, problem)
+	return RedirectResult{Redirect: true, URL: target}, err
 }
 
 func (p *Plugin) denied(ctx context.Context, r *betterauth.Request, clientID string, q netx.Query) (RedirectResult, error) {
@@ -143,24 +168,6 @@ func (p *Plugin) denied(ctx context.Context, r *betterauth.Request, clientID str
 	}
 	state, _ := q.Get("state")
 	return RedirectResult{Redirect: true, URL: errorURL(uri, codeAccessDenied, description, &state, p.issuer(r), false)}, nil
-}
-
-// saveConsent replaces an earlier decision about the same client and reference.
-func (p *Plugin) saveConsent(ctx context.Context, c *Consent) error {
-	c.CreatedAt, c.UpdatedAt = seconds(), seconds()
-	return p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
-		old, err := p.findConsent(ctx, c.ClientID, *c.UserID, text(c.ReferenceID))
-		if err != nil {
-			return err
-		}
-		if old == nil {
-			return p.Auth().DB().Insert(ctx, c)
-		}
-		_, err = p.Auth().DB().Update[Consent](ctx, db.Patch{
-			"scopes": c.Scopes, "requestedUserInfoClaims": nullable(c.UserInfo), "resources": nullable(c.Resources), "updatedAt": c.UpdatedAt,
-		}, db.Eq("id", old.ID))
-		return err
-	})
 }
 
 // ContinueInput takes an authorization request up again. One of the three says which page

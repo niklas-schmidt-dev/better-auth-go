@@ -10,17 +10,18 @@ import (
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/phonenumber"
 )
 
-func init() {
-	send := func(env *Environment, kind string) func(context.Context, phonenumber.Message) error {
-		return func(_ context.Context, m phonenumber.Message) error {
-			env.Send(kind, Message{"to": m.PhoneNumber, "otp": m.Code})
-			return nil
-		}
+func sendPhoneOTP(env *Environment, kind string) func(context.Context, phonenumber.Message) error {
+	return func(_ context.Context, m phonenumber.Message) error {
+		env.Send(kind, Message{"to": m.PhoneNumber, "otp": m.Code})
+		return nil
 	}
+}
+
+func init() {
 	number := regexp.MustCompile(`^\+\d{8,15}$`)
 	register("phone-number", func(env *Environment) betterauth.Config {
 		return withPlugins(env, phonenumber.New(phonenumber.Config{
-			Send: send(env, "phone-otp"), SendReset: send(env, "phone-reset-otp"),
+			Send: sendPhoneOTP(env, "phone-otp"), SendReset: sendPhoneOTP(env, "phone-reset-otp"),
 			SignUp: &phonenumber.SignUp{GenerateEmail: func(_ context.Context, n string) (string, error) {
 				return strings.Replace(n, "+", "", 1) + "@phone.example.com", nil
 			}},
@@ -33,7 +34,7 @@ func init() {
 	})
 	register("phone-number-strict", func(env *Environment) betterauth.Config {
 		return withPlugins(env, phonenumber.New(phonenumber.Config{
-			Send: send(env, "phone-otp"), RequireVerification: true, Digits: 4, ExpiresIn: time.Minute, MaxAttempts: 2,
+			Send: sendPhoneOTP(env, "phone-otp"), RequireVerification: true, Digits: 4, ExpiresIn: time.Minute, MaxAttempts: 2,
 		}))
 	})
 }

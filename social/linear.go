@@ -21,10 +21,11 @@ func Linear(c Config) oauth.Provider {
 			TokenURL:         "https://api.linear.app/oauth/token",
 			UserInfoURL:      "https://api.linear.app/graphql",
 		},
-		scopes:   []string{"read"},
-		features: loginHint,
-		subject:  id("id"),
-		profile:  linearProfile,
+		scopes:    []string{"read"},
+		authorize: oauth.AuthorizationOptions{ScopeSeparator: ","},
+		features:  loginHint,
+		subject:   id("id"),
+		profile:   linearProfile,
 	})
 }
 

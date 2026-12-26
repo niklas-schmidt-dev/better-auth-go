@@ -11,6 +11,7 @@ import (
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/betterauthtest"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/genericoauth"
 )
@@ -126,7 +127,11 @@ func TestReadyMadeProviders(t *testing.T) {
 		"hubspot, no token":    {genericoauth.HubSpot(genericoauth.ProviderConfig{}), "api.hubapi.com", "/oauth/v1/access-tokens/", object{"user": "ada@example.com", "user_id": 77}, "none", "", "", "", ""},
 		"patreon":              {genericoauth.Patreon(genericoauth.ProviderConfig{}), "www.patreon.com", "/api/oauth2/v2/identity", object{"data": object{"id": "p-1", "attributes": object{"full_name": "Ada", "email": "ada@example.com", "image_url": "https://images.test/a", "is_email_verified": true}}}, "", "/api/oauth2/v2/identity?fields[user]=email,full_name,image_url,is_email_verified", "Bearer token", "p-1", "Ada ada@example.com true https://images.test/a"},
 		"patreon, empty":       {genericoauth.Patreon(genericoauth.ProviderConfig{}), "www.patreon.com", "/api/oauth2/v2/identity", object{}, "", "/api/oauth2/v2/identity?fields[user]=email,full_name,image_url,is_email_verified", "Bearer token", "", ""},
-		"slack":                {genericoauth.Slack(genericoauth.ProviderConfig{}), "slack.com", "/api/openid.connect.userInfo", object{"sub": "U1", "id": "other", "name": "Ada", "email": "ada@example.com", "email_verified": true, "https://slack.com/user_image_512": "https://images.test/512"}, "", "/api/openid.connect.userInfo?", "Bearer token", "U1", "Ada ada@example.com true https://images.test/512"},
+		"slack":                {genericoauth.Slack(genericoauth.ProviderConfig{}), "slack.com", "/api/openid.connect.userInfo", object{"ok": true, "sub": "U1", "id": "other", "name": "Ada", "email": "ada@example.com", "email_verified": true, "https://slack.com/user_image_512": "https://images.test/512"}, "", "/api/openid.connect.userInfo?", "Bearer token", "U1", "Ada ada@example.com true https://images.test/512"},
+		"slack, no success":    {genericoauth.Slack(genericoauth.ProviderConfig{}), "slack.com", "/api/openid.connect.userInfo", object{"ok": false, "error": "invalid_auth", "sub": "U1", "email": "ada@example.com"}, "", "/api/openid.connect.userInfo?", "Bearer token", "", ""},
+		"gumroad, no name":     {genericoauth.Gumroad(genericoauth.ProviderConfig{}), "api.gumroad.com", "/v2/user", object{"success": true, "user": object{"user_id": "g-1", "name": nil, "email": "ada@example.com", "profile_url": "https://images.test/a"}}, "", "/v2/user?", "Bearer token", "g-1", " ada@example.com false https://images.test/a"},
+		"patreon, no name":     {genericoauth.Patreon(genericoauth.ProviderConfig{}), "www.patreon.com", "/api/oauth2/v2/identity", object{"data": object{"id": "p-1", "attributes": object{"full_name": nil, "email": "ada@example.com", "image_url": "https://images.test/a", "is_email_verified": false}}}, "", "/api/oauth2/v2/identity?fields[user]=email,full_name,image_url,is_email_verified", "Bearer token", "p-1", " ada@example.com false https://images.test/a"},
+		"patreon, no image":    {genericoauth.Patreon(genericoauth.ProviderConfig{}), "www.patreon.com", "/api/oauth2/v2/identity", object{"data": object{"id": "p-1", "attributes": object{"full_name": "Ada", "email": "ada@example.com", "image_url": nil, "is_email_verified": false}}}, "", "/api/oauth2/v2/identity?fields[user]=email,full_name,image_url,is_email_verified", "Bearer token", "p-1", "Ada ada@example.com false "},
 		"line":                 {genericoauth.LINE(genericoauth.ProviderConfig{ID: "line-jp"}), "api.line.me", "/oauth2/v2.1/userinfo", object{"sub": "L1", "name": "Ada", "email": "ada@example.com", "picture": "https://images.test/a"}, "", "/oauth2/v2.1/userinfo?", "Bearer token", "L1", "Ada ada@example.com false https://images.test/a"},
 		"yandex":               {genericoauth.Yandex(genericoauth.ProviderConfig{}), "login.yandex.ru", "/info", object{"id": "y-1", "login": "ada", "real_name": "Ada L", "emails": []string{"ada@example.com"}, "default_avatar_id": "pic", "is_avatar_empty": false}, "", "/info?format=json", "OAuth token", "y-1", "Ada L ada@example.com false https://avatars.yandex.net/get-yapic/pic/islands-200"},
 		"yandex, empty avatar": {genericoauth.Yandex(genericoauth.ProviderConfig{}), "login.yandex.ru", "/info", object{"id": "y-1", "login": "ada", "default_email": "ada@example.com", "default_avatar_id": "0/0-0", "is_avatar_empty": true}, "", "/info?format=json", "OAuth token", "y-1", "ada ada@example.com false "},
@@ -184,6 +189,70 @@ func TestReadyMadeProviders(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Slack answers only a POST request.
+func TestSlackMethod(t *testing.T) {
+	t.Parallel()
+	c := genericoauth.Slack(genericoauth.ProviderConfig{ClientID: "client", ClientSecret: "secret"})
+	idp := newIDP()
+	idp.Endpoints = oauth.Endpoints{AuthorizationURL: c.AuthorizationURL, TokenURL: c.TokenURL}
+	idp.Handle("/api/openid.connect.userInfo", api(object{"ok": true, "sub": "U1", "https://slack.com/user_id": "U1"}, nil))
+	c.MapProfile = func(_ context.Context, p *oauth.Profile) error {
+		if p.EmailVerified || p.Email != "" || p.Raw["sub"] != "U1" {
+			t.Errorf("profile %+v", p)
+		}
+		p.Email = "u1@example.com"
+		return nil
+	}
+	srv := start(t, idp, one(c), func(cfg *betterauth.Config) { network(cfg).Handle("slack.com", idp) })
+	if to := signIn(t, srv.Client(), "slack", nil); to != "/new" {
+		t.Errorf("sent to %s", to)
+	}
+	for _, r := range srv.Network.Requests("slack.com") {
+		if strings.HasSuffix(r.URL.Path, "userInfo") && r.Method != http.MethodPost {
+			t.Errorf("a %s request", r.Method)
+		}
+	}
+}
+
+// Some providers document no audience for client assertions but their token
+// endpoint.
+func TestAssertionAudience(t *testing.T) {
+	t.Parallel()
+	key, err := jose.GenerateKey(jose.RS256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := oauth.SignedAssertion(key, oauth.AssertionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := genericoauth.ProviderConfig{ClientID: "id", Auth: auth}
+	const known, endpoint = "https://dev-1.okta.com/oauth2/default", "https://dev-1.okta.com/oauth2/default/v1/token"
+	for name, test := range map[string]struct {
+		config    genericoauth.ProviderConfig
+		want, typ string
+	}{
+		"okta":     {genericoauth.Okta(known, c), endpoint, "JWT"},
+		"entra":    {genericoauth.MicrosoftEntraID(tenant, c), endpoint, "JWT"},
+		"keycloak": {genericoauth.Keycloak(known, c), known, "client-authentication+jwt"},
+	} {
+		assertion, err := test.config.Auth.(oauth.PrivateKeyJWT)(t.Context(), oauth.AssertionRequest{
+			ClientID: "id", TokenURL: endpoint, GrantType: oauth.GrantAuthorizationCode, Issuer: known,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := jose.Verify[jose.Claims](t.Context(), assertion, key, jose.Expect{Audiences: []string{test.want}, Type: test.typ}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, auth := range []oauth.ClientAuth{nil, oauth.AuthBasic} {
+		if got := genericoauth.Okta(known, genericoauth.ProviderConfig{Auth: auth}).Auth; got != auth {
+			t.Errorf("%v became %v", auth, got)
+		}
+	}
 }
 
 func describe(u betterauth.User) string {

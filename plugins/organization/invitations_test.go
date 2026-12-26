@@ -473,3 +473,21 @@ func TestInvitationsNeedHeaders(t *testing.T) {
 	a := start(t, organization.Config{})
 	refused(t, a.org.API.CreateInvitation, nil, inviteInput("x@example.com", "member"), http.StatusBadRequest, betterauth.ErrValidationError)
 }
+
+// The cookie cache still knows a session that has been revoked.
+func TestInviteAfterRevocation(t *testing.T) {
+	t.Parallel()
+	a := start(t, organization.Config{}, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = true })
+	acme := a.create(t, a.owner, "acme")
+	in := map[string]any{"organizationId": acme.ID, "email": "new@example.com", "role": "member"}
+	a.owner.Post(t, "/organization/invite-member", in).Want(t, 200)
+	in["email"] = "later@example.com"
+	if err := a.Sessions.DeleteByUser(t.Context(), a.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.owner.Clone().Get(t, "/organization/list").Want(t, 200)
+	a.owner.Post(t, "/organization/invite-member", in).Want(t, 401)
+	if n, err := a.DB().Count[organization.Invitation](t.Context()); n != 1 || err != nil {
+		t.Errorf("%d invitations, %v", n, err)
+	}
+}

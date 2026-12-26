@@ -19,10 +19,16 @@ const (
 // ClientAssertionType is the client_assertion_type of an RFC 7523 JWT.
 const ClientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
-// TokenRequest is a token request before it is sent. A [ClientAuth] adds the
-// client's credentials to Body or Header.
+// TokenRequest is a token request or a pushed authorization request before it is
+// sent. A [ClientAuth] adds the client's credentials to Body or Header.
 type TokenRequest struct {
-	URL          string
+	// URL is that of the token endpoint, also for a pushed authorization request.
+	// That one has its own URL only if the token endpoint is not known.
+	URL string
+	// Pushed is true for a pushed authorization request.
+	Pushed bool
+	// Issuer is that of the authorization server, if it is known.
+	Issuer       string
 	GrantType    string
 	ClientID     string
 	ClientSecret string
@@ -30,7 +36,8 @@ type TokenRequest struct {
 	Header       http.Header
 }
 
-// ClientAuth authenticates the client at the token endpoint. The
+// ClientAuth authenticates the client at the token endpoint and at the one for
+// pushed authorization requests, which takes the same credentials. The
 // implementations are [AuthMethod], [PrivateKeyJWT] and [ClientAuthFunc].
 type ClientAuth interface {
 	// Method is the registered token_endpoint_auth_method name, or "custom".
@@ -95,15 +102,18 @@ func (m AuthMethod) Authenticate(_ context.Context, r *TokenRequest) error {
 }
 
 // PrivateKeyJWT authenticates with a signed client assertion (RFC 7523). The
-// function is called for every token request and returns the assertion. Use
+// function is called for every request and returns the assertion. Use
 // [SignedAssertion], or a function that fetches a workload identity token.
 type PrivateKeyJWT func(ctx context.Context, r AssertionRequest) (string, error)
 
-// AssertionRequest describes the token request an assertion is for.
+// AssertionRequest describes the request an assertion is for.
 type AssertionRequest struct {
-	ClientID  string
+	ClientID string
+	// TokenURL is the URL in TokenRequest.
 	TokenURL  string
 	GrantType string
+	// Issuer is that of the authorization server, if it is known.
+	Issuer string
 }
 
 // Method returns "private_key_jwt".
@@ -120,7 +130,7 @@ func (f PrivateKeyJWT) Authenticate(ctx context.Context, r *TokenRequest) error 
 	if r.URL == "" {
 		return errors.New("oauth: private_key_jwt token endpoint authentication requires a token endpoint")
 	}
-	assertion, err := f(ctx, AssertionRequest{ClientID: r.ClientID, TokenURL: r.URL, GrantType: r.GrantType})
+	assertion, err := f(ctx, AssertionRequest{ClientID: r.ClientID, TokenURL: r.URL, GrantType: r.GrantType, Issuer: r.Issuer})
 	if err != nil {
 		return fmt.Errorf("oauth: client assertion: %w", err)
 	}
@@ -131,7 +141,7 @@ func (f PrivateKeyJWT) Authenticate(ctx context.Context, r *TokenRequest) error 
 }
 
 // ClientAuthFunc is a custom authentication strategy. It may change the whole
-// request.
+// request, and is the only one that can set an Authorization header of its own.
 type ClientAuthFunc func(ctx context.Context, r *TokenRequest) error
 
 // Method returns "custom".

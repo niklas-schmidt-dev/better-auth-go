@@ -235,13 +235,29 @@ var testVariants = map[string]func(c Config) oauth.Provider{
 	},
 	"discord/noBot":   func(c Config) oauth.Provider { return Discord(DiscordConfig{Config: c, Permissions: "8"}) },
 	"dropbox/offline": func(c Config) oauth.Provider { return Dropbox(DropboxConfig{Config: c, AccessType: "offline"}) },
+	"facebook/slash": func(c Config) oauth.Provider {
+		c.UserInfoURL = "https://proxy.example/v24.0/me/"
+		return Facebook(FacebookConfig{Config: c})
+	},
 	"facebook/business": func(c Config) oauth.Provider {
 		return Facebook(FacebookConfig{Config: c, ConfigID: "config-1", Fields: []string{"birthday", "gender"}})
 	},
 	"figma/public":  func(c Config) oauth.Provider { return Figma(public(c)) },
 	"github/public": func(c Config) oauth.Provider { return GitHub(public(c)) },
+	"github/slash": func(c Config) oauth.Provider {
+		c.UserInfoURL = "https://proxy.example/api/v3/user/"
+		return GitHub(c)
+	},
+	"github/other": func(c Config) oauth.Provider {
+		c.UserInfoURL = "https://proxy.example/me"
+		return GitHub(c)
+	},
 	"gitlab/selfManaged": func(c Config) oauth.Provider {
 		return GitLab(GitLabConfig{Config: c, Issuer: "https://git.example.com//base/"})
+	},
+	"gitlab/replaced": func(c Config) oauth.Provider {
+		c.AuthorizationURL, c.TokenURL, c.UserInfoURL = "https://proxy.example/authorize", "https://proxy.example/token", "https://proxy.example/me"
+		return GitLab(GitLabConfig{Config: c, Issuer: "https://git.example.com"})
 	},
 	"google/workspace": func(c Config) oauth.Provider {
 		return Google(GoogleConfig{Config: c, HostedDomain: "example.com", AccessType: "offline", Display: "touch"})
@@ -268,6 +284,10 @@ var testVariants = map[string]func(c Config) oauth.Provider{
 		c.ClientID, c.ClientSecret = "client", ""
 		return Microsoft(MicrosoftConfig{Config: c, ClientAssertion: testAssertion})
 	},
+	"microsoft/assertionEndpoint": func(c Config) oauth.Provider {
+		c.ClientID, c.ClientSecret, c.TokenURL = "client", "", "https://proxy.example/token"
+		return Microsoft(MicrosoftConfig{Config: c, ClientAssertion: testAssertion})
+	},
 	"microsoft/conflict": func(c Config) oauth.Provider {
 		return Microsoft(MicrosoftConfig{Config: c, ClientAssertion: testAssertion})
 	},
@@ -279,6 +299,15 @@ var testVariants = map[string]func(c Config) oauth.Provider{
 	},
 	"paybin/issuer": func(c Config) oauth.Provider {
 		return Paybin(PaybinConfig{Config: c, Issuer: "https://idp.example.com"})
+	},
+	"paybin/slash": func(c Config) oauth.Provider {
+		return Paybin(PaybinConfig{Config: c, Issuer: "https://idp.example.com/"})
+	},
+	"paybin/path": func(c Config) oauth.Provider {
+		return Paybin(PaybinConfig{Config: c, Issuer: "https://idp.example.com/tenant"})
+	},
+	"paybin/pathSlash": func(c Config) oauth.Provider {
+		return Paybin(PaybinConfig{Config: c, Issuer: "https://idp.example.com/tenant/"})
 	},
 	"paypal/live":        func(c Config) oauth.Provider { return PayPal(PayPalConfig{Config: c, Live: true}) },
 	"reddit/permanent":   func(c Config) oauth.Provider { return Reddit(RedditConfig{Config: c, Duration: "permanent"}) },
@@ -321,7 +350,15 @@ func buildVariant(t *testing.T, id, variant string, tr *transport) oauth.Provide
 	case "bare":
 		c.DisableDefaultScopes = true
 	case "endpoint":
-		c.AuthorizationURL = "https://Proxy.example:443/authorize?tenant=a%20b&&prompt=login&state=old"
+		c.Endpoints = oauth.Endpoints{
+			AuthorizationURL: "https://Proxy.example:443/authorize?tenant=a%20b&&prompt=login&state=old",
+			TokenURL:         "https://proxy.example/token?tenant=a%20b",
+			UserInfoURL:      "https://proxy.example/api/user?tenant=a%20b&flag",
+			KeysURL:          "https://proxy.example/keys?tenant=a%20b",
+		}
+		if id == "wechat" {
+			return WeChat(WeChatConfig{Config: c, RefreshURL: "https://proxy.example/refresh?tenant=a%20b"})
+		}
 	default:
 		build := testVariants[id+"/"+variant]
 		if build == nil {

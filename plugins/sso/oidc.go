@@ -154,7 +154,9 @@ func (p *Plugin) authenticateOIDC(ctx context.Context, r *betterauth.Request, pr
 func (p *Plugin) exchange(ctx context.Context, r *betterauth.Request, provider *Provider, c *OIDCConfig, st *betterauth.OAuthState, code string) (*oauth.Tokens, error) {
 	client := oauth.Client{
 		ID: c.ClientID, Secret: c.ClientSecret, Endpoints: c.Endpoints, Auth: oauth.AuthBasic,
-		HTTPClient: p.fetch.clientFor(tokenEndpoint, r.TrustsURL),
+		// What discovery and ID tokens are checked against, too.
+		Issuer:     provider.Issuer,
+		HTTPClient: p.fetch.clientFor(tokenEndpoint, r.TrustsTarget),
 	}
 	switch c.TokenEndpointAuth {
 	case oauth.AuthPost:
@@ -227,7 +229,8 @@ func (p *Plugin) clientAssertion(ctx context.Context, provider *Provider, c *OID
 	if c.PrivateKeyID != "" {
 		key = key.WithID(c.PrivateKeyID)
 	}
-	assertion, err := oauth.SignedAssertion(key, 0)
+	// Many providers know no audience but their token endpoint.
+	assertion, err := oauth.SignedAssertion(key, oauth.AssertionOptions{Audience: cmp.Or(c.AssertionAudience, oauth.AudienceTokenEndpoint)})
 	if err != nil {
 		return nil, &betterauth.OAuthError{Code: "invalid_provider", Description: "token_response_error", Err: err}
 	}
@@ -264,7 +267,7 @@ func (p *Plugin) claims(ctx context.Context, r *betterauth.Request, provider *Pr
 		if c.KeysURL == "" {
 			return nil, nil, invalidProvider("jwks_endpoint_not_found")
 		}
-		idToken, err = p.verifyIDToken(ctx, tokens.IDToken, c, provider.Issuer, r.TrustsURL)
+		idToken, err = p.verifyIDToken(ctx, tokens.IDToken, c, provider.Issuer, r.TrustsTarget)
 		if e, ok := errors.AsType[*DiscoveryError](err); ok {
 			return nil, nil, &betterauth.OAuthError{Code: "invalid_provider", Description: e.Message, Err: err}
 		}
@@ -288,7 +291,7 @@ func (p *Plugin) claims(ctx context.Context, r *betterauth.Request, provider *Pr
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := (oauth.Fetcher{Client: p.fetch.clientFor(userInfoEndpoint, r.TrustsURL)}).JSON(req, &claims); err != nil {
+	if err := (oauth.Fetcher{Client: p.fetch.clientFor(userInfoEndpoint, r.TrustsTarget)}).JSON(req, &claims); err != nil {
 		return nil, nil, endpointFailure(err, "userinfo_response_error")
 	}
 	if claims == nil {
@@ -361,7 +364,20 @@ func (p *Plugin) signInClaims(ctx context.Context, r *betterauth.Request, provid
 	if p.config.TrustEmailVerified {
 		profile.EmailVerified, _ = oauth.ParseBool(claims[cmp.Or(m.EmailVerified, "email_verified")])
 	}
-	if profile.Email == "" || profile.Subject == "" {
+	if profile.Subject == "" {
+		return nil, invalidProvider("missing_user_info")
+	}
+	id := Identity{
+		Protocol: ProtocolOIDC, ProviderID: provider.ProviderID, Profile: profile, Reference: *ref,
+		Account: IdentityKey{Issuer: cmp.Or(stringOf(idToken, "iss"), provider.Issuer), AccountID: profile.Subject},
+		Claims:  claims, IDTokenClaims: idToken,
+	}
+	profile, err := p.mapProfile(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if profile.Email == "" {
+		p.Auth().Logger().ErrorContext(ctx, "the user has no address: map a claim with one, or set it in Config.MapProfile", "provider", provider.ProviderID)
 		return nil, invalidProvider("missing_user_info")
 	}
 	info := map[string]any{}
@@ -370,24 +386,20 @@ func (p *Plugin) signInClaims(ctx context.Context, r *betterauth.Request, provid
 			info[name], profile.Extra[name] = v, v
 		}
 	}
-	info["id"], info["email"], info["emailVerified"] = profile.Subject, profile.Email, profile.EmailVerified
-	for name, value := range map[string]string{"name": profile.Name, "image": profile.Image} {
-		if delete(profile.Extra, name); value != "" {
-			info[name] = value
-		}
+	info["id"], info["email"], info["emailVerified"], info["name"] = profile.Subject, profile.Email, profile.EmailVerified, profile.Name
+	delete(profile.Extra, "name")
+	delete(profile.Extra, "image")
+	if delete(info, "image"); profile.Image != "" {
+		info["image"] = profile.Image
 	}
 	s, err := p.authenticate(ctx, r, &authentication{
-		protocol: ProtocolOIDC, provider: provider, reference: ref,
+		provider: provider, reference: ref, identity: id,
 		signIn: betterauth.ExternalSignIn{
 			Identity:       betterauth.NewExternalIdentity(provider.ProviderID, &profile, tokens),
 			CallbackURL:    st.CallbackURL,
 			DisableSignUp:  p.config.DisableImplicitSignUp && !st.RequestSignUp,
 			UpdateUserInfo: c.UpdateUserInfo,
 			Source:         betterauth.ProvisioningSource{Method: betterauth.MethodOIDC},
-		},
-		identity: Identity{
-			Account: IdentityKey{Issuer: cmp.Or(stringOf(idToken, "iss"), provider.Issuer), AccountID: profile.Subject},
-			Claims:  claims, IDTokenClaims: idToken,
 		},
 	})
 	if err != nil {

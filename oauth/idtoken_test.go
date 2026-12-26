@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -22,7 +23,7 @@ func TestSignedAssertion(t *testing.T) {
 	request := oauth.AssertionRequest{ClientID: "client", TokenURL: testTokenEndpoint, GrantType: oauth.GrantRefreshToken}
 	assert := func(t *testing.T, key *jose.Key, lifetime time.Duration) *jose.Token[jose.Claims] {
 		t.Helper()
-		auth, err := oauth.SignedAssertion(key, lifetime)
+		auth, err := oauth.SignedAssertion(key, oauth.AssertionOptions{Lifetime: lifetime})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,27 +107,85 @@ func TestSignedAssertion(t *testing.T) {
 			"symmetric": {hmac, "unsupported private_key_jwt signing algorithm: HS256"},
 			"public":    {public, "not a public one"},
 		} {
-			_, err := oauth.SignedAssertion(tt.key, 0)
+			_, err := oauth.SignedAssertion(tt.key, oauth.AssertionOptions{})
 			if err == nil {
 				t.Errorf("%s key was accepted", name)
 			}
 			wantError(t, err, tt.text)
 		}
 	})
-	t.Run("sent for every grant", func(t *testing.T) {
-		auth, err := oauth.SignedAssertion(rsaKey(), 0)
+	t.Run("audience", func(t *testing.T) {
+		const jwt, forIssuer = "JWT", "client-authentication+jwt"
+		for name, tt := range map[string]struct {
+			audience      oauth.AssertionAudience
+			issuer        string
+			want, typ     string
+			refusedBefore bool
+			refused       bool
+		}{
+			"issuer":                            {audience: oauth.AudienceIssuer, issuer: testIssuer, want: testIssuer, typ: forIssuer},
+			"issuer by default":                 {issuer: testIssuer, want: testIssuer, typ: forIssuer},
+			"token endpoint without an issuer":  {want: testTokenEndpoint, typ: jwt},
+			"token endpoint":                    {audience: oauth.AudienceTokenEndpoint, issuer: testIssuer, want: testTokenEndpoint, typ: jwt},
+			"token endpoint that is the issuer": {audience: oauth.AudienceTokenEndpoint, issuer: testTokenEndpoint, want: testTokenEndpoint, typ: forIssuer},
+			"issuer that is not known":          {audience: oauth.AudienceIssuer, refused: true},
+			"something else":                    {audience: testTokenEndpoint, issuer: testIssuer, refusedBefore: true},
+		} {
+			auth, err := oauth.SignedAssertion(ecKey(), oauth.AssertionOptions{Audience: tt.audience})
+			if (err != nil) != tt.refusedBefore {
+				t.Errorf("%s: %v", name, err)
+			}
+			if err != nil {
+				wantError(t, err, "unsupported private_key_jwt audience")
+				continue
+			}
+			signed, err := auth(t.Context(), oauth.AssertionRequest{ClientID: "client", TokenURL: testTokenEndpoint, Issuer: tt.issuer})
+			if tt.refused {
+				wantError(t, err, "issuer of the authorization server is not known")
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := jose.DecodeUnverified[map[string]any](signed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A list with one entry is not the same for every server.
+			if token.Claims["aud"] != tt.want || token.Header.Type != tt.typ {
+				t.Errorf("%s: aud %v, typ %s", name, token.Claims["aud"], token.Header.Type)
+			}
+		}
+	})
+	t.Run("the issuer goes with every request", func(t *testing.T) {
+		auth, err := oauth.SignedAssertion(ecKey(), oauth.AssertionOptions{Audience: oauth.AudienceIssuer})
 		if err != nil {
 			t.Fatal(err)
 		}
 		s := respond(http.StatusOK, map[string]any{"access_token": "access"})
 		c := oauth.Client{ID: "client", Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, Auth: auth, HTTPClient: s.client()}
-		for grant, send := range map[string]func() (*oauth.Tokens, error){
-			oauth.GrantAuthorizationCode: func() (*oauth.Tokens, error) {
-				return c.Exchange(t.Context(), oauth.CodeExchange{Code: "code"}, nil)
-			},
-			oauth.GrantRefreshToken:      func() (*oauth.Tokens, error) { return c.Refresh(t.Context(), "refresh", nil) },
-			oauth.GrantClientCredentials: func() (*oauth.Tokens, error) { return c.ClientCredentials(t.Context(), []string{"openid"}, nil) },
-		} {
+		if _, err := c.Refresh(t.Context(), "refresh", nil); err == nil || s.count() != 0 {
+			t.Errorf("without an issuer: %d requests, error %v", s.count(), err)
+		}
+		c.Issuer = testIssuer
+		for grant, send := range grants(t, &c) {
+			if _, err := send(); err != nil {
+				t.Fatal(err)
+			}
+			_, form := s.last(t)
+			if token, err := jose.DecodeUnverified[jose.Claims](form.Get("client_assertion")); err != nil || !slices.Equal(token.Claims.Audience, []string{testIssuer}) {
+				t.Errorf("%s: assertion %+v, error %v", grant, token, err)
+			}
+		}
+	})
+	t.Run("sent for every grant", func(t *testing.T) {
+		auth, err := oauth.SignedAssertion(rsaKey(), oauth.AssertionOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := respond(http.StatusOK, map[string]any{"access_token": "access"})
+		c := oauth.Client{ID: "client", Endpoints: oauth.Endpoints{TokenURL: testTokenEndpoint}, Auth: auth, HTTPClient: s.client()}
+		for grant, send := range grants(t, &c) {
 			if _, err := send(); err != nil {
 				t.Fatal(err)
 			}
@@ -143,6 +202,17 @@ func TestSignedAssertion(t *testing.T) {
 			}
 		}
 	})
+}
+
+// grants are the token requests of a client.
+func grants(t *testing.T, c *oauth.Client) map[string]func() (*oauth.Tokens, error) {
+	return map[string]func() (*oauth.Tokens, error){
+		oauth.GrantAuthorizationCode: func() (*oauth.Tokens, error) {
+			return c.Exchange(t.Context(), oauth.CodeExchange{Code: "code"}, nil)
+		},
+		oauth.GrantRefreshToken:      func() (*oauth.Tokens, error) { return c.Refresh(t.Context(), "refresh", nil) },
+		oauth.GrantClientCredentials: func() (*oauth.Tokens, error) { return c.ClientCredentials(t.Context(), []string{"openid"}, nil) },
+	}
 }
 
 func TestIDTokenRules(t *testing.T) {

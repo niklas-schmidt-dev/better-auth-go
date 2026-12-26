@@ -2,9 +2,9 @@ package social
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -28,12 +28,13 @@ func PayPal(c PayPalConfig) oauth.Provider {
 		endpoints: oauth.Endpoints{
 			AuthorizationURL: web + "/signin/authorize",
 			TokenURL:         api + "/v1/oauth2/token",
-			UserInfoURL:      api + "/v1/identity/oauth2/userinfo?schema=paypalv1.1",
+			UserInfoURL:      api + "/v1/identity/oauth2/userinfo",
 		},
-		features: pkce | prompt | noScopes | needsSecret,
-		auth:     oauth.AuthBasic,
-		subject:  id("user_id"),
-		profile:  paypalProfile,
+		features:       pkce | prompt | noScopes | needsSecret,
+		auth:           oauth.AuthBasic,
+		subject:        id("user_id"),
+		profile:        paypalProfile,
+		userInfoParams: netx.Params("schema", "paypalv1.1"),
 	})
 }
 
@@ -55,7 +56,7 @@ func paypalProfile(ctx context.Context, p *provider, t *oauth.Tokens, hint oauth
 		return nil, noProfile(err)
 	}
 	if subject := token.str("sub"); subject == "" || subject != claims(profile.Raw).present("sub", "user_id") {
-		return nil, noProfile(errors.New("the profile and the ID token belong to different users"))
+		return nil, noProfile(errOtherSubject)
 	}
 	return profile, nil
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +54,17 @@ type Config struct {
 	// stored in the database.
 	ResolvePrivateKey func(ctx context.Context, req PrivateKeyRequest) (*jose.Key, error)
 
+	// MapProfile changes what a provider says about a user, before the user is
+	// looked up or created: Email, Name and Image of id.Profile. Everything else in
+	// id is only there to read. It runs at every sign-in, after the mapping of the
+	// provider.
+	//
+	// Use it for providers that send no address, since users need one: take another
+	// claim, or netx.PlaceholderEmail. The address decides which user it is, so
+	// return only addresses that the provider vouches for. One that it has not sent
+	// has to be valid and counts as not verified. Without one the sign-in is
+	// refused, and so it is after an error, which only the log shows.
+	MapProfile func(ctx context.Context, id *Identity) error
 	// ResolveUser decides which user an identity belongs to, instead of the
 	// address. It runs at every sign-in, in the transaction that stores the
 	// session; use its context for queries. It needs a database with transactions
@@ -79,12 +89,6 @@ type Config struct {
 	// Table renames the table ssoProvider and its columns or adds some. Additional
 	// columns are part of the input and output of the management endpoints.
 	Table db.TableOptions
-
-	// LookupHost resolves the host of an endpoint before a request, to refuse
-	// internal addresses. It is only used if HTTPClient has a transport of its own,
-	// since then the address of the connection cannot be checked. The default is
-	// LookupHost of the server.
-	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // ConfiguredProvider is a provider that is configured in code.

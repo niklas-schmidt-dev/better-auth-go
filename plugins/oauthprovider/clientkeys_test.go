@@ -77,11 +77,16 @@ func published(tb testing.TB, signers ...signer) *oauthprovider.ClientKeys {
 // assertion signs the usual claims with changes; nil leaves a claim out.
 func (s signer) assertion(tb testing.TB, clientID, audience string, change map[string]any) string {
 	tb.Helper()
+	return s.signed(tb, jose.Header{}, clientID, audience, change)
+}
+
+func (s signer) signed(tb testing.TB, header jose.Header, clientID, audience string, change map[string]any) string {
+	tb.Helper()
 	now := time.Now().Unix()
 	claims := map[string]any{"iss": clientID, "sub": clientID, "aud": audience, "iat": now, "exp": now + 120, "jti": secret.RandomString(16)}
 	maps.Copy(claims, change)
 	maps.DeleteFunc(claims, func(_ string, v any) bool { return v == nil })
-	token, err := jose.Sign(s.key, jose.Header{}, claims)
+	token, err := jose.Sign(s.key, header, claims)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -218,7 +223,7 @@ func (e *env) stored(tb testing.TB, id, keysURI string, change func(c *oauthprov
 // request asks for a token with an assertion.
 func (e *env) request(tb testing.TB, s signer, clientID string) reply {
 	tb.Helper()
-	a := s.assertion(tb, clientID, e.BaseURL+"/oauth2/token", nil)
+	a := s.assertion(tb, clientID, e.BaseURL, nil)
 	return e.token(tb, nil, asserted(a, form{"grant_type": "client_credentials"}))
 }
 
@@ -345,7 +350,7 @@ func TestManagedKeysURI(t *testing.T) {
 		t.Errorf("client has the secret %q", c.Secret)
 	}
 	code := x.code(t, c, nil)
-	a := key.assertion(t, c.ClientID, x.BaseURL+"/oauth2/token", nil)
+	a := key.assertion(t, c.ClientID, x.BaseURL, nil)
 	decodeTokens(t, x.token(t, nil, exchange(code, asserted(a))))
 	x.host.wantFetches(t, 0)
 
@@ -445,18 +450,51 @@ func TestKeyFetchSharing(t *testing.T) {
 		}
 		x.host.wantFetches(t, 2)
 	})
-	run("fetch and retry fail", func(t *testing.T, x *fixture) {
+	run("fetch for a new key fails", func(t *testing.T, x *fixture) {
 		decodeTokens(t, x.request(t, x.old, discoveredID))
 		x.publish()
 		x.host.set(slow(50*time.Millisecond, status(500)))
 		if n := together(x, 3, x.new); n != 0 {
 			t.Errorf("%d succeed", n)
 		}
+		x.host.wantFetches(t, 2)
+	})
+	ghost := func(t *testing.T, x *fixture, id string) {
+		t.Helper()
+		wantError(t, x.request(t, signer{x.old.key.WithID(id)}, discoveredID), 401, "invalid_client", "")
+	}
+	run("one fetch for unknown keys per minute", func(t *testing.T, x *fixture) {
+		decodeTokens(t, x.request(t, x.old, discoveredID))
+		ghost(t, x, "ghost")
+		x.host.wantFetches(t, 2)
+		ghost(t, x, "ghost")
+		ghost(t, x, "another")
+		x.publish()
+		wantError(t, x.request(t, x.new, discoveredID), 401, "invalid_client", "")
+		x.host.wantFetches(t, 2)
+		time.Sleep(time.Minute)
+		decodeTokens(t, x.request(t, x.new, discoveredID))
 		x.host.wantFetches(t, 3)
+	})
+	for name, answer := range map[string]func(*http.Request) (*http.Response, error){"failed": status(500), "malformed": document(map[string]any{"keys": "malformed"})} {
+		run("a "+name+" fetch counts as well", func(t *testing.T, x *fixture) {
+			decodeTokens(t, x.request(t, x.old, discoveredID))
+			x.host.once(answer)
+			wantError(t, x.request(t, x.new, discoveredID), 401, "invalid_client", "")
+			x.publish()
+			wantError(t, x.request(t, x.new, discoveredID), 401, "invalid_client", "")
+			x.host.wantFetches(t, 2)
+		})
+	}
+	run("a bad signature does not count", func(t *testing.T, x *fixture) {
+		decodeTokens(t, x.request(t, x.old, discoveredID))
+		wantError(t, x.request(t, signer{x.new.key.WithID("old")}, discoveredID), 401, "invalid_client", "")
+		x.publish()
+		decodeTokens(t, x.request(t, x.new, discoveredID))
+		x.host.wantFetches(t, 2)
 	})
 	for name, answer := range map[string]func(*http.Request) (*http.Response, error){"fails": status(500), "is malformed": document(map[string]any{"keys": "malformed"})} {
 		run("shared fetch "+name, func(t *testing.T, x *fixture) {
-			decodeTokens(t, x.request(t, x.old, discoveredID))
 			x.publish()
 			x.host.set(slow(50*time.Millisecond, x.host.answer))
 			x.host.once(slow(50*time.Millisecond, answer))
@@ -464,7 +502,7 @@ func TestKeyFetchSharing(t *testing.T) {
 			if n := together(x, 3, x.new); n != 2 {
 				t.Errorf("%d succeed", n)
 			}
-			x.host.wantFetches(t, 3)
+			x.host.wantFetches(t, 2)
 		})
 	}
 	run("fetch from before the assertion", func(t *testing.T, x *fixture) {
@@ -477,9 +515,10 @@ func TestKeyFetchSharing(t *testing.T) {
 		synctest.Wait() // no time has passed since the fetch began
 		x.host.wantFetches(t, 2)
 		x.publish()
-		decodeTokens(t, x.request(t, x.new, discoveredID))
+		// That fetch cannot have the new key, and it is too early for another one.
+		wantError(t, x.request(t, x.new, discoveredID), 401, "invalid_client", "")
 		wg.Wait()
-		x.host.wantFetches(t, 3)
+		x.host.wantFetches(t, 2)
 	})
 	run("older fetch ends last", func(t *testing.T, x *fixture) {
 		decodeTokens(t, x.request(t, x.old, discoveredID))
@@ -490,16 +529,13 @@ func TestKeyFetchSharing(t *testing.T) {
 			<-release
 			return res, err
 		})
-		done := make(chan int)
-		go func() { done <- together(x, 2, x.new) }()
-		time.Sleep(2 * time.Millisecond)
-		x.host.wantFetches(t, 2)
+		ghost(t, x, "ghost") // gives up after a while
 		x.publish()
+		time.Sleep(time.Minute)
 		decodeTokens(t, x.request(t, x.new, discoveredID))
 		close(release)
-		if n := <-done; n != 2 {
-			t.Errorf("%d succeed", n)
-		}
+		synctest.Wait()
+		decodeTokens(t, x.request(t, x.new, discoveredID))
 		x.host.wantFetches(t, 3)
 	})
 	run("fetch that never ends", func(t *testing.T, x *fixture) {
@@ -512,6 +548,8 @@ func TestKeyFetchSharing(t *testing.T) {
 		if d := time.Since(begin); d > 6*time.Second {
 			t.Errorf("answered after %s", d)
 		}
+		wantError(t, x.request(t, x.new, discoveredID), 401, "invalid_client", "")
+		time.Sleep(54 * time.Second)
 		decodeTokens(t, x.request(t, x.new, discoveredID))
 		x.host.wantFetches(t, 3)
 		close(release)
@@ -531,7 +569,7 @@ func TestKeyFetchSharing(t *testing.T) {
 		x.host.set(slow(50*time.Millisecond, x.host.answer))
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		defer cancel()
-		a := x.old.assertion(t, discoveredID, x.BaseURL+"/oauth2/token", nil)
+		a := x.old.assertion(t, discoveredID, x.BaseURL, nil)
 		in := oauthprovider.TokenInput{GrantType: oauth.GrantClientCredentials, ClientCredentials: oauthprovider.ClientCredentials{ClientAssertion: &a, ClientAssertionType: ptr(oauth.ClientAssertionType)}}
 		if _, err := x.p.API.Token.Call(ctx, in); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("error %v", err)
@@ -726,15 +764,15 @@ func TestStaleKeys(t *testing.T) {
 	})
 	// A fetch that began earlier ends last. What counts is the later one.
 	overtaken := func(t *testing.T, x *fixture, older, newer func(*http.Request) (*http.Response, error)) {
-		time.Sleep(time.Minute)
+		time.Sleep(6 * time.Minute)
 		release := make(chan struct{})
 		x.host.once(func(r *http.Request) (*http.Response, error) { <-release; return older(r) })
-		ghost := signer{key.key.WithID("ghost")}
 		first := make(chan reply)
-		go func() { first <- x.request(t, ghost, discoveredID) }()
+		go func() { first <- x.request(t, key, discoveredID) }()
 		synctest.Wait()
+		time.Sleep(5 * time.Second)
 		x.host.set(newer)
-		wantError(t, x.request(t, ghost, discoveredID), 401, "invalid_client", "")
+		x.request(t, key, discoveredID)
 		x.host.wantFetches(t, 3)
 		close(release)
 		<-first

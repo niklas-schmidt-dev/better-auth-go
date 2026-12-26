@@ -177,7 +177,7 @@ func TestOwnClients(t *testing.T) {
 			other.Post(t, path, in).Want(t, 401)
 			e.Client().Post(t, path, in).Want(t, 401)
 		}
-		if _, err := e.update(t, other, id, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{Name: ptr("x")}}); err == nil {
+		if _, err := e.update(t, other, id, oauthprovider.AdminClientUpdate{ClientChanges: oauthprovider.ClientChanges{Name: ptr("x")}}); err == nil {
 			t.Error("another user changes the client")
 		}
 		contains(t, get(t, id), c, "client_secret")
@@ -206,9 +206,9 @@ func TestApplicationTypeUpdate(t *testing.T) {
 	admin := e.client(t, func(in *clientInput) {
 		in.ApplicationType, in.RedirectURIs = ptr(oauthprovider.ApplicationNative), []string{"com.example.admin:/callback"}
 	})
-	_, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{ApplicationType: ptr(oauthprovider.ApplicationWeb)}})
+	_, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientChanges: oauthprovider.ClientChanges{ApplicationType: ptr(oauthprovider.ApplicationWeb)}})
 	wantCallError(t, err, 400, "invalid_redirect_uri")
-	got, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{ApplicationType: ptr(oauthprovider.ApplicationWeb), RedirectURIs: []string{"https://admin.example.com/callback"}}})
+	got, err := e.update(t, e.user, admin.ClientID, oauthprovider.AdminClientUpdate{ClientChanges: oauthprovider.ClientChanges{ApplicationType: ptr(oauthprovider.ApplicationWeb), RedirectURIs: []string{"https://admin.example.com/callback"}}})
 	if err != nil || *got.ApplicationType != "web" {
 		t.Errorf("client is %+v, %v", got, err)
 	}
@@ -280,10 +280,10 @@ func TestMachineScopes(t *testing.T) {
 		t.Errorf("asked about %v", names())
 	}
 	// Without the grant the scopes are gone for good.
-	if got := update(oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{GrantTypes: []string{"authorization_code"}}}); len(got) != 0 || !slices.Equal(names(), []string{"update"}) {
+	if got := update(oauthprovider.AdminClientUpdate{ClientChanges: oauthprovider.ClientChanges{GrantTypes: []string{"authorization_code"}}}); len(got) != 0 || !slices.Equal(names(), []string{"update"}) {
 		t.Errorf("client has %v, asked about %v", got, names())
 	}
-	if got := update(oauthprovider.AdminClientUpdate{ClientMetadata: oauthprovider.ClientMetadata{GrantTypes: both}}); len(got) != 0 || !slices.Equal(names(), []string{"update"}) {
+	if got := update(oauthprovider.AdminClientUpdate{ClientChanges: oauthprovider.ClientChanges{GrantTypes: both}}); len(got) != 0 || !slices.Equal(names(), []string{"update"}) {
 		t.Errorf("client has %v, asked about %v", got, names())
 	}
 	update(give)
@@ -419,7 +419,7 @@ func TestAdministrator(t *testing.T) {
 	}
 	// Nothing else.
 	for _, u := range []oauthprovider.AdminClientUpdate{
-		{ClientMetadata: oauthprovider.ClientMetadata{Name: ptr("x")}}, {ClientMetadata: oauthprovider.ClientMetadata{Name: ptr("x")}, ClientSettings: give.ClientSettings}, {Disabled: ptr(true)},
+		{ClientChanges: oauthprovider.ClientChanges{Name: ptr("x")}}, {ClientChanges: oauthprovider.ClientChanges{Name: ptr("x")}, ClientSettings: give.ClientSettings}, {Disabled: ptr(true)},
 	} {
 		_, err := e.update(t, admin, c.ClientID, u)
 		wantCallError(t, err, 401, "")
@@ -504,7 +504,7 @@ func TestRotateKeys(t *testing.T) {
 	}
 	works := func(t *testing.T, e *env, id string, s signer, ok bool) {
 		t.Helper()
-		r := e.token(t, nil, refresh("x", asserted(s.assertion(t, id, e.BaseURL+"/oauth2/token", nil))))
+		r := e.token(t, nil, refresh("x", asserted(s.assertion(t, id, e.BaseURL, nil))))
 		if ok {
 			wantError(t, r, 400, "invalid_grant", "") // the client is authenticated
 		} else {
@@ -548,7 +548,7 @@ func TestRotateKeys(t *testing.T) {
 		id := client(t)
 		here := e.BaseURL + "/oauth2/client/rotate-keys"
 		for _, audience := range []any{e.BaseURL, e.BaseURL + "/oauth2/token", here + "/", []string{e.BaseURL, e.BaseURL + "/oauth2/token"}} {
-			wantError(t, rotate(t, e, id, old, set(t, fresh), map[string]any{"aud": audience}), 401, "invalid_client", wrongSignature)
+			wantError(t, rotate(t, e, id, old, set(t, fresh), map[string]any{"aud": audience}), 401, "invalid_client", "client assertion aud is not an accepted audience")
 		}
 		works(t, e, id, old, true)
 		rotate(t, e, id, old, set(t, fresh), map[string]any{"aud": []string{e.BaseURL, here}}).Want(t, 200)

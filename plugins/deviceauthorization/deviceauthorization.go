@@ -20,7 +20,8 @@
 // /device/approve or /device/deny. Meanwhile the device polls /device/token
 // until it gets a session token, which it sends as a bearer token.
 //
-// The OAuth provider plugin issues its own tokens for these codes with a [Grant].
+// The OAuth provider plugin issues its own tokens for these codes with a [Grant], and
+// has pages of its own for the user.
 package deviceauthorization
 
 import (
@@ -90,8 +91,9 @@ type CodeRequest struct {
 	Scope string
 }
 
-// Grant connects the flow with another issuer of tokens. Users, approval and
-// polling stay with this plugin.
+// Grant connects the flow with another issuer of tokens. Codes and polling stay with
+// this plugin, see [Plugin.PrepareRedemption]. A grant that asks users itself records
+// the answer with [Plugin.Decide].
 type Grant struct {
 	// Columns are added to the table deviceCode. [DeviceCode.Extra] has their
 	// values.
@@ -103,9 +105,10 @@ type Grant struct {
 	// CheckSession returns an error for a code that must not become a session,
 	// because the grant issues the tokens for it. It may be nil.
 	CheckSession func(ctx context.Context, code *DeviceCode) error
-	// Describe returns members for the answer of GET /device to the owner of a
-	// code. It may be nil.
-	Describe func(ctx context.Context, code *DeviceCode) (map[string]any, error)
+	// CheckApproval returns an error for a code that users must not look up, approve
+	// or deny at the endpoints of this plugin, because the grant asks them itself. The
+	// message should say where. It may be nil.
+	CheckApproval func(ctx context.Context, code *DeviceCode) error
 	// Errors describes further refusals of a request for codes by status, for the
 	// OpenAPI document.
 	Errors map[int]string
@@ -149,6 +152,8 @@ type DeviceCode struct {
 func (DeviceCode) TableKey() string { return "deviceCode" }
 
 func (c *DeviceCode) ownedBy(userID string) bool { return c.UserID != nil && *c.UserID == userID }
+
+func (c *DeviceCode) claimed() bool { return c.UserID != nil && *c.UserID != "" }
 
 // The reasons for refusing a request. In responses their messages are the member
 // error_description, next to an error of RFC 6749 or RFC 8628. In Go they are the
@@ -472,6 +477,13 @@ func generate(ctx context.Context, kind string, f func(context.Context) (string,
 		return "", protocolError(http.StatusBadRequest, "invalid_request", fmt.Sprintf("Generated %s code must be at most %d characters", kind, MaxCodeLength))
 	}
 	return code, nil
+}
+
+// VerificationURI returns the address of the page where users enter codes, with the
+// code filled in.
+func (p *Plugin) VerificationURI(r *betterauth.Request, userCode string) (string, error) {
+	_, complete, err := verificationURIs(p.config.VerificationURI, r.BaseURL(), userCode)
+	return complete, err
 }
 
 func verificationURIs(uri, baseURL, userCode string) (plain, complete string, err error) {

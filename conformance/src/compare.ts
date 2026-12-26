@@ -327,9 +327,12 @@ export class Comparer {
 		return /Z$/.test(x) === /Z$/.test(y) && this.near(Date.parse(x), Date.parse(y));
 	}
 
-	/** Remaining times in seconds, or in milliseconds where they are large. */
+	/** Remaining times in seconds, or in milliseconds where they are large. One
+	 * that has counted down depends on how long the run took, like a time. Two
+	 * round numbers are configured lifetimes and have to agree. */
 	private sameDuration(x: number, y: number): boolean {
-		return Math.abs(x - y) <= (x > 30_000 && x < 3_600_000 && x % 1000 !== 0 ? this.tolerance : 2);
+		if (x > 30_000 && x < 3_600_000 && x % 1000 !== 0) return Math.abs(x - y) <= this.tolerance;
+		return Math.abs(x - y) <= (x % 10 === 0 && y % 10 === 0 ? 2 : Math.ceil(this.tolerance / 1000));
 	}
 
 	private sameInstant(x: number, y: number): boolean {
@@ -429,6 +432,9 @@ function opened(text: string, key: string): Opened | undefined {
 		const message = openSAML(text);
 		if (message) return { kind: "saml", value: message };
 	}
+	// The time with a signature, which repeats within the same second.
+	const nonce = key === "dpop-nonce" && text.match(/^([\w-]{11})\.[\w-]{43}$/);
+	if (nonce) return { kind: "nonce", value: Number(Buffer.from(nonce[1]!, "base64url").readBigUInt64BE()) };
 	if (key === "oauth_query" && text.includes("=")) return { kind: "query", value: parameters(text) };
 	if (/^[[{]/.test(text)) {
 		try {

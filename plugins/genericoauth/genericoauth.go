@@ -20,7 +20,9 @@
 //
 // Discovery documents are loaded while the server starts. A provider whose
 // document cannot be loaded does not keep the server from starting. It is
-// unknown until a request that names it finds the document.
+// unknown until a request that names it finds the document. So is one whose
+// document names another issuer than the one that DiscoveryURL belongs to, see
+// ProviderConfig.Issuer.
 package genericoauth
 
 import (
@@ -35,6 +37,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
@@ -43,6 +46,8 @@ import (
 var (
 	ErrInvalidConfiguration = betterauth.NewError("INVALID_OAUTH_CONFIGURATION", "Invalid OAuth configuration")
 	ErrTokenURLNotFound     = betterauth.NewError("TOKEN_URL_NOT_FOUND", "Invalid OAuth configuration. Token URL not found.")
+	// ErrPushFailed keeps the reason to the log.
+	ErrPushFailed = betterauth.NewError("PUSHED_AUTHORIZATION_REQUEST_FAILED", "The pushed authorization request failed")
 )
 
 // ProviderConfig describes a provider. ID and ClientID are required, and either
@@ -55,14 +60,19 @@ type ProviderConfig struct {
 
 	ClientID     string
 	ClientSecret string
-	// Auth authenticates token requests. By default the secret is in the body,
-	// as with oauth.AuthPost; oauth.AuthBasic, oauth.AuthNone and
-	// oauth.PrivateKeyJWT are others.
+	// Auth authenticates token requests and pushed authorization requests. By
+	// default the secret is in the body, as with oauth.AuthPost; oauth.AuthBasic,
+	// oauth.AuthNone and oauth.PrivateKeyJWT are others.
 	Auth oauth.ClientAuth
 
 	// DiscoveryURL is that of the OpenID Connect discovery document. URLs that
 	// are set below replace those of the document.
 	DiscoveryURL string
+	// Issuer is what the document has to give as the issuer. By default that is the
+	// issuer whose well-known URL is DiscoveryURL. Set it if DiscoveryURL is no
+	// well-known URL, or if it has another name for the issuer, such as the domain
+	// of a tenant instead of its id. A provider with another issuer is not used.
+	Issuer string
 	// DiscoveryHeader is sent with the request for the document, and for the
 	// keys if they are on the same origin. Redirects to other origins are
 	// refused if it is set.
@@ -89,10 +99,22 @@ type ProviderConfig struct {
 	// DisableNonce is for providers that do not repeat the nonce in ID tokens.
 	// Tokens can then be replayed.
 	DisableNonce bool
+	// PushedAuthorization sends authorization requests straight to
+	// PushedAuthorizationURL instead of through the browser (RFC 9126). By default
+	// that is done if the discovery document demands it. Turn it on for a provider
+	// that demands it without saying so.
+	PushedAuthorization betterauth.Switch
+	// DPoPKey binds authorization codes and tokens to this private key (RFC 9449),
+	// so that nobody else can use them. Keep it for as long as tokens are stored: a
+	// provider accepts them only with the same key. jose.GenerateKey(jose.ES256)
+	// makes one. Exchange and LoadProfile have to send their own proofs, see
+	// oauth.DPoPTransport.
+	DPoPKey *jose.Key
 
 	// AuthorizationParams are added to the authorization URL, TokenParams and
-	// TokenHeader to token requests. TokenHeader is sent with refresh requests,
-	// too.
+	// TokenHeader to token requests. TokenHeader is sent with refresh requests and
+	// pushed authorization requests, too. It cannot set Authorization, which an
+	// oauth.ClientAuthFunc in Auth can.
 	AuthorizationParams netx.Query
 	TokenParams         netx.Query
 	TokenHeader         http.Header
@@ -169,8 +191,9 @@ func (*Plugin) ID() string { return "generic-oauth" }
 
 // Register implements betterauth.Plugin.
 func (p *Plugin) Register(reg *betterauth.Registry) error {
-	reg.Errors(ErrInvalidConfiguration, ErrTokenURLNotFound)
+	reg.Errors(ErrInvalidConfiguration, ErrTokenURLNotFound, ErrPushFailed)
 	var ids, twice []string
+	proofs := map[string]*proofSigner{}
 	list := make([]oauth.Provider, len(p.providers))
 	for i, provider := range p.providers {
 		c := &provider.cfg
@@ -185,6 +208,18 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 			p.Auth().Logger().Warn("a generic OAuth provider shadows a social provider with the same id", "provider", c.ID)
 		}
 		provider.log = p.Auth().Logger().With("provider", c.ID)
+		if c.DPoPKey != nil {
+			signer, err := newProofSigner(c.DPoPKey)
+			if err != nil {
+				return fmt.Errorf("provider %q: DPoPKey: %w", c.ID, err)
+			}
+			// Providers with the same key share what servers have sent for it.
+			id := string(c.DPoPKey.Algorithm()) + " " + signer.thumbprint
+			if proofs[id] == nil {
+				proofs[id] = signer
+			}
+			provider.proofs = proofs[id]
+		}
 		if c.DiscoveryURL == "" {
 			provider.state.Store(provider.fixed())
 		}
@@ -251,6 +286,15 @@ func (c *ProviderConfig) check() error {
 		return errors.New("RequireVerifiedIDToken needs a DiscoveryURL, whose document has the issuer and the keys")
 	case c.KeysURL != "" && c.DiscoveryURL == "":
 		return errors.New("KeysURL needs a DiscoveryURL, whose document has the issuer")
+	case c.Issuer != "" && c.DiscoveryURL == "":
+		return errors.New("Issuer needs a DiscoveryURL, whose document it is compared with")
+	case c.PushedAuthorization == betterauth.On && c.PushedAuthorizationURL == "" && c.DiscoveryURL == "":
+		return errors.New("PushedAuthorization needs a PushedAuthorizationURL or a DiscoveryURL")
+	}
+	for name := range c.TokenHeader {
+		if strings.EqualFold(name, "Authorization") {
+			return errors.New(`TokenHeader cannot set "Authorization"; set Auth to an oauth.ClientAuthFunc instead`)
+		}
 	}
 	return oauth.CheckClientAuth(c.Auth, c.ClientSecret != "")
 }

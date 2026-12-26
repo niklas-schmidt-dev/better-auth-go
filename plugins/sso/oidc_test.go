@@ -672,6 +672,35 @@ func TestPrivateKeyJWT(t *testing.T) {
 			}
 		})
 	}
+	t.Run("audience", func(t *testing.T) {
+		t.Parallel()
+		for asked, want := range map[oauth.AssertionAudience]string{"": issuer + "/token", oauth.AudienceTokenEndpoint: issuer + "/token", oauth.AudienceIssuer: issuer} {
+			s := start(t, sso.Config{ResolvePrivateKey: func(context.Context, sso.PrivateKeyRequest) (*jose.Key, error) { return rsaKey, nil }})
+			s.register(t, oidc(object{"clientSecret": nil, "tokenEndpointAuthentication": "private_key_jwt"}, nil))
+			if asked != "" {
+				owner := s.SignIn(t)
+				info := owner.Post(t, "/sso/update-provider", object{"providerId": "corp", "oidcConfig": object{"clientAssertionAudience": asked}}).Want(t, 200).Decode[sso.ProviderInfo](t)
+				if info.OIDC.AssertionAudience == nil || *info.OIDC.AssertionAudience != asked {
+					t.Errorf("the provider has the audience %v", info.OIDC.AssertionAudience)
+				}
+				owner.Post(t, "/sso/update-provider", object{"providerId": "corp", "oidcConfig": object{"clientAssertionAudience": issuer}}).Want(t, 400)
+			}
+			// Only the issuer of the provider counts, not a copy of it.
+			config := stored(t, s.provider(t, "corp").OIDCConfig)
+			config["issuer"] = "https://stale.example.com"
+			s.change(t, "corp", db.Patch{"oidcConfig": string(marshal(t, config))})
+			if _, target := s.complete(t, object{"providerId": "corp"}); target != "/welcome" {
+				t.Fatalf("ended at %s", target)
+			}
+			assertion, err := jose.DecodeUnverified[map[string]any](s.exchange(t).Form().Get("client_assertion"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if typ := map[bool]string{false: "JWT", true: "client-authentication+jwt"}[want == issuer]; assertion.Claims["aud"] != want || assertion.Header.Type != typ {
+				t.Errorf("%q: aud %v, typ %s", asked, assertion.Claims["aud"], assertion.Header.Type)
+			}
+		}
+	})
 	t.Run("no key", func(t *testing.T) {
 		t.Parallel()
 		_, target := run(t, func(c *sso.Config, _ *sso.ConfiguredProvider) {

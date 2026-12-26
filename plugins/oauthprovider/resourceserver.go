@@ -23,18 +23,25 @@ import (
 // The audience, which is the identifier of the resource, is required. What is
 // left out comes from the provider: the issuer, the signing keys without a
 // request to the server itself, the type of access tokens, a record of used DPoP
-// proofs that all instances share, and the URLs of the metadata documents that
-// challenges point to. With Config.OpaqueTokens there are no keys, so set
-// c.Introspection.
+// proofs that all instances share, nonces for proofs if Config.DPoP demands them, and
+// the URLs of the metadata documents that challenges point to.
+//
+// This accepts JWT access tokens and does not learn that one was revoked. Set
+// c.Introspect to [Plugin.Introspect] to look every token up instead, which also accepts
+// opaque ones. That is the default with Config.OpaqueTokens.
 //
 // Call it after betterauth.New. A server without a static base URL has no issuer
 // of its own, so set c.Expect.Issuers there.
 func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTokenVerifier, error) {
-	if c.Keys == nil && p.jwt != nil {
-		c.Keys = p.jwt.PublishedKeys()
+	if c.Introspect == nil && c.Introspection == nil && c.Keys == nil && p.jwt == nil {
+		c.Introspect = p.Introspect
 	}
-	if issuer := p.issuerIn(context.Background()); len(c.Expect.Issuers) == 0 && issuer != "" {
-		c.Expect.Issuers = []string{issuer}
+	if len(c.Expect.Issuers) == 0 {
+		remote := p.jwt != nil && p.jwt.Config().Keys.RemoteURL != ""
+		c.Expect.Issuers = p.expectedIssuers(c.Introspect == nil && (c.Keys != nil || remote))
+	}
+	if c.Introspect == nil && c.Keys == nil && p.jwt != nil {
+		c.Keys = p.jwt.PublishedKeys()
 	}
 	if c.Expect.Type == "" {
 		c.Expect.Type = accessTokenType // session tokens of the jwt plugin have the same keys
@@ -46,6 +53,9 @@ func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTo
 		}
 		if c.DPoP.Algorithms != nil {
 			policy.Algorithms = c.DPoP.Algorithms
+		}
+		if c.DPoP.Nonces != nil {
+			policy.Nonces = c.DPoP.Nonces
 		}
 		c.DPoP = policy
 	}
@@ -60,6 +70,19 @@ func (p *Plugin) AccessTokenVerifier(c oauth.AccessTokenConfig) (*oauth.AccessTo
 		c.Logger = p.Auth().Logger()
 	}
 	return oauth.NewAccessTokenVerifier(c)
+}
+
+// expectedIssuers returns the issuer of access tokens for a verifier in this process. That
+// is also the one from the configuration as it is written there, which tokens of older
+// versions have, unless the keys come from somewhere else (RFC 9068 §4).
+func (p *Plugin) expectedIssuers(foreignKeys bool) []string {
+	switch configured := p.configuredIssuer(nil); {
+	case configured == "":
+		return nil
+	case foreignKeys:
+		return []string{cleanIssuer(configured)}
+	}
+	return p.acceptedIssuers(nil)
 }
 
 const pathResourceMetadata = "/.well-known/oauth-protected-resource"
