@@ -205,7 +205,7 @@ func TestConditions(t *testing.T) {
 func TestNativeUUID(t *testing.T) {
 	t.Parallel()
 	c := testConfig(postgresLike, db.UUIDs, Options{NativeUUID: true})
-	c.uuids.live.Store(&uuidColumns{columns: map[columnKey]bool{{"item", "id"}: true}, complete: true})
+	c.uuids.Store(&uuidColumns{columns: map[columnKey]bool{{"item", "id"}: true}, complete: true})
 	const valid = "0190a0b0-0000-7000-8000-000000000000"
 	for _, tt := range []struct {
 		cond db.Cond

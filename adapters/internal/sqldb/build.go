@@ -30,7 +30,7 @@ func (c *config) statement(t *db.Table) *builder {
 	b := &builder{config: c, b: make([]byte, 0, 512), table: t}
 	if c.NativeUUID && c.ids.UUID() {
 		b.uuids = noUUIDs
-		if live := c.uuids.live.Load(); live != nil {
+		if live := c.uuids.Load(); live != nil {
 			b.uuids = live.columns
 		}
 	}
