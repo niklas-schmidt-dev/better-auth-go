@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -578,4 +581,181 @@ func TestWebhookSurvivesFailures(t *testing.T) {
 	a.accept(t, event("customer.subscription.created", object{"items": "x"}))
 	a.accept(t, event("customer.subscription.deleted", object{"metadata": 1}))
 	a.accept(t, event("checkout.session.completed", object{"mode": 1}))
+}
+
+// failingDriver refuses statements on some tables while broken holds their keys.
+type failingDriver struct {
+	db.Driver
+	broken *atomic.Pointer[[]string]
+}
+
+var errDown = errors.New("connection refused")
+
+func (d failingDriver) check(t *db.Table) error {
+	if tables := d.broken.Load(); tables != nil && slices.Contains(*tables, t.Key) {
+		return errDown
+	}
+	return nil
+}
+
+func (d failingDriver) Insert(ctx context.Context, q *db.Insert) (db.Rows, error) {
+	if err := d.check(q.Table); err != nil {
+		return nil, err
+	}
+	return d.Driver.Insert(ctx, q)
+}
+
+func (d failingDriver) Update(ctx context.Context, q *db.Update) (db.Rows, int64, error) {
+	if err := d.check(q.Table); err != nil {
+		return nil, 0, err
+	}
+	return d.Driver.Update(ctx, q)
+}
+
+func (d failingDriver) Delete(ctx context.Context, q *db.Delete) (db.Rows, int64, error) {
+	if err := d.check(q.Table); err != nil {
+		return nil, 0, err
+	}
+	return d.Driver.Delete(ctx, q)
+}
+
+// Begin keeps statements out of transactions, which are of no concern here.
+func (d failingDriver) Begin(context.Context) (db.Tx, error) { return nil, db.ErrNoTransactions }
+
+type failingDatabase struct {
+	db.Opener
+	broken *atomic.Pointer[[]string]
+}
+
+func (o failingDatabase) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, error) {
+	d, err := o.Opener.Open(ctx, opts)
+	return failingDriver{d, o.broken}, err
+}
+
+// The database fails while Stripe reports a change. Stripe sends the event again if
+// the webhook asks for it.
+func TestRetryFailedEvents(t *testing.T) {
+	t.Parallel()
+	ending := object{"cancel_at_period_end": true, "canceled_at": 1_700_000_000}
+	for name, tt := range map[string]struct {
+		broken []string
+		rows   bool // there is a copy of the subscription already
+		// event gets the current state at Stripe and the id of the row.
+		event     func(current object, id string) object
+		functions []string
+		check     func(s *stripe.Subscription) bool
+	}{
+		"payment page": {[]string{"subscription"}, true, func(_ object, id string) object {
+			return event("checkout.session.completed", session(object{"subscription": "sub", "client_reference_id": "x", "metadata": object{"subscriptionId": id}}))
+		}, []string{"complete"}, func(s *stripe.Subscription) bool { return s.CancelAtPeriodEnd }},
+		"created": {[]string{"subscription"}, false, func(current object, _ string) object {
+			return event("customer.subscription.created", with(current, object{"status": "incomplete", "cancel_at_period_end": false}))
+		}, []string{"create", "cancel", "update"}, func(s *stripe.Subscription) bool { return s.CancelAtPeriodEnd }},
+		// The row is stored, but the note that an update came before it stays.
+		"created, second step": {[]string{"verification"}, false, func(current object, _ string) object {
+			return event("customer.subscription.created", with(current, object{"status": "incomplete", "cancel_at_period_end": false}))
+		}, []string{"create", "cancel", "update"}, func(s *stripe.Subscription) bool { return s.CancelAtPeriodEnd }},
+		"updated": {[]string{"subscription"}, true, func(current object, _ string) object {
+			return changed(current, object{"cancel_at_period_end": false, "canceled_at": nil})
+		}, []string{"cancel", "update"}, func(s *stripe.Subscription) bool { return s.CancelAtPeriodEnd && s.Status == stripe.Active }},
+		"deleted": {[]string{"subscription"}, true, func(current object, _ string) object {
+			return event("customer.subscription.deleted", with(current, object{"status": "canceled", "ended_at": 1_700_000_000}))
+		}, []string{"delete"}, func(s *stripe.Subscription) bool { return s.Status == stripe.Canceled && s.EndedAt != nil }},
+	} {
+		for _, retry := range []bool{true, false} {
+			t.Run(fmt.Sprint(name, ", retry ", retry), func(t *testing.T) {
+				t.Parallel()
+				var j journal
+				var events betterauthtest.Recorder[*stripeapi.Event]
+				broken := new(atomic.Pointer[[]string])
+				// The wrapped driver has no migrations, and this database needs none.
+				a := startOn(t, betterauthtest.Options{DisableTestUser: true, Database: "memory"}, stripe.Config{Subscriptions: watched(&j, starter), OnEvent: events.Record, RetryFailedEvents: retry},
+					func(c *betterauth.Config) { c.Database = failingDatabase{c.Database, broken} })
+				a.customer(t, "ada@example.com", "cus")
+				id := ""
+				if tt.rows {
+					id = a.row(t, "x", "starter", stripe.Active, "cus", "sub").ID
+				}
+				current := a.stripe.add(with(subscription("sub", "cus", item("si", "price_starter", 1)), ending))
+				e := tt.event(current, id)
+				if slices.Contains(tt.broken, "verification") {
+					a.accept(t, changed(current, object{"status": "incomplete"}))
+					events.Reset()
+				}
+				broken.Store(&tt.broken)
+				first := a.deliver(t, e)
+				broken.Store(nil)
+				if !retry {
+					if first.Status != http.StatusOK || events.Len() != 1 {
+						t.Errorf("the answer is %d %s, OnEvent ran %d times", first.Status, first.Body, events.Len())
+					}
+					return
+				}
+				first.WantError(t, http.StatusBadRequest, stripe.ErrWebhook)
+				if events.Len() != 0 {
+					t.Error("OnEvent ran for an event that will come again")
+				}
+				a.accept(t, sent(e, time.Now().Add(-time.Hour)))
+				rows := a.rows(t)
+				if len(rows) != 1 || !tt.check(&rows[0]) {
+					t.Errorf("there are the subscriptions %+v", rows)
+				}
+				equal(t, "functions", j.names(), tt.functions...)
+				if events.Len() != 1 {
+					t.Errorf("OnEvent ran %d times", events.Len())
+				}
+				if n, err := a.DB().Count[betterauth.Verification](t.Context()); err != nil || n != 0 {
+					t.Errorf("%d notes are left (%v)", n, err)
+				}
+			})
+		}
+	}
+	// A repetition is only of use if it can succeed.
+	t.Run("other errors", func(t *testing.T) {
+		t.Parallel()
+		var j journal
+		j.Fail(errors.New("Event processing failed"))
+		a := start(t, stripe.Config{Subscriptions: watched(&j, starter), RetryFailedEvents: true})
+		row := a.row(t, "x", "starter", stripe.Active, "cus", "sub")
+		sub := a.stripe.add(subscription("sub", "cus", item("si", "price_starter", 2)))
+		a.accept(t, updated(with(sub, object{"cancel_at_period_end": true})))
+		if !a.stored(t, row.ID).CancelAtPeriodEnd {
+			t.Error("the change is lost")
+		}
+		for _, kind := range []string{"customer.subscription.updated", "customer.subscription.created", "customer.subscription.deleted"} {
+			a.accept(t, event(kind, object{"id": 5}))
+		}
+		a.accept(t, event("checkout.session.completed", object{"mode": 1}))
+		a.accept(t, updated(subscription("unknown", "nobody", item("si", "price_starter", 1))))
+	})
+	// An old event must not win because Stripe cannot say what is true now.
+	t.Run("Stripe does not answer", func(t *testing.T) {
+		t.Parallel()
+		a := start(t, stripe.Config{Subscriptions: subscriptions(starter), RetryFailedEvents: true})
+		row := a.row(t, "x", "starter", stripe.Active, "cus", "sub")
+		current := a.stripe.add(subscription("sub", "cus", item("si", "price_starter", 1)))
+		old := sent(changed(with(current, ending), object{"cancel_at_period_end": false, "canceled_at": nil}), time.Now().Add(-time.Hour))
+		a.stripe.answerWith(func(request) any { return refuse{500, "", "down"} })
+		a.deliver(t, old).WantError(t, http.StatusBadRequest, stripe.ErrWebhook)
+		a.stripe.answerWith(nil)
+		a.accept(t, old)
+		if a.stored(t, row.ID).CancelAtPeriodEnd {
+			t.Error("the old event has won")
+		}
+	})
+}
+
+// The application decides how it goes on, but not whether the state is stored.
+func TestOnCreateFails(t *testing.T) {
+	t.Parallel()
+	c := subscriptions(starter)
+	c.OnCreate = func(context.Context, stripe.SubscriptionEvent) error { return errors.New("busy") }
+	a := start(t, stripe.Config{Subscriptions: c})
+	a.customer(t, "ada@example.com", "cus")
+	current := a.stripe.add(subscription("sub", "cus", item("si", "price_starter", 1)))
+	a.accept(t, changed(current, object{"status": "incomplete"}))
+	a.accept(t, event("customer.subscription.created", with(current, object{"status": "incomplete"})))
+	if rows := a.rows(t); len(rows) != 1 || rows[0].Status != stripe.Active {
+		t.Errorf("there are the subscriptions %+v", rows)
+	}
 }

@@ -16,7 +16,8 @@ import (
 )
 
 // webhook receives events. Problems while storing one are logged and answered
-// with success, as the original does; only OnEvent can ask for a repetition.
+// with success, as the original does, unless Config.RetryFailedEvents is set. An
+// error of OnEvent always asks for a repetition.
 func (p *Plugin) webhook(ctx context.Context, r *betterauth.Request, _ *betterauth.None) (betterauth.SuccessResult, error) {
 	var done betterauth.SuccessResult
 	payload, err := p.payload(r)
@@ -38,7 +39,10 @@ func (p *Plugin) webhook(ctx context.Context, r *betterauth.Request, _ *betterau
 		return done, badRequest(ErrInvalidEvent)
 	}
 	if err := p.handle(ctx, e); err != nil {
-		p.Auth().Logger().ErrorContext(ctx, "could not handle a Stripe event", "event", e.ID, "type", e.Type, "error", err)
+		p.logFailure(ctx, e, err)
+		if _, final := errors.AsType[*finalError](err); !final && p.config.RetryFailedEvents {
+			return done, badRequest(ErrWebhook)
+		}
 	}
 	if f := p.config.OnEvent; f != nil {
 		if err := f(ctx, e); err != nil {
@@ -62,6 +66,10 @@ func (p *Plugin) payload(r *betterauth.Request) ([]byte, error) {
 	return io.ReadAll(body)
 }
 
+func (p *Plugin) logFailure(ctx context.Context, e *stripeapi.Event, err error) {
+	p.Auth().Logger().ErrorContext(ctx, "could not handle a Stripe event", "event", e.ID, "type", e.Type, "error", err)
+}
+
 func (p *Plugin) handle(ctx context.Context, e *stripeapi.Event) error {
 	if !p.config.Subscriptions.Enabled {
 		return nil
@@ -70,7 +78,7 @@ func (p *Plugin) handle(ctx context.Context, e *stripeapi.Event) error {
 	case "checkout.session.completed":
 		session := &stripeapi.CheckoutSession{}
 		if err := jsonx.Unmarshal(e.Data.Object, session); err != nil {
-			return err
+			return &finalError{err}
 		}
 		return p.completed(ctx, e, session)
 	case "customer.subscription.created":
@@ -83,11 +91,21 @@ func (p *Plugin) handle(ctx context.Context, e *stripeapi.Event) error {
 	return nil
 }
 
+// finalError is one that does not go away when the event comes again: that of a
+// function of the application, which runs once the event has been stored, or of an
+// event that cannot be read.
+type finalError struct{ error }
+
+func (e *finalError) Unwrap() error { return e.error }
+
 func call(ctx context.Context, f func(context.Context, SubscriptionEvent) error, e SubscriptionEvent) error {
 	if f == nil {
 		return nil
 	}
-	return f(ctx, e)
+	if err := f(ctx, e); err != nil {
+		return &finalError{err}
+	}
+	return nil
 }
 
 // ignore notes that a subscription is none of the plugin's.
@@ -218,15 +236,22 @@ func (p *Plugin) find(ctx context.Context, sub *stripeapi.Subscription) (*Subscr
 func (p *Plugin) created(ctx context.Context, e *stripeapi.Event) error {
 	sub, _, err := e.Subscription()
 	if err != nil {
-		return err
+		return &finalError{err}
 	}
 	row, plan, err := p.adopt(ctx, sub)
-	if err != nil || row == nil {
+	if err != nil {
 		return err
 	}
-	if err := call(ctx, p.config.Subscriptions.OnCreate, SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan}); err != nil {
+	if row != nil {
+		err := call(ctx, p.config.Subscriptions.OnCreate, SubscriptionEvent{Event: e, Subscription: row, Stripe: sub, Plan: plan})
+		if err != nil {
+			p.logFailure(ctx, e, err) // what follows has to be stored nevertheless
+		}
+	} else if !p.config.RetryFailedEvents || !late(e) {
+		return nil
+	} else if known, err := p.find(ctx, sub); known == nil || err != nil {
 		return err
-	}
+	} // else it may be a repetition, since something failed once the row was stored
 	missed, err := optional(p.Auth().Verifications.Take(ctx, missedPrefix+sub.ID))
 	if err != nil {
 		return err
@@ -412,12 +437,15 @@ const missedPrefix = "stripe-missed-update:"
 func (p *Plugin) updated(ctx context.Context, e *stripeapi.Event, reload bool) error {
 	sub, before, err := e.Subscription()
 	if err != nil {
-		return err
+		return &finalError{err}
 	}
 	reload = reload || late(e)
 	for range maxAttempts {
 		if reload {
 			current, err := p.loadSubscription(ctx, sub.ID)
+			if err != nil && p.config.RetryFailedEvents {
+				return err
+			}
 			if err != nil {
 				p.Auth().Logger().ErrorContext(ctx, "could not load the current state of a subscription, so an old event may win", "subscription", sub.ID, "error", err)
 			} else {
@@ -538,7 +566,7 @@ const missedFor = 3 * 24 * time.Hour
 func (p *Plugin) deleted(ctx context.Context, e *stripeapi.Event) error {
 	sub, _, err := e.Subscription()
 	if err != nil {
-		return err
+		return &finalError{err}
 	}
 	conn := p.Auth().DB()
 	row, err := optional(conn.First[Subscription](ctx, db.Eq("stripeSubscriptionId", sub.ID)))
