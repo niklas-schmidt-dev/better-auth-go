@@ -34,9 +34,8 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
@@ -231,7 +230,7 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	reg.Providers(list...)
 
 	reg.OnInit(func(ctx context.Context) error {
-		var g errgroup.Group
+		var g group.Group
 		g.SetLimit(8)
 		for _, provider := range p.providers {
 			g.Go(func() error { provider.discover(ctx); return nil })

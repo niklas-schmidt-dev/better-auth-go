@@ -9,10 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
@@ -142,7 +141,7 @@ func (p *Plugin) write(ctx context.Context, c *configuration, k *Key) error {
 }
 
 func parallel(ctx context.Context, work ...func(ctx context.Context) error) error {
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.SetLimit(storeConcurrency)
 	for _, f := range work {
 		g.Go(func() error { return f(ctx) })

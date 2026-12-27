@@ -70,3 +70,39 @@ func TestSessionAllocations(t *testing.T) {
 	keys, h := benchRequest(t)
 	alloctest.Max(t, 6, func() { readSession(t, keys, h) })
 }
+
+// benchChunks is a request with a value in four cookies.
+func benchChunks(tb testing.TB) (Jar, Cookie) {
+	tb.Helper()
+	c := Cookie{Name: "better-auth.session_data", Value: strings.Repeat("ABcd", 3500)}
+	parts, err := c.Split(Jar{})
+	if err != nil || len(parts) != 4 {
+		tb.Fatalf("%d cookies, %v", len(parts), err)
+	}
+	var cookies pairs
+	for _, part := range parts {
+		cookies.set(part.Name, part.Value)
+	}
+	return Parse(cookies.String()), c
+}
+
+func BenchmarkGetChunked(b *testing.B) {
+	jar, c := benchChunks(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		if jar.GetChunked(c.Name) != c.Value {
+			b.Fatal("another value")
+		}
+	}
+}
+
+// TestChunkAllocations has one allocation for the result. The others are for the
+// list of cookies.
+func TestChunkAllocations(t *testing.T) {
+	jar, c := benchChunks(t)
+	alloctest.Max(t, 6, func() {
+		if jar.GetChunked(c.Name) != c.Value {
+			t.Fatal("another value")
+		}
+	})
+}

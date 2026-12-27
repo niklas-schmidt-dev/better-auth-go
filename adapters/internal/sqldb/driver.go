@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,16 +39,11 @@ type config struct {
 	ids     db.IDs
 	log     *slog.Logger
 
-	uuids *uuidCache
+	// uuids are the native uuid columns of the live database, once they are known.
+	uuids *atomic.Pointer[uuidColumns]
 }
 
 type columnKey struct{ table, column string }
-
-// uuidCache remembers which columns of the live database are native uuids.
-type uuidCache struct {
-	mu   sync.Mutex
-	live atomic.Pointer[uuidColumns]
-}
 
 type uuidColumns struct {
 	columns map[columnKey]bool
@@ -81,7 +75,7 @@ func New(d Dialect, pool Pool, o db.OpenOptions, opts Options) *Driver {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	c := &config{Options: opts, dialect: d, syntax: d.Syntax(), schema: o.Schema, ids: o.IDs, log: log, uuids: new(uuidCache)}
+	c := &config{Options: opts, dialect: d, syntax: d.Syntax(), schema: o.Schema, ids: o.IDs, log: log, uuids: new(atomic.Pointer[uuidColumns])}
 	return &Driver{runner: runner{config: c, conn: pool, pool: pool}, pool: pool}
 }
 
@@ -565,13 +559,14 @@ func (r *runner) deleteLocked(ctx context.Context, q *db.Delete) (db.Rows, int64
 // loadUUIDs finds out which columns are native uuid columns once a predicate
 // compares an id with other text. That text must not reach a uuid column, but
 // has to be compared if the column was created as text.
+//
+// The first statements may look at the same time. None waits for another, which
+// could need the very connection that a transaction holds here.
 func (r *runner) loadUUIDs(ctx context.Context, where []db.Cond) error {
 	if !r.NativeUUID || !r.ids.UUID() || !hasOtherID(where) {
 		return nil
 	}
-	r.uuids.mu.Lock()
-	defer r.uuids.mu.Unlock()
-	if live := r.uuids.live.Load(); live != nil && live.complete {
+	if live := r.uuids.Load(); live != nil && live.complete {
 		return nil
 	}
 	tables, err := r.liveTables(ctx, r.conn)
@@ -591,8 +586,12 @@ func (r *runner) loadUUIDs(ctx context.Context, where []db.Cond) error {
 			}
 		}
 	}
-	r.uuids.live.Store(live)
-	return nil
+	for {
+		known := r.uuids.Load()
+		if known != nil && known.complete || r.uuids.CompareAndSwap(known, live) {
+			return nil
+		}
+	}
 }
 
 func hasOtherID(where []db.Cond) bool {

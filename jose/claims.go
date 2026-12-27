@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -127,48 +128,85 @@ func (e *ClaimError) Is(target error) bool {
 
 func mismatch(claim, text string) error { return &ClaimError{Claim: claim, text: text} }
 
-// check validates the registered claims of a decoded claims set. The order of
-// the checks decides which error a token with several defects reports.
+// registered holds the claims that check looks at, as they were sent. The others are
+// skipped, which still finds invalid JSON and duplicate names in them.
+type registered struct {
+	Issuer    jsontext.Value `json:"iss"`
+	Subject   jsontext.Value `json:"sub"`
+	Audience  jsontext.Value `json:"aud"`
+	IssuedAt  numericClaim   `json:"iat"`
+	NotBefore numericClaim   `json:"nbf"`
+	ExpiresAt numericClaim   `json:"exp"`
+}
+
+// numericClaim is a claim that has to be a number, if it is present.
+type numericClaim struct {
+	present, valid bool
+	value          float64
+}
+
+// UnmarshalJSONFrom implements json.UnmarshalerFrom. It accepts any value, since
+// the order of the checks decides about the error.
+func (c *numericClaim) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	c.present = true
+	if raw.Kind() == '0' {
+		value, err := strconv.ParseFloat(string(raw), 64)
+		c.value, c.valid = value, err == nil // a number can be out of range
+	}
+	return nil
+}
+
+func (c *numericClaim) check(name string) error {
+	if c.present && !c.valid {
+		return mismatch(name, `"`+name+`" claim must be a number`)
+	}
+	return nil
+}
+
+// check validates the registered claims of a claims set. The order of the checks
+// decides which error a token with several defects reports.
 func (want *Expect) check(h Header, payload []byte) error {
-	var claims map[string]jsontext.Value
-	if err := json.Unmarshal(payload, &claims); err != nil || claims == nil {
+	var claims registered
+	if jsontext.Value(payload).Kind() != '{' || json.Unmarshal(payload, &claims) != nil {
 		return malformed("JWT Claims Set must be a top-level JSON object")
 	}
 	if want.Type != "" && (h.Type == "" || mediaType(h.Type) != mediaType(want.Type)) {
 		return mismatch("typ", `unexpected "typ" JWT header value`)
 	}
 
-	var required []string
-	if want.Issuers != nil {
-		required = append(required, "iss")
+	switch {
+	case want.Issuers != nil && claims.Issuer == nil:
+		return missing("iss")
+	case want.Subject != "" && claims.Subject == nil:
+		return missing("sub")
+	case want.Audiences != nil && claims.Audience == nil:
+		return missing("aud")
+	case want.MaxAge > 0 && !claims.IssuedAt.present:
+		return missing("iat")
 	}
-	if want.Subject != "" {
-		required = append(required, "sub")
-	}
-	if want.Audiences != nil {
-		required = append(required, "aud")
-	}
-	if want.MaxAge > 0 {
-		required = append(required, "iat")
-	}
-	for _, name := range slices.Backward(want.Required) {
-		required = append(required, name)
-	}
-	for _, name := range required {
-		if _, ok := claims[name]; !ok {
-			return &ClaimError{Claim: name, Missing: true, text: `missing required "` + name + `" claim`}
+	if len(want.Required) > 0 {
+		var all map[string]jsontext.Value
+		_ = json.Unmarshal(payload, &all) // it is a valid object by now
+		for _, name := range slices.Backward(want.Required) {
+			if _, ok := all[name]; !ok {
+				return missing(name)
+			}
 		}
 	}
 
-	if want.Issuers != nil && !matches(claims["iss"], want.Issuers) {
+	if want.Issuers != nil && !matches(claims.Issuer, want.Issuers) {
 		return unexpected("iss")
 	}
-	if want.Subject != "" && !matches(claims["sub"], []string{want.Subject}) {
+	if want.Subject != "" && !matches(claims.Subject, []string{want.Subject}) {
 		return unexpected("sub")
 	}
 	if want.Audiences != nil {
 		var audience Audience
-		if json.Unmarshal(claims["aud"], &audience) != nil ||
+		if json.Unmarshal(claims.Audience, &audience) != nil ||
 			!slices.ContainsFunc(audience, func(a string) bool { return a != "" && slices.Contains(want.Audiences, a) }) {
 			return unexpected("aud")
 		}
@@ -176,22 +214,23 @@ func (want *Expect) check(h Header, payload []byte) error {
 
 	now := float64(time.Now().Unix())
 	leeway := want.Leeway.Seconds()
-	iat, hasIat, err := numericClaim(claims, "iat")
-	if err != nil {
+	if err := claims.IssuedAt.check("iat"); err != nil {
 		return err
 	}
-	if nbf, ok, err := numericClaim(claims, "nbf"); err != nil {
+	if err := claims.NotBefore.check("nbf"); err != nil {
 		return err
-	} else if ok && nbf > now+leeway {
+	}
+	if claims.NotBefore.present && claims.NotBefore.value > now+leeway {
 		return mismatch("nbf", `"nbf" claim timestamp check failed`)
 	}
-	if exp, ok, err := numericClaim(claims, "exp"); err != nil {
+	if err := claims.ExpiresAt.check("exp"); err != nil {
 		return err
-	} else if ok && exp <= now-leeway && !want.AllowExpired {
+	}
+	if claims.ExpiresAt.present && claims.ExpiresAt.value <= now-leeway && !want.AllowExpired {
 		return &ClaimError{Claim: "exp", expired: true, text: `"exp" claim timestamp check failed`}
 	}
-	if want.MaxAge > 0 && hasIat {
-		age := now - iat
+	if want.MaxAge > 0 {
+		age := now - claims.IssuedAt.value
 		if age-leeway > want.MaxAge.Seconds() {
 			return &ClaimError{Claim: "iat", expired: true, text: `"iat" claim timestamp check failed (too far in the past)`}
 		}
@@ -202,6 +241,10 @@ func (want *Expect) check(h Header, payload []byte) error {
 	return nil
 }
 
+func missing(claim string) error {
+	return &ClaimError{Claim: claim, Missing: true, text: `missing required "` + claim + `" claim`}
+}
+
 func unexpected(claim string) error {
 	return mismatch(claim, `unexpected "`+claim+`" claim value`)
 }
@@ -209,17 +252,6 @@ func unexpected(claim string) error {
 func matches(raw jsontext.Value, accepted []string) bool {
 	var s string
 	return raw.Kind() == '"' && json.Unmarshal(raw, &s) == nil && s != "" && slices.Contains(accepted, s)
-}
-
-func numericClaim(claims map[string]jsontext.Value, name string) (value float64, ok bool, err error) {
-	raw, ok := claims[name]
-	if !ok {
-		return 0, false, nil
-	}
-	if raw.Kind() != '0' || json.Unmarshal(raw, &value) != nil {
-		return 0, false, mismatch(name, `"`+name+`" claim must be a number`)
-	}
-	return value, true, nil
 }
 
 func mediaType(typ string) string {

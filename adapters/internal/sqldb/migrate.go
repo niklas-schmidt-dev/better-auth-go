@@ -26,9 +26,10 @@ type physicalTable struct {
 
 // resolvedIndex is a table index over physical column names.
 type resolvedIndex struct {
-	name    string
-	columns []string
-	unique  bool
+	advisory bool
+	name     string
+	columns  []string
+	unique   bool
 }
 
 func (t *physicalTable) column(name string) *db.Column {
@@ -68,7 +69,10 @@ func (c *config) physicalTables() ([]*physicalTable, error) {
 			p.columns = append(p.columns, col)
 		}
 		for _, index := range t.Indexes {
-			r := resolvedIndex{name: index.Name, unique: index.Unique}
+			if index.Advisory && c.syntax.IndexKeyBytes > 0 {
+				continue // would need other column types than existing tables have
+			}
+			r := resolvedIndex{name: index.Name, unique: index.Unique, advisory: index.Advisory}
 			for _, name := range index.Columns {
 				col := t.Column(name)
 				if col == nil {
@@ -423,6 +427,12 @@ func indexKey(schema, table, index string) string {
 // would silently give up the guarantee.
 func (p *planner) indexMissing(t *physicalTable, index resolvedIndex, schema, table string, live []IndexInfo, planned map[string]resolvedIndex) (bool, error) {
 	key := indexKey(schema, table, index.name)
+	if index.advisory && slices.ContainsFunc(live, func(l IndexInfo) bool {
+		return l.Schema == schema && strings.EqualFold(l.Table, table) && (strings.EqualFold(l.Name, index.name) ||
+			l.Full && len(l.Columns) >= len(index.columns) && slices.Equal(l.Columns[:len(index.columns)], index.columns))
+	}) {
+		return false, nil
+	}
 	for _, l := range live {
 		if indexKey(l.Schema, l.Table, l.Name) != key {
 			continue

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +33,8 @@ type Fetcher struct {
 	// Client sends the requests. If it has no timeout, ten seconds apply.
 	Client *http.Client
 	// FollowRedirects applies the redirect policy of Client instead of failing
-	// with ErrRedirect.
+	// with ErrRedirect. On the way to another scheme, host or port a request loses
+	// its credentials. The policy runs after that.
 	FollowRedirects bool
 	// MaxBytes limits the response body. Zero means 1 MiB.
 	MaxBytes int64
@@ -58,7 +60,9 @@ func (f Fetcher) Do(req *http.Request) (*Response, error) {
 	if client.Timeout == 0 {
 		client.Timeout = defaultTimeout
 	}
-	if !f.FollowRedirects {
+	if f.FollowRedirects {
+		client.CheckRedirect = withoutCredentials(client.CheckRedirect)
+	} else {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	endpoint := endpointName(req.URL)
@@ -89,6 +93,38 @@ func (f Fetcher) Do(req *http.Request) (*Response, error) {
 	return &Response{StatusCode: res.StatusCode, Header: res.Header, Body: body}, nil
 }
 
+// credentialHeaders are not sent to another origin. The URL in Referer may have a
+// token in its query.
+var credentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie", "Referer"}
+
+// withoutCredentials removes the credentials of a request that leaves its origin and
+// applies policy, by default that of http.Client. The client itself passes them on to
+// other ports and subdomains of the host, and from https to http.
+func withoutCredentials(policy func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(next *http.Request, via []*http.Request) error {
+		// The client takes the headers from the first request every time, so the way
+		// back to the origin counts as well.
+		if slices.ContainsFunc(via, func(r *http.Request) bool { return !sameOrigin(r.URL, next.URL) }) {
+			for _, name := range credentialHeaders {
+				next.Header.Del(name)
+			}
+		}
+		if policy != nil {
+			return policy(next, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	x, xErr := netx.ParseURL(a.String())
+	y, yErr := netx.ParseURL(b.String())
+	return xErr == nil && yErr == nil && x.Origin() == y.Origin()
+}
+
 // JSON sends req and decodes a successful response into out. Any other status
 // is a [*ResponseError].
 func (f Fetcher) JSON(req *http.Request, out any) error {
@@ -99,14 +135,18 @@ func (f Fetcher) JSON(req *http.Request, out any) error {
 	if !res.OK() {
 		return newResponseError(req.URL, res)
 	}
-	if err := json.Unmarshal(res.Body, out, lenientJSON); err != nil {
+	if err := unmarshal(res.Body, out); err != nil {
 		return fmt.Errorf("oauth: response of %s is not valid JSON: %w", endpointName(req.URL), err)
 	}
 	return nil
 }
 
-// lenientJSON accepts what JavaScript clients accept, since providers are only
-// tested against those.
+// unmarshal accepts what JavaScript clients accept, since providers are only tested
+// against those. That includes one byte order mark at the beginning.
+func unmarshal(body []byte, out any) error {
+	return json.Unmarshal(bytes.TrimPrefix(body, []byte("\ufeff")), out, lenientJSON)
+}
+
 var lenientJSON = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 
 // GetBearer builds a GET request that carries an access token.
@@ -156,7 +196,7 @@ func (e *ResponseError) Error() string {
 func newResponseError(u *url.URL, res *Response) *ResponseError {
 	e := &ResponseError{Endpoint: endpointName(u), StatusCode: res.StatusCode, Body: bytes.Clone(res.Body)}
 	var body map[string]any
-	if json.Unmarshal(res.Body, &body, lenientJSON) == nil {
+	if unmarshal(res.Body, &body) == nil {
 		e.Code, _ = body["error"].(string)
 		e.Description, _ = body["error_description"].(string)
 	}

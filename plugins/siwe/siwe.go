@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -417,10 +418,16 @@ func (p *Plugin) createUser(ctx context.Context, m *message, email *string) (*be
 		}
 	}
 	create := func(email string) (*betterauth.User, error) {
+		approved := betterauth.User{Name: cmp.Or(profile.Name, m.address), Email: email, Image: &profile.Avatar}
+		src, err := p.Auth().Users.Approve(ctx, &approved, betterauth.ProvisioningSource{Method: betterauth.MethodSIWE})
+		if err != nil {
+			return nil, err
+		}
 		var user *betterauth.User
-		err := p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
-			user = &betterauth.User{Name: cmp.Or(profile.Name, m.address), Email: email, Image: &profile.Avatar}
-			if err := p.Auth().Users.Create(ctx, user, betterauth.ProvisioningSource{Method: betterauth.MethodSIWE}); err != nil {
+		err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+			user = new(approved)
+			user.Extra = maps.Clone(approved.Extra)
+			if err := p.Auth().Users.Create(ctx, user, src); err != nil {
 				return err
 			}
 			return p.addWallet(ctx, user.ID, m, true)

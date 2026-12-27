@@ -3,6 +3,7 @@ package flight_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,4 +49,16 @@ func TestDo(t *testing.T) {
 			t.Errorf("a failure is %d, %v", n, err)
 		}
 	})
+}
+
+// singleflight ends the process for a panic, whatever the callers do.
+func TestDoPanics(t *testing.T) {
+	t.Parallel()
+	var g singleflight.Group
+	defer func() {
+		if err, _ := recover().(error); err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Errorf("got %v", err)
+		}
+	}()
+	_, _ = flight.Do(t.Context(), &g, "a", func(context.Context) (int, error) { panic("boom") })
 }

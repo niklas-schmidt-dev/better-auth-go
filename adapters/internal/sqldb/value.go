@@ -42,3 +42,7 @@ func bit(b bool) int64 {
 
 // Varchar returns the type of a bounded text column.
 func Varchar(n int) string { return "varchar(" + strconv.Itoa(n) + ")" }
+
+// FitsVarchar reports whether a varchar(8000) of SQL Server holds the text in every
+// code page.
+func FitsVarchar(s string) bool { return len(s) <= 8000 && isASCII(s) }

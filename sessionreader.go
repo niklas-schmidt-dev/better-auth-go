@@ -158,20 +158,20 @@ func VerifySessionToken(ctx context.Context, token string, keys jose.KeySource, 
 // openWithSecret opens a cached session that is protected with the server
 // secret. It returns nil if that fails.
 func openWithSecret(ctx context.Context, value string, strategy CacheStrategy, keys *secret.Keyring, key *jose.Key, sealer *jose.Sealer) *CachedSession {
-	var claims cacheClaims
+	var claims *cacheClaims
 	switch strategy {
 	case CacheJWT:
 		t, err := jose.Verify[cacheClaims](ctx, value, key, jose.Expect{})
 		if err != nil {
 			return nil
 		}
-		claims = t.Claims
+		claims = &t.Claims
 	case CacheJWE:
 		t, err := sealer.Open[cacheClaims](value)
 		if err != nil {
 			return nil
 		}
-		claims = t.Claims
+		claims = &t.Claims
 	default:
 		p, expires, ok := cookie.OpenCompact[CachedSession](keys, value)
 		if !ok {

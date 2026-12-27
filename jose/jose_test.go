@@ -16,6 +16,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -307,6 +308,71 @@ func TestExpectTimes(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestClaimErrors has claims sets with defects. If there are several, the order of the
+// checks decides.
+func TestClaimErrors(t *testing.T) {
+	t.Parallel()
+	const invalid = "JWT Claims Set must be a top-level JSON object"
+	all := Expect{Issuers: []string{"i"}, Subject: "s", Audiences: []string{"a"}, MaxAge: time.Minute}
+	for _, tt := range []struct {
+		payload string
+		want    Expect
+		err     string // "" for none
+	}{
+		{` {"\u0069ss":"i","sub":"s","aud":["x","\u0061"],"iat":NOW,"exp":1e300,"nbf":-0.5,"x":{"iat":"y"}} `, all, ""},
+		{`{"iat":0,"nbf":1E0,"exp":9007199254740993,"iss":1,"sub":null,"aud":{}}`, Expect{}, ""},
+
+		{``, Expect{}, invalid},
+		{`null`, Expect{}, invalid},
+		{`[]`, Expect{}, invalid},
+		{`"{}"`, Expect{}, invalid},
+		{`{}{}`, Expect{}, invalid},
+		{`{"exp":01}`, Expect{}, invalid},
+		{"{\"x\":\"\xff\"}", Expect{}, invalid},
+		{`{"exp":1,"exp":1}`, Expect{}, invalid},
+		{`{"exp":1,"\u0065xp":1}`, Expect{}, invalid},
+		{`{"x":1,"x":1}`, Expect{}, invalid},
+		{`{"x":{"a":1,"a":1}}`, Expect{}, invalid},
+		{`{"aud":[{"a":1,"a":1}]}`, Expect{}, invalid},
+
+		{`{"iat":"NOW"}`, Expect{}, `"iat" claim must be a number`},
+		{`{"iat":null}`, Expect{}, `"iat" claim must be a number`},
+		{`{"nbf":[1]}`, Expect{}, `"nbf" claim must be a number`},
+		{`{"exp":true}`, Expect{AllowExpired: true}, `"exp" claim must be a number`},
+		{`{"exp":1e999}`, Expect{}, `"exp" claim must be a number`},
+		{`{"nbf":-1e999}`, Expect{}, `"nbf" claim must be a number`},
+		{`{"exp":1e-999}`, Expect{}, `"exp" claim timestamp check failed`},
+		{`{"nbf":1e300}`, Expect{}, `"nbf" claim timestamp check failed`},
+		{`{"exp":1,"nbf":1e300,"iat":{}}`, Expect{}, `"iat" claim must be a number`},
+		{`{"exp":1,"nbf":1e300}`, Expect{}, `"nbf" claim timestamp check failed`},
+
+		{`{"x":1}`, all, `missing required "iss" claim`},
+		{`{"iss":1}`, all, `missing required "sub" claim`},
+		{`{"iss":1,"sub":1}`, all, `missing required "aud" claim`},
+		{`{"iss":1,"sub":1,"aud":1}`, all, `missing required "iat" claim`},
+		{`{"iss":1,"sub":1,"aud":1,"iat":""}`, all, `unexpected "iss" claim value`},
+		{`{"iss":"i","sub":["s"],"aud":1,"iat":""}`, all, `unexpected "sub" claim value`},
+		{`{"iss":"i","sub":"s","aud":["a",1],"iat":""}`, all, `unexpected "aud" claim value`},
+		{`{"iss":"i","sub":"s","aud":"a","iat":""}`, all, `"iat" claim must be a number`},
+		{`{"iss":"i","sub":"s","aud":"a","iat":1}`, all, `"iat" claim timestamp check failed (too far in the past)`},
+		{`{"iss":"i","sub":"s","aud":"a","iat":1e300}`, all, `"iat" claim timestamp check failed (it should be in the past)`},
+
+		{`{"x":null,"exp":1}`, Expect{Required: []string{"exp", "x"}, AllowExpired: true}, ""},
+		{`{"x":null,"exp":1}`, Expect{Required: []string{"y", "exp", "z", "x"}}, `missing required "z" claim`},
+		{`{"X":1}`, Expect{Required: []string{"x"}, Subject: "s"}, `missing required "sub" claim`},
+		{`{"X":1}`, Expect{Required: []string{"x"}}, `missing required "x" claim`},
+	} {
+		payload := strings.ReplaceAll(tt.payload, "NOW", strconv.FormatInt(time.Now().Unix(), 10))
+		got := ""
+		if err := tt.want.check(Header{}, []byte(payload)); err != nil {
+			got = err.Error()
+		}
+		if got != tt.err {
+			t.Errorf("%s: %q, want %q", tt.payload, got, tt.err)
+		}
+	}
 }
 
 func TestEmptyAudienceNeverMatches(t *testing.T) {

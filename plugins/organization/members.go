@@ -7,11 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/bind"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/js"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/access"
 	"github.com/niklas-schmidt-dev/better-auth-go/plugins/internal/listing"
@@ -131,22 +130,6 @@ func (p *Plugin) memberEndpoints() {
 	}, p.hasPermission)
 }
 
-// checkRoom refuses another member in a full organization.
-func (p *Plugin) checkRoom(ctx context.Context, u *betterauth.User, o *Organization) error {
-	limit := p.config.MaxMembers
-	if p.config.MaxMembersFunc != nil {
-		var err error
-		if limit, err = p.config.MaxMembersFunc(ctx, MaxMembersInput{User: u, Organization: o}); err != nil {
-			return err
-		}
-	}
-	n, err := p.Auth().DB().Count[Member](ctx, db.Eq("organizationId", o.ID))
-	if err == nil && reached(limit, n) {
-		return ErrMemberLimitReached.WithStatus(http.StatusForbidden)
-	}
-	return err
-}
-
 func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMemberInput) (Member, error) {
 	// A session only supplies defaults here, so one that cannot be loaded is
 	// none.
@@ -168,10 +151,8 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 	if user == nil {
 		return Member{}, betterauth.ErrUserNotFound.WithStatus(http.StatusBadRequest)
 	}
-	if existing, err := optional(p.Member(ctx, id, user.ID)); err != nil {
+	if err := p.refuseMember(ctx, id, user.ID); err != nil {
 		return Member{}, err
-	} else if existing != nil {
-		return Member{}, ErrAlreadyMember.WithStatus(http.StatusBadRequest)
 	}
 	if in.TeamID != "" {
 		if _, err := p.team(ctx, id, in.TeamID); err != nil {
@@ -182,7 +163,11 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 	if err != nil {
 		return Member{}, err
 	}
-	if err := p.checkRoom(ctx, user, o); err != nil {
+	limit, err := p.memberLimit(ctx, user, o)
+	if err != nil {
+		return Member{}, err
+	}
+	if err := p.checkRoom(ctx, limit, id); err != nil {
 		return Member{}, err
 	}
 	extra, err := parseExtra(p.config.Tables.Member.Extra, in.Extra, true)
@@ -194,17 +179,29 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 	if err := p.before(ctx, e, func(h *Hooks) Hook[MemberEvent] { return h.BeforeAddMember }); err != nil {
 		return Member{}, err
 	}
-	err = p.Auth().DB().InTx(ctx, func(ctx context.Context) error {
+	seats := 0
+	if in.TeamID != "" {
+		if session == nil && p.config.Teams.MaxMembersFunc != nil {
+			return Member{}, betterauth.StatusError(http.StatusUnauthorized, "")
+		}
+		if seats, err = p.seatLimit(ctx, id, in.TeamID, session); err != nil {
+			return Member{}, err
+		}
+	}
+	err = p.inOrganization(ctx, o, func(ctx context.Context) error {
+		if err := p.refuseMember(ctx, id, user.ID); err != nil {
+			return err
+		}
+		if err := p.checkRoom(ctx, limit, id); err != nil {
+			return err
+		}
 		if err := p.insertMember(ctx, m); err != nil {
 			return err
 		}
 		if in.TeamID == "" {
 			return nil
 		}
-		if session == nil && p.config.Teams.MaxMembersFunc != nil {
-			return betterauth.StatusError(http.StatusUnauthorized, "")
-		}
-		_, err := p.joinTeam(ctx, id, in.TeamID, user.ID, session)
+		_, err := p.joinTeam(ctx, seats, in.TeamID, user.ID)
 		return p.undoWithoutTx(ctx, err, func(ctx context.Context) error {
 			_, err := p.Auth().DB().Delete[Member](ctx, db.Eq("id", m.ID))
 			return err
@@ -217,6 +214,15 @@ func (p *Plugin) addMember(ctx context.Context, r *betterauth.Request, in *AddMe
 		return Member{}, err
 	}
 	return *p.public(m, memberExtra), nil
+}
+
+// refuseMember returns an error if the user is a member already.
+func (p *Plugin) refuseMember(ctx context.Context, organizationID, userID string) error {
+	m, err := optional(p.Member(ctx, organizationID, userID))
+	if m != nil {
+		return ErrAlreadyMember.WithStatus(http.StatusBadRequest)
+	}
+	return err
 }
 
 // insertMember stores m. An empty role is allowed here and means no permissions,
@@ -563,17 +569,13 @@ func (p *Plugin) listMembers(ctx context.Context, r *betterauth.Request, in *Lis
 		page = append(page, listing.Sort(c, in.SortDirection))
 	}
 	out := ListMembersResult{}
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.Go(func() (err error) {
 		out.Total, err = p.Auth().DB().Count[Member](ctx, where...)
 		return err
 	})
-	g.Go(func() error {
-		members, err := p.Auth().DB().Find[Member](ctx, page...)
-		if err != nil {
-			return err
-		}
-		out.Members, err = p.withUsers(ctx, members)
+	g.Go(func() (err error) {
+		out.Members, err = p.membersWithUsers(ctx, page...)
 		return err
 	})
 	err = g.Wait()

@@ -57,7 +57,7 @@ auth, err := betterauth.New(ctx, betterauth.Config{
 | `secondaryStorage` | `SecondaryStorage` | none | `redis.New(client, redis.Options{})` or any `db.KV`. |
 | `socialProviders` | `Social` | none | A list of `oauth.Provider`, see package `social`. |
 | `plugins` | `Plugins` | none | See [writing-plugins.md](writing-plugins.md). |
-| `trustedOrigins` (list) | `TrustedOrigins` | none | `BETTER_AUTH_TRUSTED_ORIGINS` adds to it. |
+| `trustedOrigins` (list) | `TrustedOrigins` | none | `BETTER_AUTH_TRUSTED_ORIGINS` adds to it. Scheme, host and port, with the wildcards of `netx.Origins`. `https://example.com/**` matches `https://example.com` and no longer name. |
 | `trustedOrigins` (function) | `TrustedOriginsFunc` | none | Both may be set. The headers are in `Header` of the request, also for calls from Go. |
 | `disabledPaths` | `DisabledPaths` | none | |
 | `hooks.before` | `Hooks.Before` | none | |
@@ -187,8 +187,8 @@ A server is stateless if neither `Database` nor `SecondaryStorage` is set.
 
 | TypeScript | Go | Default | Note |
 |---|---|---|---|
-| `advanced.ipAddress.ipAddressHeaders` | `Advanced.ClientIP.Headers` | `X-Forwarded-For` | By default the header only counts if the connection comes from a loopback, private, link-local or shared (`100.64.0.0/10`) address or a Unix socket, which is where a proxy is. Every other connection is the client itself. If the proxy reaches the server from a public address, set `Headers` to the header it overwrites or `TrustedProxies` to its addresses: a configured header counts whoever sends it. |
-| `advanced.ipAddress.trustedProxies` | `Advanced.ClientIP.TrustedProxies` | none | For a header with several addresses, which is ignored otherwise. `netx.ParseProxies` reads text. |
+| `advanced.ipAddress.ipAddressHeaders` | `Advanced.ClientIP.Headers` | `X-Forwarded-For` | By default the header only counts if the connection comes from a loopback, private, link-local or shared (`100.64.0.0/10`) address or a Unix socket, which is where a proxy is. Every other connection is the client itself. If the proxy reaches the server from a public address, set `TrustedProxies` to its addresses, or `Headers` to a header it always overwrites: without `TrustedProxies`, a header named here counts whoever sends it. |
+| `advanced.ipAddress.trustedProxies` | `Advanced.ClientIP.TrustedProxies` | none | Lets the headers, also those named in `Headers`, count on connections from these addresses, besides the ones above. Every other connection is the client itself. A header with several addresses is read from the right up to the first that is not listed; without this setting it is ignored. `netx.ParseProxies` reads text. |
 | `advanced.ipAddress.ipv6Subnet` | `Advanced.ClientIP.IPv6Subnet` | 64 | |
 | `advanced.ipAddress.disableIpTracking` | `Advanced.ClientIP.Disabled` | off | |
 | `advanced.trustedProxyHeaders` | `Advanced.TrustProxyHeaders` | off | |

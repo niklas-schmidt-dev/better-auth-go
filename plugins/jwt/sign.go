@@ -54,6 +54,11 @@ func (p *Plugin) Sign(ctx context.Context, claims any, o SignOptions) (string, e
 	if err != nil {
 		return "", err
 	}
+	return p.sign(ctx, c, o)
+}
+
+// sign completes c, which is the result of claimSet, and signs it.
+func (p *Plugin) sign(ctx context.Context, c map[string]any, o SignOptions) (string, error) {
 	if c["iss"] == nil {
 		c["iss"] = p.Issuer(ctx)
 	}
@@ -89,6 +94,7 @@ func (p *Plugin) Sign(ctx context.Context, claims any, o SignOptions) (string, e
 	if p.config.Signer != nil {
 		return p.config.Signer(ctx, SignRequest{Claims: c, Type: o.Type, ContentType: o.ContentType, KeySelector: o.KeySelector})
 	}
+	var err error
 	key := o.Key
 	if key == nil {
 		if key, err = p.keys.signing(ctx, o.KeySelector); err != nil {
@@ -122,22 +128,22 @@ func claimSet(claims any) (map[string]any, error) {
 
 // SessionToken returns the token of a session, as GET /token does.
 func (p *Plugin) SessionToken(ctx context.Context, s *betterauth.SessionUser) (string, error) {
-	var claims map[string]any
-	var err error
+	var source any
 	if p.config.Claims != nil {
-		claims, err = p.config.Claims(ctx, s)
+		own, err := p.config.Claims(ctx, s)
+		if err != nil {
+			return "", err
+		}
+		source = own
 	} else {
-		claims, err = claimSet(p.Auth().PublicUser(&s.User))
+		source = p.Auth().PublicUser(&s.User)
 	}
+	claims, err := claimSet(source)
 	if err != nil {
 		return "", err
 	}
-	claims = maps.Clone(claims)
-	if claims == nil {
-		claims = map[string]any{}
-	}
 	if _, ok := claims["iat"]; !ok {
-		claims["iat"] = time.Now().Unix()
+		claims["iat"] = float64(time.Now().Unix())
 	}
 	claims["sub"] = s.User.ID
 	if p.config.Subject != nil {
@@ -147,5 +153,5 @@ func (p *Plugin) SessionToken(ctx context.Context, s *betterauth.SessionUser) (s
 		}
 		claims["sub"] = subject
 	}
-	return p.Sign(ctx, claims, SignOptions{})
+	return p.sign(ctx, claims, SignOptions{})
 }

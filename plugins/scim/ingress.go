@@ -53,7 +53,11 @@ func (p *Plugin) prepare(ctx context.Context, req *http.Request) (*http.Request,
 	var text []byte
 	if req.Body != nil {
 		var err error
-		text, err = io.ReadAll(http.MaxBytesReader(nil, req.Body, p.maxBody))
+		limited := req.Body
+		if p.maxBody >= 0 {
+			limited = http.MaxBytesReader(nil, req.Body, p.maxBody)
+		}
+		text, err = io.ReadAll(limited)
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			return nil, refuse(http.StatusRequestEntityTooLarge, "", "SCIM request body is too large")
 		}

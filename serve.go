@@ -152,6 +152,16 @@ func (a *Auth) resolve(ctx context.Context, r *Request) (err error) {
 	return err
 }
 
+// foreignBaseURL returns the base URL for a request to the application itself, or
+// "" if it depends on the request and the host is not allowed.
+func (a *Auth) foreignBaseURL(req *http.Request) string {
+	if a.staticBaseURL != "" {
+		return a.staticBaseURL
+	}
+	base, _ := a.base.Resolve(req)
+	return base
+}
+
 func (r *Request) requestURL() string {
 	if r.HTTP.URL.IsAbs() {
 		return r.HTTP.URL.String()
@@ -286,8 +296,8 @@ var notInResponse = []string{
 
 // addedHeader returns the headers that were set during the request.
 func (r *Request) addedHeader() http.Header {
-	if len(r.response) > 0 {
-		for _, name := range notInResponse {
+	for name := range r.response {
+		if slices.Contains(notInResponse, name) {
 			delete(r.response, name)
 		}
 	}
@@ -682,20 +692,24 @@ const exposeHeaders = "Access-Control-Expose-Headers"
 // Access-Control-Expose-Headers are united, everything else is replaced.
 func mergeHeader(dst, src http.Header) {
 	for name, values := range src {
-		switch name = http.CanonicalHeaderKey(name); name {
-		case "Set-Cookie":
-			dst[name] = append(slices.Clip(dst[name]), values...)
-		case exposeHeaders:
-			names := splitList(strings.Join(dst[name], ","))
-			for _, n := range splitList(strings.Join(values, ",")) {
-				if !slices.ContainsFunc(names, func(o string) bool { return strings.EqualFold(o, n) }) {
-					names = append(names, n)
-				}
+		mergeHeaderValues(dst, http.CanonicalHeaderKey(name), values)
+	}
+}
+
+func mergeHeaderValues(dst http.Header, name string, values []string) {
+	switch name {
+	case "Set-Cookie":
+		dst[name] = append(slices.Clip(dst[name]), values...)
+	case exposeHeaders:
+		names := splitList(strings.Join(dst[name], ","))
+		for _, n := range splitList(strings.Join(values, ",")) {
+			if !slices.ContainsFunc(names, func(o string) bool { return strings.EqualFold(o, n) }) {
+				names = append(names, n)
 			}
-			dst[name] = []string{strings.Join(names, ", ")}
-		default:
-			dst[name] = slices.Clone(values)
 		}
+		dst[name] = []string{strings.Join(names, ", ")}
+	default:
+		dst[name] = slices.Clone(values)
 	}
 }
 

@@ -71,6 +71,17 @@ func TestDiscovery(t *testing.T) {
 	}
 }
 
+func TestDiscoveryByteOrderMark(t *testing.T) {
+	t.Parallel()
+	s := start(t, sso.Config{})
+	plain := betterauthtest.NewIdentityProvider(issuer)
+	s.idp.Handle(document, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("\ufeff"))
+		plain.ServeHTTP(w, r)
+	}))
+	s.register(t, oidc(nil, nil))
+}
+
 func TestDiscoveryErrors(t *testing.T) {
 	t.Parallel()
 	answer := func(status int, body string) http.Handler {

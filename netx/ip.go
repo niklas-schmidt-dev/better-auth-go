@@ -193,13 +193,14 @@ func parseCIDR(s string) (netip.Prefix, bool) {
 // proxy nearby, which has a loopback or private address or uses a Unix socket.
 // Anybody else is the client, whatever the header says.
 type ClientIP struct {
-	// Headers are tried in order, whoever sends them. List only headers that your
-	// proxy sets, since clients can send any header themselves. The default is
-	// X-Forwarded-For, without TrustedProxies only from a proxy nearby.
+	// Headers are tried in order. Without TrustedProxies they count whoever sends
+	// them, so list only headers that your proxy sets, since clients can send any
+	// header themselves. The default is X-Forwarded-For.
 	Headers []string
-	// TrustedProxies are your proxies. With them, a header with several
-	// addresses is read from the right up to the first one that is not
-	// trusted. Without them such a header is ignored. See [ParseProxies].
+	// TrustedProxies are your proxies. With them, headers count only on
+	// connections from one of them or from a proxy nearby, and one with several
+	// addresses is read from the right up to the first that is not trusted. Without
+	// them such a header is ignored. See [ParseProxies].
 	TrustedProxies []netip.Prefix
 	// IPv6Subnet is the prefix length that identifies an IPv6 client, up to
 	// 128. 0 means 64. A negative value puts all IPv6 clients together.
@@ -226,14 +227,14 @@ func (c *ClientIP) FromHeader(h http.Header) (string, bool) {
 	return "", false
 }
 
-// FromRequest resolves the client from the configured headers, or from the
-// connection when they do not name one.
+// FromRequest resolves the client from the headers, or from the connection when
+// they do not count or do not name one.
 func (c *ClientIP) FromRequest(r *http.Request) (string, bool) {
 	if c.Disabled {
 		return "", false
 	}
 	peer, known := connectionAddr(r)
-	if len(c.Headers) > 0 || len(c.TrustedProxies) > 0 || !known || isLocalPeer(peer) {
+	if !known || isLocalPeer(peer) || c.believes(peer) {
 		if ip, ok := c.FromHeader(r.Header); ok {
 			return ip, true
 		}
@@ -244,15 +245,24 @@ func (c *ClientIP) FromRequest(r *http.Request) (string, bool) {
 	return normalizeIP(peer, c.IPv6Subnet), true
 }
 
-// connectionAddr returns the address of the other side. It is unknown for a Unix
-// socket.
+// believes reports whether the configuration lets a peer that is not nearby name
+// the client.
+func (c *ClientIP) believes(peer netip.Addr) bool {
+	if len(c.TrustedProxies) > 0 {
+		return c.trusts(peer)
+	}
+	return len(c.Headers) > 0
+}
+
+// connectionAddr returns the address of the other side, IPv4-mapped ones as IPv4.
+// It is unknown for a Unix socket.
 func connectionAddr(r *http.Request) (netip.Addr, bool) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	addr, err := netip.ParseAddr(host)
-	return addr, err == nil
+	return addr.Unmap().WithZone(""), err == nil
 }
 
 func (c *ClientIP) pick(value string) (netip.Addr, bool) {

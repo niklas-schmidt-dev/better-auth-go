@@ -55,41 +55,7 @@ func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableIn
 		return EnableResult{}, ErrTOTPNotConfigured.WithStatus(http.StatusBadRequest)
 	}
 
-	existing, err := p.factor(ctx, s.User.ID)
-	if existing == nil && err == nil {
-		existing, err = p.counter(ctx, s.User.ID) // becomes the row of the app
-	}
-	if err != nil {
-		return EnableResult{}, err
-	}
-	if existing != nil && !existing.pending() {
-		return EnableResult{}, ErrTOTPAlreadyEnabled.WithStatus(http.StatusBadRequest)
-	}
-	codes, sealed, err := p.newBackupCodes(ctx)
-	if err != nil {
-		return EnableResult{}, err
-	}
-	key := secret.RandomString(32)
-	verified := p.config.DisableSetupVerification
-	f := &Factor{Secret: p.Auth().Keys().Encrypt(key), BackupCodes: sealed, UserID: s.User.ID, Verified: &verified}
-	store := func(ctx context.Context) error {
-		if existing == nil {
-			return p.Auth().DB().Insert(ctx, f)
-		}
-		// The condition keeps a setup that was completed in the meantime.
-		_, err := p.Auth().DB().Update[Factor](ctx,
-			db.Patch{"secret": f.Secret, "backupCodes": f.BackupCodes, "verified": verified},
-			db.Eq("id", existing.ID), db.Eq("verified", false))
-		if errors.Is(err, db.ErrNotFound) {
-			return ErrTOTPAlreadyEnabled.WithStatus(http.StatusBadRequest)
-		}
-		return err
-	}
-	if verified {
-		_, err = p.setEnabled(ctx, r, s, true, store)
-	} else {
-		err = store(ctx)
-	}
+	key, codes, err := p.setUpApp(ctx, r, s)
 	if err != nil {
 		return EnableResult{}, err
 	}
@@ -97,7 +63,62 @@ func (p *Plugin) enable(ctx context.Context, r *betterauth.Request, in *EnableIn
 	if issuer == "" {
 		issuer = p.config.Issuer
 	}
-	return EnableResult{Method: MethodTOTP, TOTPURI: p.totp.uri([]byte(key), issuer, s.User.Email), BackupCodes: codes}, nil
+	return EnableResult{Method: MethodTOTP, TOTPURI: p.totp.uri(key, issuer, s.User.Email), BackupCodes: codes}, nil
+}
+
+// setUpApp stores a new key and backup codes for the authenticator app of a user, in
+// place of those of a setup that was not completed.
+func (p *Plugin) setUpApp(ctx context.Context, r *betterauth.Request, s *betterauth.SessionUser) (key []byte, codes []string, err error) {
+	verified := p.config.DisableSetupVerification
+	var f *Factor
+	for range maxRaces {
+		existing, err := p.row(ctx, s.User.ID) // one that only counts becomes that of the app
+		if err != nil {
+			return nil, nil, err
+		}
+		if existing != nil && !existing.pending() {
+			return nil, nil, ErrTOTPAlreadyEnabled.WithStatus(http.StatusBadRequest)
+		}
+		if f != nil && existing != nil && existing.Secret != "" {
+			// Another request of the user was faster. Nobody knows which answer the user
+			// sees last, so both contain what is stored.
+			if key, err = p.openKey(existing.Secret); err != nil {
+				return nil, nil, err
+			}
+			codes, err = p.openBackupCodes(ctx, existing.BackupCodes)
+			return key, codes, err
+		}
+		if f == nil {
+			var sealed string
+			if codes, sealed, err = p.newBackupCodes(ctx); err != nil {
+				return nil, nil, err
+			}
+			key = []byte(secret.RandomString(32))
+			f = &Factor{Secret: p.Auth().Keys().Encrypt(string(key)), BackupCodes: sealed, UserID: s.User.ID, Verified: &verified}
+		}
+		store := func(ctx context.Context) error {
+			if existing == nil {
+				return p.create(ctx, f)
+			}
+			// The conditions keep what others have stored in the meantime.
+			n, err := p.Auth().DB().UpdateAll[Factor](ctx,
+				db.Patch{"secret": f.Secret, "backupCodes": f.BackupCodes, "verified": verified},
+				db.Eq("id", existing.ID), db.Eq("verified", false), db.Eq("secret", existing.Secret))
+			if n == 0 && err == nil {
+				err = errChanged
+			}
+			return err
+		}
+		if verified {
+			_, err = p.setEnabled(ctx, r, s, true, store)
+		} else {
+			err = store(ctx)
+		}
+		if !errors.Is(err, errChanged) {
+			return key, codes, err
+		}
+	}
+	return nil, nil, db.ErrTxConflict
 }
 
 func (p *Plugin) disable(ctx context.Context, r *betterauth.Request, in *PasswordInput) (betterauth.StatusResult, error) {

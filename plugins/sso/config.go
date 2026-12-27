@@ -38,7 +38,8 @@ type Config struct {
 	// "/sso/callback"; a URL has to lead there.
 	RedirectURI string
 	// DisableImplicitSignUp only creates users if the sign-in asks for it with
-	// RequestSignUp.
+	// RequestSignUp. That only counts for OpenID Connect: a SAML provider then
+	// signs in existing users and creates none.
 	DisableImplicitSignUp bool
 	// UpdateUserInfo overwrites existing users with the profile at every sign-in.
 	// It is the default for new registrations, which can also ask for it
@@ -186,7 +187,8 @@ type SAMLOptions struct {
 	LogoutRequestExpiresIn time.Duration
 	// RequireSignedLogoutRequests and RequireSignedLogoutResponses refuse messages
 	// without a valid signature. Without them anybody who knows the name of a user
-	// can end the session.
+	// can end the session. The server logs a warning if SingleLogout is on without
+	// the first one.
 	RequireSignedLogoutRequests  bool
 	RequireSignedLogoutResponses bool
 }

@@ -199,6 +199,11 @@ func TestMediaTypes(t *testing.T) {
 		f := start(t, scim.Config{}, func(c *betterauth.Config) { c.Advanced.MaxBodyBytes = 1000 })
 		wantError(t, f.send(t, "POST", "/Users", person("a@example.com", object{"title": strings.Repeat("x", 1000)})), 413, "", "SCIM request body is too large")
 	})
+	t.Run("no limit", func(t *testing.T) {
+		t.Parallel()
+		f := start(t, scim.Config{}, func(c *betterauth.Config) { c.Advanced.MaxBodyBytes = -1 })
+		f.create(t, "/Users", person("a@example.com", object{"title": strings.Repeat("x", 1000)}))
+	})
 	t.Run("other paths", func(t *testing.T) {
 		t.Parallel()
 		res := f.client.Post(t, "/sign-in/email", object{"email": "x@example.com", "password": "12345678"})

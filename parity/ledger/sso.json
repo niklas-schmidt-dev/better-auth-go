@@ -442,7 +442,7 @@
   {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should not allow creating a provider with duplicate providerId", "go": "plugins/sso:TestRegisterOIDC/same_id"},
   {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should initiate SAML login and validate RelayState", "go": "plugins/sso:TestSAMLSignIn"},
   {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should reject an invalid RelayState even when InResponseTo validation is disabled", "go": "plugins/sso:TestSAMLRequestBinding/broken_state,_validation_is_off"},
-  {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should initiate SAML login and signup user when disableImplicitSignUp is true but requestSignup is explicitly enabled", "go": "plugins/sso:TestSAMLSignUpRules"},
+  {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should initiate SAML login and signup user when disableImplicitSignUp is true but requestSignup is explicitly enabled", "go": "plugins/sso:TestSAMLSignUpRules", "note": "The title says more than the case checks, which is a redirect to the dashboard. With SAML requestSignUp does not count: the redirect has error=signup_disabled."},
   {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should reject SAML sign-in when disableImplicitSignUp is true and user doesn't exist", "go": "plugins/sso:TestSAMLSignUpRules"},
   {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > should reject SAML ACS (IdP-initiated) when disableImplicitSignUp is true and user doesn't exist", "go": "plugins/sso:TestSAMLSignUpRules"},
   {"file": "packages/sso/src/saml.test.ts", "title": "SAML SSO > rejects a SAML assertion whose audience does not match this SP", "go": "plugins/sso:TestSAMLResponses/another_audience"},

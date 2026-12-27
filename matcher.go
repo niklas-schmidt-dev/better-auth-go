@@ -44,18 +44,14 @@ type pathSet struct {
 func newPathSet(patterns []string) pathSet {
 	s := pathSet{exact: make(map[string]struct{}, len(patterns))}
 	for _, p := range patterns {
-		// A glob "/x/**" would also match "/xy", which is no path below "/x".
 		base, below := strings.CutSuffix(p, "/**")
-		switch {
-		case !hasWildcard(base):
-			s.exact[base] = struct{}{}
-			if below {
-				s.below = append(s.below, base+"/")
-			}
-		case below:
-			s.globs = append(s.globs, netx.ParseGlob(base), netx.ParseGlob(base+"/**/*"))
-		default:
+		if hasWildcard(base) {
 			s.globs = append(s.globs, netx.ParseGlob(p))
+			continue
+		}
+		s.exact[base] = struct{}{}
+		if below {
+			s.below = append(s.below, base+"/")
 		}
 	}
 	return s

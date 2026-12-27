@@ -87,6 +87,15 @@ type userRow struct {
 
 func (userRow) TableKey() string { return "scimUser" }
 
+// userName is what a Group shows of a User.
+type userName struct {
+	_           struct{} `db:",partial"`
+	ID          string   `db:"id"`
+	DisplayName string   `db:"displayName"`
+}
+
+func (userName) TableKey() string { return "scimUser" }
+
 // groupRow is a Group of one connection.
 type groupRow struct {
 	ID                   string    `db:"id"`

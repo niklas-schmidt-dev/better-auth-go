@@ -2,9 +2,11 @@ package betterauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
 )
@@ -42,6 +44,33 @@ func (s *Accounts) Create(ctx context.Context, acc *Account) error {
 		acc.UpdatedAt = t
 	}
 	return s.w.create(ctx, acc, func(ctx context.Context) error { return s.a.conn.InsertWithID(ctx, acc) })
+}
+
+// identityID returns the id for the account of an external identity that is not
+// stored yet. It follows from the identity, so that of two servers that store it
+// at the same time only one succeeds; the other gets db.ErrUnique. It is "", which
+// lets the database layer choose, if the ids are not strings that this server
+// generates, or if a row that has moved on to another identity uses it.
+func (s *Accounts) identityID(ctx context.Context, key AccountKey) (string, error) {
+	if ids := s.a.config.Advanced.IDs; !ids.Random() && !ids.UUID() {
+		return "", nil
+	}
+	sum := sha256.Sum256([]byte("account:" + strconv.Itoa(len(key.ProviderID)) + ":" + key.ProviderID + ":" + key.AccountID))
+	id, err := s.a.conn.DeterministicID[Account](sum[:24]) // as long as a random one
+	if err != nil {
+		return "", err
+	}
+	row, err := s.a.conn.First[Account](ctx, db.Eq("id", id))
+	if errors.Is(err, db.ErrNotFound) {
+		return id, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if row.ProviderID != key.ProviderID || row.AccountID != key.AccountID {
+		return "", nil
+	}
+	return id, nil
 }
 
 // ByUser returns the accounts of a user.

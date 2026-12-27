@@ -1,6 +1,7 @@
 package cimd_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -398,6 +399,35 @@ func TestTransportAddresses(t *testing.T) {
 			_, err := send(ctx, tr, "GET", "https://client.example.com/")
 			if err == nil || !strings.Contains(err.Error(), tc.want) || time.Since(begin) != tc.took {
 				t.Errorf("error %v after %s, want %q after %s", err, time.Since(begin), tc.want, tc.took)
+			}
+		})
+	}
+}
+
+// TestTransportStopsDialing makes sure that no further address is tried for a
+// request that has ended.
+func TestTransportStopsDialing(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]error{"attempts end with the request": nil, "attempts fail for another reason": syscall.ECONNREFUSED} {
+		inTime(t, name, func(t *testing.T) {
+			tr := &cimd.Transport{Lookup: func(context.Context, string) ([]netip.Addr, error) {
+				return addresses("93.184.216.1", "93.184.216.2", "93.184.216.3", "93.184.216.4", "93.184.216.5"), nil
+			}}
+			var dialed atomic.Int32
+			tr.SetConnect(func(ctx context.Context, _, _ string) (net.Conn, error) {
+				dialed.Add(1)
+				<-ctx.Done()
+				return nil, cmp.Or(refusal, ctx.Err())
+			})
+			// Long enough for the first address and the second one next to it.
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			if _, err := send(ctx, tr, "GET", "https://client.example.com/"); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error %v", err)
+			}
+			time.Sleep(time.Minute)
+			if n := dialed.Load(); n != 2 {
+				t.Errorf("%d connections", n)
 			}
 		})
 	}

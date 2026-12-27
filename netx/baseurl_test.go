@@ -172,6 +172,8 @@ func TestBaseURLOrigins(t *testing.T) {
 	}
 }
 
+func matchHost(host, pattern string) bool { return parseHostPattern(pattern).match(bareHost(host)) }
+
 func TestMatchHost(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -203,6 +205,23 @@ func TestMatchHost(t *testing.T) {
 				t.Errorf("matchHost(%q, %q) = %v", c.host, c.pattern, got)
 			}
 		})
+	}
+}
+
+func TestBaseURLCompile(t *testing.T) {
+	b := BaseURL{AllowedHosts: []string{"a.example.com", "*.example.org"}}
+	r := httptest.NewRequest(http.MethodGet, "https://x.example.org/", nil)
+	plain := testing.AllocsPerRun(100, func() { _, _ = b.Resolve(r) })
+	b.Compile()
+	compiled := testing.AllocsPerRun(100, func() { _, _ = b.Resolve(r) })
+	if compiled*3 > plain {
+		t.Errorf("%v allocations, %v without Compile", compiled, plain)
+	}
+	for host, want := range map[string]string{"x.example.org": "https://x.example.org", "A.example.com": "https://A.example.com", "example.org": "", "b.example.com": ""} {
+		r.Host = host
+		if got, _ := b.Resolve(r); got != want {
+			t.Errorf("%s: %q, want %q", host, got, want)
+		}
 	}
 }
 

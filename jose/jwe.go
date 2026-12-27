@@ -5,7 +5,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/json/v2"
-	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -114,16 +113,19 @@ func (s *Sealer) open(token string) (Header, []byte, error) {
 	if header.Encryption != contentCipher {
 		return Header{}, nil, &kindError{kind: ErrAlgorithm, text: `"enc" (Encryption Algorithm) Header Parameter value not allowed`}
 	}
-	iv, err := decodeSegment(segments[2])
-	if err != nil || len(iv) != aes.BlockSize {
+	// The rest of the token in one buffer: the vector, the ciphertext and its tag.
+	raw := make([]byte, 0, segmentEncoding.DecodedLen(len(segments[2])+len(segments[3])+len(segments[4])))
+	raw, err = appendSegment(raw, segments[2])
+	if err != nil || len(raw) != aes.BlockSize {
 		return Header{}, nil, malformed("Invalid Initialization Vector length")
 	}
-	body, bodyErr := decodeSegment(segments[3])
-	tag, tagErr := decodeSegment(segments[4])
-	if bodyErr != nil || tagErr != nil || len(tag) != contentTagSize {
+	raw, bodyErr := appendSegment(raw, segments[3])
+	tag := len(raw)
+	raw, tagErr := appendSegment(raw, segments[4])
+	if bodyErr != nil || tagErr != nil || len(raw)-tag != contentTagSize {
 		return Header{}, nil, malformed("Failed to base64url decode the ciphertext")
 	}
-	sealed := slices.Concat(body, tag)
+	iv, sealed, protected := raw[:aes.BlockSize], raw[aes.BlockSize:], []byte(segments[0])
 
 	for i := range s.keys {
 		key := &s.keys[i]
@@ -131,7 +133,7 @@ func (s *Sealer) open(token string) (Header, []byte, error) {
 		if header.KeyID != "" && header.KeyID != key.id {
 			continue
 		}
-		payload, err := key.aead.Open(nil, iv, sealed, []byte(segments[0]))
+		payload, err := key.aead.Open(nil, iv, sealed, protected)
 		if err != nil {
 			continue
 		}

@@ -106,23 +106,32 @@ type held struct{ cookie, token string }
 // cookies returns the sessions with a valid signature, and how many cookies there
 // are in total. Only the signed value counts: a client can send it under any
 // name.
+//
+// It does not ask the request for one cookie after the other, which would search
+// the header each time, and a client can send thousands.
 func cookies(r *betterauth.Request) (sessions []held, total int) {
+	values := r.Cookies().Values(func(name string) bool { return strings.Contains(name, infix) })
 	for name := range r.Cookies().All() {
 		if !strings.Contains(name, infix) {
 			continue
 		}
 		total++
-		if token, ok := r.SignedCookie(name); ok {
+		if token, ok := cookie.Verify(r.Auth().Keys(), values[name]); ok {
 			sessions = append(sessions, held{name, token})
 		}
 	}
 	return sessions, total
 }
 
+// tokens returns each token once.
 func tokens(sessions []held) []string {
-	out := make([]string, len(sessions))
-	for i, s := range sessions {
-		out[i] = s.token
+	out := make([]string, 0, len(sessions))
+	known := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		if !known[s.token] {
+			known[s.token] = true
+			out = append(out, s.token)
+		}
 	}
 	return out
 }
@@ -143,11 +152,12 @@ func (p *Plugin) list(ctx context.Context, r *betterauth.Request, _ *betterauth.
 	return out, nil
 }
 
-// expire deletes a cookie of the plugin in the browser.
+// expire deletes a cookie of the plugin in the browser. The response does not set
+// it, so there is nothing to withdraw as with [betterauth.Request.ExpireCookie].
 func expire(r *betterauth.Request, name string) error {
 	c := newCookie(r, "")
 	c.Name = name
-	return r.ExpireCookie(c)
+	return r.SetCookie(c.Expired())
 }
 
 func (p *Plugin) setActive(ctx context.Context, r *betterauth.Request, in *SessionInput) (betterauth.GetSessionResult, error) {
@@ -200,12 +210,15 @@ func (p *Plugin) revoke(ctx context.Context, r *betterauth.Request, in *SessionI
 	return done, r.StartSession(ctx, &left[0])
 }
 
-// remember adds a cookie for a new session and replaces that of an earlier
-// session of the same user.
+// remember adds a cookie for a new session and replaces those of earlier sessions
+// of the same user.
 func (p *Plugin) remember(ctx context.Context, r *betterauth.Request) error {
 	s := r.NewSession()
+	if s == nil {
+		return nil
+	}
 	set := r.ResponseHeader()["Set-Cookie"]
-	if s == nil || len(set) == 0 {
+	if len(set) == 0 {
 		return nil
 	}
 	c := newCookie(r, s.Session.Token)
@@ -213,27 +226,29 @@ func (p *Plugin) remember(ctx context.Context, r *betterauth.Request) error {
 		return nil
 	}
 	mine, count := cookies(r)
-	var replaced []string
+	others := slices.DeleteFunc(tokens(mine), func(token string) bool { return token == s.Session.Token })
+	earlier, err := p.ofUser(ctx, s.User.ID, others)
+	if err != nil {
+		return err
+	}
+	// The browser may have the new session under another name, for example from
+	// before a change of the prefix. That cookie goes, and the session stays.
+	replaced := map[string]bool{s.Session.Token: true}
+	for _, token := range earlier {
+		replaced[token] = true
+	}
 	for _, h := range mine {
-		other, err := p.Auth().Sessions.Get(ctx, h.token)
-		if errors.Is(err, db.ErrNotFound) {
+		if !replaced[h.token] {
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		if other.User.ID != s.User.ID {
-			continue
-		}
-		replaced = append(replaced, h.token)
 		if err := expire(r, h.cookie); err != nil {
 			return err
 		}
+		count--
 	}
-	if err := p.Auth().Sessions.Delete(ctx, replaced...); err != nil {
+	if err := p.Auth().Sessions.Delete(ctx, earlier...); err != nil {
 		return err
 	}
-	count -= len(replaced)
 	active := r.NewCookie("session_token", 0).Name
 	if slices.ContainsFunc(set, func(line string) bool { return strings.Contains(line, active) }) {
 		count++
@@ -243,6 +258,31 @@ func (p *Plugin) remember(ctx context.Context, r *betterauth.Request) error {
 	}
 	c.Value = s.Session.Token
 	return r.SetSignedCookie(c)
+}
+
+// ofUser returns the tokens whose sessions belong to a user, also if they have
+// expired.
+func (p *Plugin) ofUser(ctx context.Context, userID string, tokens []string) ([]string, error) {
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	var out []string
+	c := p.Auth().Config()
+	if c.SecondaryStorage != nil && (!c.Session.StoreInDatabase || c.Session.PreserveInDatabase) {
+		// Secondary storage decides which sessions exist, and keeps no expired ones.
+		sessions, err := p.Auth().Sessions.GetMany(ctx, tokens)
+		for i := range sessions {
+			if sessions[i].User.ID == userID {
+				out = append(out, sessions[i].Session.Token)
+			}
+		}
+		return out, err
+	}
+	sessions, err := p.Auth().DB().Find[betterauth.Session](ctx, db.In("token", tokens), db.Eq("userId", userID), db.NoLimit())
+	for i := range sessions {
+		out = append(out, sessions[i].Token)
+	}
+	return out, err
 }
 
 // signOut ends the sessions that are not active as well.

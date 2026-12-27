@@ -49,9 +49,10 @@ type PublicTransport struct {
 	// resolver of the system may block. A lookup counts until it ends, also when
 	// nobody waits for it any more. 0 is no limit.
 	MaxLookups int
-	// AllowUnresolved leaves a name that does not resolve here to whoever makes the
-	// connection, if that is not this transport. A proxy may be the only one that
-	// can resolve names, and it then has to refuse internal hosts itself.
+	// AllowUnresolved leaves a name that does not resolve here to a proxy or to a
+	// DialTLSContext. A proxy may be the only one that can resolve names, and it then
+	// has to refuse internal hosts itself. If Base is no *http.Transport, such names
+	// are refused all the same, since nothing is known about its connections.
 	AllowUnresolved bool
 
 	once    sync.Once
@@ -122,7 +123,7 @@ func (t *PublicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	pins := t.pins(req)
 	addrs, err := ResolvePublic(ctx, t.lookup, req.URL.Hostname())
-	if t.AllowUnresolved && !pins && errors.Is(err, ErrUnresolved) {
+	if t.AllowUnresolved && t.pinned != nil && !pins && errors.Is(err, ErrUnresolved) {
 		err = nil
 	}
 	if err != nil {
@@ -226,13 +227,16 @@ func (t *PublicTransport) dial(ctx context.Context, network, hostPort string) (n
 			attempts <- attempt{conn, err}
 		}()
 	}
+	// more reports whether there is an address left to try, and somebody who waits
+	// for it. The end of the request may reach ctx a moment later.
+	more := func() bool { return next < len(to.addrs) && to.ctx.Err() == nil && ctx.Err() == nil }
 	start()
 	delay := time.NewTicker(fallbackDelay)
 	defer delay.Stop()
 	for {
 		select {
 		case <-delay.C:
-			if next < len(to.addrs) {
+			if more() {
 				start()
 			}
 		case a := <-attempts:
@@ -251,7 +255,7 @@ func (t *PublicTransport) dial(ctx context.Context, network, hostPort string) (n
 				err = a.err
 			}
 			switch {
-			case next < len(to.addrs):
+			case more():
 				start()
 				delay.Reset(fallbackDelay)
 			case pending == 0:

@@ -137,6 +137,10 @@ func TestQueryOptions(t *testing.T) {
 			_, _, err := e.FirstJoin[session, user](ctx, db.On{Left: "userId", Right: "name"})
 			return err
 		}(),
+		"limit of FirstJoin": func() error {
+			_, _, err := e.FirstJoin[session, user](ctx, db.On{Left: "userId", Right: "id"}, db.Limit(2))
+			return err
+		}(),
 	} {
 		if !errors.Is(err, db.ErrInvalidQuery) {
 			t.Errorf("%s: %v", name, err)
@@ -212,8 +216,13 @@ func TestDefaultLimit(t *testing.T) {
 		if _, err := e.Find[user](t.Context(), tt.q...); err != nil {
 			t.Fatal(err)
 		}
-		if got := e.driver.selects[0].Limit; got != tt.want {
-			t.Errorf("option %d, query %v: limit %d, want %d", tt.option, tt.q, got, tt.want)
+		if _, _, err := e.FindJoin[session, user](t.Context(), db.On{Left: "userId", Right: "id"}, tt.q...); err != nil {
+			t.Fatal(err)
+		}
+		for i, q := range e.driver.selects {
+			if q.Limit != tt.want {
+				t.Errorf("option %d, query %v, statement %d: limit %d, want %d", tt.option, tt.q, i, q.Limit, tt.want)
+			}
 		}
 	}
 }

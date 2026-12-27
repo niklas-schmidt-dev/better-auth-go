@@ -341,6 +341,7 @@ func TestManagedKeysURI(t *testing.T) {
 			t.Errorf("request has %v", r.Header)
 		}
 		w.Header().Set("Content-Type", "application/jwk-set+json; charset=utf-8")
+		_, _ = w.Write([]byte("\ufeff")) // some servers send a byte order mark
 		_ = json.MarshalWrite(w, set(t, key))
 	}))
 	c := x.client(t, func(in *clientInput) {

@@ -148,6 +148,9 @@ func (p *Plugin) verifyTOTP(ctx context.Context, r *betterauth.Request, in *Veri
 		key, err := p.openKey(f.Secret)
 		return err == nil && p.totp.verify(key, in.Code, time.Now()), err
 	}, invalid)
+	if errors.Is(err, errChanged) {
+		return VerifyResult{}, ErrTOTPNotEnabled.WithStatus(http.StatusBadRequest)
+	}
 	if err != nil {
 		return VerifyResult{}, err
 	}

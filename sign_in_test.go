@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -190,6 +191,78 @@ func signInLogged(t *testing.T, logs *bytes.Buffer, message string) {
 	text := logs.String()
 	if message != "" && (!strings.Contains(text, "level=WARN") || !strings.Contains(text, message)) || strings.Contains(text, "level=ERROR") {
 		t.Errorf("log %q, want a warning with %q", text, message)
+	}
+}
+
+// Some databases find the user and the password with one query. The accounts a user
+// has decide in the same way on all of them.
+func TestSignInAccounts(t *testing.T) {
+	t.Parallel()
+	for _, name := range []betterauthtest.Database{"sqlite", "memory", "postgres", "mysql", "mssql", "mongodb"} {
+		t.Run(string(name), func(t *testing.T) {
+			t.Parallel()
+			var statements atomic.Int32
+			srv := betterauthtest.Options{Database: name}.New(t, func(c *betterauth.Config) {
+				c.Trace = func(ctx context.Context, op betterauth.Operation) (context.Context, func(betterauth.Outcome)) {
+					if op.Attribute(betterauth.AttrDBOperation) != nil {
+						statements.Add(1)
+					}
+					return ctx, func(betterauth.Outcome) {}
+				}
+			})
+			user, conn := betterauthtest.TestUser(), srv.DB()
+			signIn := func(what, email string, want int) {
+				t.Helper()
+				if r := srv.Client().Post(t, "/sign-in/email", signInBody(email, user.Password)); r.Status != want {
+					t.Errorf("%s: status %d: %s", what, r.Status, r.Body)
+				}
+			}
+			statements.Store(0)
+			signIn("own address", user.Email, 200)
+			most := int32(4) // the user, the accounts, the password once more and the new session
+			if name == "postgres" || name == "mysql" || name == "mssql" {
+				most = 3
+			}
+			if n := statements.Load(); n > most {
+				t.Errorf("%d statements, want %d", n, most)
+			}
+			signIn("address in upper case", strings.ToUpper(user.Email), 200)
+			signIn("unknown address", "nobody@example.com", 401)
+
+			u, err := srv.Users.ByEmail(t.Context(), user.Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own, err := srv.Accounts.Credential(t.Context(), u.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tt := range []struct {
+				name     string
+				accounts []betterauth.Account
+				want     int
+			}{
+				{"no account", nil, 401},
+				{"other provider", []betterauth.Account{{ProviderID: "github", AccountID: u.ID, Password: own.Password}}, 401},
+				{"provider in upper case", []betterauth.Account{{ProviderID: "CREDENTIAL", AccountID: u.ID, Password: own.Password}}, 401},
+				{"no password", []betterauth.Account{{ProviderID: "credential", AccountID: u.ID}}, 401},
+				{"account of another user", []betterauth.Account{{ProviderID: "credential", AccountID: "other", Password: own.Password}}, 401},
+				{"several accounts", []betterauth.Account{
+					{ProviderID: "credential", AccountID: "other", Password: new("x")}, {ProviderID: "github", AccountID: "1"}, {ProviderID: "credential", AccountID: u.ID, Password: own.Password},
+				}, 200},
+			} {
+				if _, err := conn.Delete[betterauth.Account](t.Context(), db.Eq("userId", u.ID)); err != nil {
+					t.Fatal(err)
+				}
+				for _, acc := range tt.accounts {
+					acc.UserID, acc.CreatedAt, acc.UpdatedAt = u.ID, own.CreatedAt, own.UpdatedAt
+					if err := conn.Insert(t.Context(), &acc); err != nil {
+						t.Fatal(err)
+					}
+				}
+				signIn(tt.name, user.Email, tt.want)
+			}
+		})
 	}
 }
 

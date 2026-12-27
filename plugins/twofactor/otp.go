@@ -44,31 +44,22 @@ func (p *Plugin) verifyOTP(ctx context.Context, r *betterauth.Request, in *Verif
 	if err != nil {
 		return VerifyResult{}, err
 	}
-	var f *Factor // what counts wrong guesses, or nil
+	var f *Factor // what counts the guess, or nil
 	if v.signingIn() {
-		if f, err = p.factor(ctx, v.user.ID); f == nil && err == nil {
-			f, err = p.counter(ctx, v.user.ID)
-		}
-		if err != nil {
+		if f, err = p.reserveAny(ctx, v.user.ID); err != nil {
 			return VerifyResult{}, err
 		}
 	}
-	if f != nil {
-		if err := p.checkLock(ctx, f); err != nil {
-			return VerifyResult{}, err
-		}
+	err = p.codes.Spend(ctx, codeFor(v.key()), in.Code)
+	if f != nil && err != nil && !errors.Is(err, otp.ErrWrong) {
+		p.release(ctx, f)
 	}
-	switch err := p.codes.Spend(ctx, codeFor(v.key()), in.Code); {
+	switch {
 	case errors.Is(err, otp.ErrNotFound), errors.Is(err, otp.ErrExpired), errors.Is(err, otp.ErrTaken):
 		return VerifyResult{}, ErrCodeExpired.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrTooManyAttempts):
 		return VerifyResult{}, ErrTooManyAttempts.WithStatus(http.StatusBadRequest)
 	case errors.Is(err, otp.ErrWrong):
-		if v.signingIn() {
-			if err := p.countFailure(ctx, v.user.ID, f); err != nil {
-				return VerifyResult{}, err
-			}
-		}
 		return VerifyResult{}, ErrInvalidCode.WithStatus(http.StatusUnauthorized)
 	case err != nil:
 		return VerifyResult{}, err

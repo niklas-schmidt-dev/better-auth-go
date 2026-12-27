@@ -103,30 +103,40 @@ func (a *Auth) signUpEmail(ctx context.Context, r *Request, in *SignUpEmailInput
 		session *Session
 		refused *Error // why the user was not created, if a hook or policy said so
 	)
-	err = a.conn.InTx(ctx, func(ctx context.Context) error {
-		u := template
-		u.Extra = maps.Clone(extra)
-		user, session, refused = &u, nil, nil
-		if err := a.Users.Create(ctx, user, ProvisioningSource{Method: MethodEmailPassword}); err != nil {
-			refused, _ = errors.AsType[*Error](err)
-			return a.createUserError(ctx, err)
-		}
-		if err := unlessCanceled(a.Accounts.Create(ctx, passwordAccount(user.ID, hash))); err != nil {
+	notCreated := func(err error) error {
+		refused, _ = errors.AsType[*Error](err)
+		return a.createUserError(ctx, err)
+	}
+	approved := template
+	approved.Extra = maps.Clone(extra)
+	src, err := a.Users.Approve(ctx, &approved, ProvisioningSource{Method: MethodEmailPassword})
+	if err != nil {
+		err = notCreated(err)
+	} else {
+		err = a.conn.InTx(ctx, func(ctx context.Context) error {
+			u := approved
+			u.Extra = maps.Clone(approved.Extra)
+			user, session, refused = &u, nil, nil
+			if err := a.Users.Create(ctx, user, src); err != nil {
+				return notCreated(err)
+			}
+			if err := unlessCanceled(a.Accounts.Create(ctx, passwordAccount(user.ID, hash))); err != nil {
+				return err
+			}
+			if v := &a.config.EmailVerification; v.SendOnSignUp.Or(cfg.RequireEmailVerification) {
+				r.SendVerificationMail(ctx, user, in.CallbackURL)
+			}
+			if concealing {
+				return nil
+			}
+			var err error
+			session, err = a.Sessions.Create(ctx, SessionParams{UserID: user.ID, Method: MethodEmailPassword, Temporary: SwitchOf(in.RememberMe != nil && !*in.RememberMe)})
+			if errors.Is(err, ErrCancelWrite) {
+				return ErrFailedToCreateSession.WithStatus(http.StatusBadRequest)
+			}
 			return err
-		}
-		if v := &a.config.EmailVerification; v.SendOnSignUp.Or(cfg.RequireEmailVerification) {
-			r.SendVerificationMail(ctx, user, in.CallbackURL)
-		}
-		if concealing {
-			return nil
-		}
-		var err error
-		session, err = a.Sessions.Create(ctx, SessionParams{UserID: user.ID, Method: MethodEmailPassword, Temporary: SwitchOf(in.RememberMe != nil && !*in.RememberMe)})
-		if errors.Is(err, ErrCancelWrite) {
-			return ErrFailedToCreateSession.WithStatus(http.StatusBadRequest)
-		}
-		return err
-	})
+		})
+	}
 	// A refusal must not tell unknown addresses from known ones either.
 	if refused != nil && refused.Status == http.StatusForbidden && concealing {
 		return a.syntheticSignUp(ctx, template)

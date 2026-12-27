@@ -117,11 +117,12 @@ func Offset(n int) Query { return Query{kind: queryOffset, n: n} }
 // row of the table.
 func Everything() Query { return Query{kind: queryEverything} }
 
-// On names the two columns [Conn.FirstJoin] compares: Left belongs to the
-// first model, Right to the second.
+// On names the two columns that [Conn.FirstJoin] and [Conn.FindJoin] compare: Left
+// belongs to the first model, Right to the second.
 type On struct{ Left, Right string }
 
-// Joined applies conditions of [Conn.FirstJoin] to the second model.
+// Joined applies conditions of [Conn.FirstJoin] and [Conn.FindJoin] to the second
+// model.
 func Joined(q ...Query) Query { return Query{kind: queryJoined, group: q} }
 
 type usage uint8

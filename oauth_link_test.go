@@ -204,6 +204,83 @@ func cancelNewUser(u *betterauth.User) error {
 	return nil
 }
 
+// TestAccountOnTwoServers has two servers that store the same external account at
+// the same time: the other one does everything between the lookup and the insert.
+func TestAccountOnTwoServers(t *testing.T) {
+	t.Parallel()
+	const email = "both@example.com"
+	idToken := func(t *testing.T, srv *betterauthtest.Instance) map[string]any {
+		token, err := srv.Google.IDToken(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"provider": "google", "idToken": map[string]any{"token": token}}
+	}
+	for name, act := range map[string]func(t *testing.T, google, srv *betterauthtest.Instance, browser *betterauthtest.Client){
+		"sign-in": func(t *testing.T, google, srv *betterauthtest.Instance, _ *betterauthtest.Client) {
+			browser := srv.Client()
+			oauthWant(t, browser.Open(t, oauthApprove(t, google, oauthBegin(t, browser, "/sign-in/social", "google", nil))), "/done")
+		},
+		"link": func(t *testing.T, google, srv *betterauthtest.Instance, browser *betterauthtest.Client) {
+			oauthWant(t, browser.Open(t, oauthApprove(t, google, oauthBegin(t, browser, "/link-social", "google", nil))), "/done")
+		},
+		"link with an ID token": func(t *testing.T, google, srv *betterauthtest.Instance, browser *betterauthtest.Client) {
+			browser.Post(t, "/link-social", idToken(t, google)).Want(t, http.StatusOK)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var meanwhile func()
+			shared := oauthSharedDB(t)
+			share := func(c *betterauth.Config) { c.Database = shared }
+			one := betterauthtest.New(t, share, func(c *betterauth.Config) {
+				c.DatabaseHooks.Account.BeforeCreate = func(_ context.Context, acc *betterauth.Account) error {
+					if f := meanwhile; f != nil && acc.ProviderID == "google" {
+						meanwhile = nil
+						f()
+					}
+					return nil
+				}
+			})
+			two := betterauthtest.Options{DisableTestUser: true}.New(t, share, func(c *betterauth.Config) { c.HTTPClient = one.Network.Client() })
+			browser, u := oauthLocalUser(t, one, email, true)
+			one.Google.SetUser(googleUser("g", email, nil))
+			other := two.Client()
+			other.Post(t, "/sign-in/email", map[string]any{"email": email, "password": "password123"}).Want(t, http.StatusOK)
+			ran := false
+			meanwhile = func() { ran = true; act(t, one, two, other) }
+			act(t, one, one, browser)
+			if acc := oauthAccounts(t, one, u.ID, "google"); len(acc) != 1 || !ran {
+				t.Errorf("accounts %+v", acc)
+			}
+			oauthWant(t, oauthSignIn(t, one, one.Client(), "google", nil), "/done")
+		})
+	}
+}
+
+// TestAccountMoved changes the identity of a stored account, which is what
+// happens when a provider replaces its ids. The old identity can come back.
+func TestAccountMoved(t *testing.T) {
+	t.Parallel()
+	srv := betterauthtest.New(t)
+	srv.Google.SetUser(googleUser("old", "first@example.com", nil))
+	first := srv.Client()
+	oauthWant(t, oauthSignIn(t, srv, first, "google", nil), "/done")
+	acc := oauthAccounts(t, srv, oauthUser(t, first).ID, "google")
+	if len(acc) != 1 {
+		t.Fatalf("accounts %+v", acc)
+	}
+	if _, err := srv.Accounts.Update(t.Context(), acc[0].ID, db.Patch{"accountId": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	srv.Google.SetUser(googleUser("old", "second@example.com", nil))
+	second := srv.Client()
+	oauthWant(t, oauthSignIn(t, srv, second, "google", nil), "/done")
+	if a, b := oauthUser(t, first), oauthUser(t, second); a.ID == b.ID {
+		t.Error("both are the same user")
+	}
+}
+
 // TestAccountIdentity has accounts whose owner is not clear.
 func TestAccountIdentity(t *testing.T) {
 	t.Parallel()

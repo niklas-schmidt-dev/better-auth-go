@@ -153,10 +153,12 @@ type statement struct {
 	op     string
 	table  *Table
 	finish func(error)
+	ended  bool
 }
 
 // start selects the driver or transaction for a statement. Statements of one
-// transaction run one after the other, also when goroutines share it.
+// transaction run one after the other, also when goroutines share it. The caller
+// has to defer abandon, and to call end when the statement is done.
 func (c *Conn) start(ctx context.Context, op string, t *Table) (context.Context, statement, error) {
 	s := statement{d: c.driver, op: op, table: t}
 	if tx := c.txFrom(ctx); tx != nil {
@@ -171,13 +173,31 @@ func (c *Conn) start(ctx context.Context, op string, t *Table) (context.Context,
 		s.tx = tx
 	}
 	if c.trace != nil {
+		traced := false
+		defer func() {
+			if !traced {
+				s.abandon()
+			}
+		}()
 		ctx, s.finish = c.trace(ctx, Operation{Name: op, Table: t.Name})
+		traced = true
 	}
 	return ctx, s, nil
 }
 
+var errAbandoned = errors.New("db: panic during the statement")
+
+// abandon ends a statement that a panic has left, for example one in
+// Column.Decode. The rollback of the transaction waits for that.
+func (s *statement) abandon() {
+	if !s.ended {
+		s.end(errAbandoned)
+	}
+}
+
 // end releases the statement and adds context to an error.
 func (s *statement) end(err error) error {
+	s.ended = true
 	if s.tx != nil {
 		s.tx.stmt.Unlock()
 	}
@@ -249,6 +269,7 @@ func (c *Conn) first(ctx context.Context, m *mapping, q []Query, v reflect.Value
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	found := false
 	rows, err := s.d.Select(ctx, &Select{Table: m.table, Columns: m.columns, Where: spec.where, OrderBy: spec.order, Limit: 1})
 	err = one(rows, err, &found, func(rows Rows) error { return m.scanOne(rows, v) })
@@ -282,51 +303,19 @@ func (c *Conn) FirstJoin[A, B Model](ctx context.Context, on On, q ...Query) (*A
 }
 
 func (c *Conn) firstJoin(ctx context.Context, ma, mb *mapping, on On, q []Query, a, b reflect.Value) error {
-	spec, err := compile(ma.table, q, useOrder|useJoin)
+	join, err := joined(ma, mb, on, q, useOrder|useJoin)
 	if err != nil {
 		return err
-	}
-	joined, err := compile(mb.table, spec.joined, 0)
-	if err != nil {
-		return err
-	}
-	left, err := ma.table.lookup(on.Left)
-	if err != nil {
-		return err
-	}
-	right, err := mb.table.lookup(on.Right)
-	if err != nil {
-		return err
-	}
-	if right.Name != "id" && !right.Unique {
-		return &ColumnError{mb.table.Key, right.Name, fmt.Errorf("%w: join column is not unique", ErrInvalidQuery)}
-	}
-	if left.Kind != right.Kind {
-		return &ColumnError{ma.table.Key, left.Name, fmt.Errorf("%w: joined with a column of another type", ErrInvalidQuery)}
 	}
 	ctx, s, err := c.start(ctx, "findOne", ma.table)
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	found := false
-	rows, err := s.d.Select(ctx, &Select{
-		Table: ma.table, Columns: ma.columns, Where: spec.where, OrderBy: spec.order, Limit: 1,
-		Join: &Join{Table: mb.table, Left: left, Right: right, Columns: mb.columns, Where: joined.where},
-	})
-	err = one(rows, err, &found, func(rows Rows) error {
-		n := len(ma.columns)
-		dest := make([]any, n+len(mb.columns))
-		sa, sb := ma.scanner(dest[:n]), mb.scanner(dest[n:])
-		sa.prepare(a)
-		sb.prepare(b)
-		if err := rows.Scan(dest...); err != nil {
-			return err
-		}
-		if err := sa.finish(a); err != nil {
-			return err
-		}
-		return sb.finish(b)
-	})
+	join.query.Limit = 1
+	rows, err := s.d.Select(ctx, &join.query)
+	err = one(rows, err, &found, func(rows Rows) error { return join.scanner().scan(rows, a, b) })
 	if err := s.end(err); err != nil {
 		return err
 	}
@@ -334,6 +323,127 @@ func (c *Conn) firstJoin(ctx context.Context, ma, mb *mapping, on On, q []Query,
 		return ErrNotFound
 	}
 	return nil
+}
+
+// FindJoin returns the pairs of rows for which the columns of on are equal, in two
+// slices of the same length. Rows without a counterpart are left out and do not count
+// for a [Limit]. For on and the queries see [Conn.FirstJoin], and for the default
+// limit [Conn.Find].
+func (c *Conn) FindJoin[A, B Model](ctx context.Context, on On, q ...Query) ([]A, []B, error) {
+	ma, err := c.mapping[A]()
+	if err != nil {
+		return nil, nil, err
+	}
+	mb, err := c.mapping[B]()
+	if err != nil {
+		return nil, nil, err
+	}
+	as, bs := []A{}, []B{}
+	err = c.eachJoin(ctx, ma, mb, on, q, func() (a, b reflect.Value) {
+		as, bs = append(as, *new(A)), append(bs, *new(B))
+		return reflect.ValueOf(&as[len(as)-1]).Elem(), reflect.ValueOf(&bs[len(bs)-1]).Elem()
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return as, bs, nil
+}
+
+// eachJoin runs a join and scans every pair into the values target returns.
+func (c *Conn) eachJoin(ctx context.Context, ma, mb *mapping, on On, q []Query, target func() (a, b reflect.Value)) error {
+	join, err := joined(ma, mb, on, q, useOrder|useLimit|useJoin)
+	if err != nil {
+		return err
+	}
+	switch {
+	case join.none:
+		return nil
+	case join.query.Limit == 0:
+		join.query.Limit = c.limit
+	case join.query.Limit < 0:
+		join.query.Limit = 0
+	}
+	ctx, s, err := c.start(ctx, "findMany", ma.table)
+	if err != nil {
+		return err
+	}
+	defer s.abandon()
+	return s.end(func() (err error) {
+		rows, err := s.d.Select(ctx, &join.query)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, rows.Close()) }()
+		pairs := join.scanner()
+		for rows.Next() {
+			a, b := target()
+			if err := pairs.scan(rows, a, b); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}())
+}
+
+// join is a compiled join of two models. The limit of its query is that of
+// [compiled].
+type join struct {
+	a, b  *mapping
+	query Select
+	none  bool
+}
+
+func joined(ma, mb *mapping, on On, q []Query, use usage) (*join, error) {
+	spec, err := compile(ma.table, q, use)
+	if err != nil {
+		return nil, err
+	}
+	other, err := compile(mb.table, spec.joined, 0)
+	if err != nil {
+		return nil, err
+	}
+	left, err := ma.table.lookup(on.Left)
+	if err != nil {
+		return nil, err
+	}
+	right, err := mb.table.lookup(on.Right)
+	if err != nil {
+		return nil, err
+	}
+	if right.Name != "id" && !right.Unique {
+		return nil, &ColumnError{mb.table.Key, right.Name, fmt.Errorf("%w: join column is not unique", ErrInvalidQuery)}
+	}
+	if left.Kind != right.Kind {
+		return nil, &ColumnError{ma.table.Key, left.Name, fmt.Errorf("%w: joined with a column of another type", ErrInvalidQuery)}
+	}
+	return &join{a: ma, b: mb, none: spec.none, query: Select{
+		Table: ma.table, Columns: ma.columns, Where: spec.where, OrderBy: spec.order, Limit: spec.limit, Offset: spec.offset,
+		Join: &Join{Table: mb.table, Left: left, Right: right, Columns: mb.columns, Where: other.where},
+	}}, nil
+}
+
+func (j *join) scanner() pairScanner {
+	n := len(j.a.columns)
+	dest := make([]any, n+len(j.b.columns))
+	return pairScanner{dest, j.a.scanner(dest[:n]), j.b.scanner(dest[n:])}
+}
+
+// pairScanner scans rows of a join into two structs each.
+type pairScanner struct {
+	dest []any
+	a, b *scanner
+}
+
+func (s pairScanner) scan(rows Rows, a, b reflect.Value) error {
+	s.a.prepare(a)
+	s.b.prepare(b)
+	if err := rows.Scan(s.dest...); err != nil {
+		return err
+	}
+	if err := s.a.finish(a); err != nil {
+		return err
+	}
+	return s.b.finish(b)
 }
 
 // Find returns the matching rows, at most ConnOptions.DefaultLimit of them
@@ -374,6 +484,7 @@ func (c *Conn) each(ctx context.Context, m *mapping, q []Query, limit int, targe
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	return s.end(func() (err error) {
 		rows, err := s.d.Select(ctx, &Select{Table: m.table, Columns: m.columns, Where: spec.where, OrderBy: spec.order, Limit: limit, Offset: spec.offset})
 		if err != nil {
@@ -461,6 +572,7 @@ func (c *Conn) Count[T Model](ctx context.Context, where ...Query) (int, error) 
 	if err != nil {
 		return 0, err
 	}
+	defer s.abandon()
 	n, err := s.d.Count(ctx, m.table, spec.where)
 	return int(n), s.end(err)
 }
@@ -561,6 +673,7 @@ func (c *Conn) insert(ctx context.Context, m *mapping, v reflect.Value, keep boo
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	rows, err := s.d.Insert(ctx, q)
 	switch {
 	case q.Returning != nil:
@@ -846,6 +959,7 @@ func (c *Conn) update(ctx context.Context, m *mapping, set Patch, where []Query,
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	found := false
 	rows, _, err := s.d.Update(ctx, &Update{Table: m.table, Set: assigns, Where: conds, One: true, Returning: m.columns})
 	err = one(rows, err, &found, func(rows Rows) error { return m.scanOne(rows, v) })
@@ -877,6 +991,7 @@ func (c *Conn) UpdateAll[T Model](ctx context.Context, set Patch, where ...Query
 	if err != nil {
 		return 0, err
 	}
+	defer s.abandon()
 	_, n, err := s.d.Update(ctx, &Update{Table: m.table, Set: assigns, Where: conds})
 	return int(n), s.end(err)
 }
@@ -899,6 +1014,7 @@ func (c *Conn) Delete[T Model](ctx context.Context, where ...Query) (int, error)
 	if err != nil {
 		return 0, err
 	}
+	defer s.abandon()
 	_, n, err := s.d.Delete(ctx, &Delete{Table: m.table, Where: conds})
 	return int(n), s.end(err)
 }
@@ -927,6 +1043,7 @@ func (c *Conn) Take[T Model](ctx context.Context, where ...Query) (*T, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer s.abandon()
 	v := new(T)
 	found := false
 	rows, _, err := s.d.Delete(ctx, &Delete{Table: m.table, Where: conds, One: true, Returning: m.columns})

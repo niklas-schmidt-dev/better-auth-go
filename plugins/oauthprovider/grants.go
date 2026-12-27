@@ -10,10 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
@@ -87,12 +86,12 @@ func (p *Plugin) marked(ctx context.Context, identifier string) (bool, error) {
 // markGrants marks grants, given as grant id to client id. It goes on after a failure and
 // returns the first one.
 func (p *Plugin) markGrants(ctx context.Context, grants map[string]string) error {
-	var group errgroup.Group
-	group.SetLimit(8)
+	var work group.Group
+	work.SetLimit(8)
 	for id, clientID := range grants {
-		group.Go(func() error { return p.mark(ctx, revokedGrant+id, clientID, p.revocationEnd()) })
+		work.Go(func() error { return p.mark(ctx, revokedGrant+id, clientID, p.revocationEnd()) })
 	}
-	return group.Wait()
+	return work.Wait()
 }
 
 // revokedJWT reports whether a JWT access token was revoked, by itself or with its

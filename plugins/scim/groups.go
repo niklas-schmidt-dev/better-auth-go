@@ -264,7 +264,7 @@ func (p *Plugin) membersOf(ctx context.Context, base string, rows []groupRow) (m
 			return nil, broken("Persisted SCIM Group membership exceeds the server limit")
 		}
 	}
-	found, err := findIn[userRow](ctx, p.db(), "id", unique(userIDs), db.Eq("connectionId", rows[0].ConnectionID))
+	found, err := findIn[userName](ctx, p.db(), "id", unique(userIDs), db.Eq("connectionId", rows[0].ConnectionID))
 	if err != nil {
 		return nil, err
 	}

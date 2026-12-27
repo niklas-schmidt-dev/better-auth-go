@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -419,6 +420,133 @@ type exclusiveRows struct {
 func (r exclusiveRows) Close() error {
 	<-r.busy
 	return r.Rows.Close()
+}
+
+// TestPanicInStatement has functions that panic while a statement of a transaction
+// runs. The transaction has to end, or the store stays locked.
+func TestPanicInStatement(t *testing.T) {
+	t.Parallel()
+	byName, on := db.Eq("name", "a"), db.On{Left: "userId", Right: "id"}
+	statements := map[string]func(ctx context.Context, e *env) error{
+		"First":     func(ctx context.Context, e *env) error { _, err := e.First[user](ctx, byName); return err },
+		"FirstJoin": func(ctx context.Context, e *env) error { _, _, err := e.FirstJoin[session, user](ctx, on); return err },
+		"FindJoin":  func(ctx context.Context, e *env) error { _, _, err := e.FindJoin[session, user](ctx, on); return err },
+		"Find":      func(ctx context.Context, e *env) error { _, err := e.Find[user](ctx); return err },
+		"All": func(ctx context.Context, e *env) error {
+			for _, err := range e.All[user](ctx) {
+				return err
+			}
+			return nil
+		},
+		"Count":  func(ctx context.Context, e *env) error { _, err := e.Count[user](ctx); return err },
+		"Insert": func(ctx context.Context, e *env) error { return e.Insert(ctx, &user{Name: "b", Email: "b"}) },
+		"Update": func(ctx context.Context, e *env) error {
+			_, err := e.Update[user](ctx, db.Patch{"name": "c"}, byName)
+			return err
+		},
+		"UpdateAll": func(ctx context.Context, e *env) error {
+			_, err := e.UpdateAll[user](ctx, db.Patch{"name": "c"}, byName)
+			return err
+		},
+		"Delete": func(ctx context.Context, e *env) error {
+			_, err := e.Delete[session](ctx, db.Eq("token", "t"))
+			return err
+		},
+		"Take": func(ctx context.Context, e *env) error { _, err := e.Take[user](ctx, byName); return err },
+	}
+	for _, place := range []string{"decode", "trace", "driver"} {
+		for name, run := range statements {
+			if place == "decode" && slices.Contains([]string{"Count", "UpdateAll", "Delete"}, name) {
+				continue // they read no rows
+			}
+			t.Run(place+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var armed atomic.Bool
+				boom := func(at string) {
+					if at == place && armed.Load() {
+						panic("boom")
+					}
+				}
+				var open atomic.Int32
+				e := connect(t, db.SchemaOptions{
+					Tables: map[string]db.TableOptions{"user": {Extra: []*db.Column{{
+						Name: "plan", Kind: db.KindString, Nullable: true, Decode: func(v any) (any, error) { boom("decode"); return v, nil },
+					}}}},
+				}, db.ConnOptions{Trace: func(ctx context.Context, op db.Operation) (context.Context, func(error)) {
+					boom("trace")
+					open.Add(1)
+					return ctx, func(error) { open.Add(-1) }
+				}})
+				u := e.addUser(t, "a")
+				if err := e.Insert(t.Context(), &session{Token: "t", UserID: u.ID, ExpiresAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+				e.driver.begin = func(ctx context.Context) (db.Tx, error) {
+					tx, err := e.driver.Driver.Begin(ctx)
+					return panickingTx{tx, func() { boom("driver") }}, err
+				}
+				done := make(chan any)
+				go func() {
+					defer func() { done <- recover() }()
+					_ = e.InTx(t.Context(), func(ctx context.Context) error {
+						if err := e.Insert(ctx, &user{Name: "lost", Email: "lost"}); err != nil {
+							t.Error(err)
+						}
+						armed.Store(true)
+						err := run(ctx, e)
+						t.Errorf("no panic, but %v", err)
+						return nil
+					})
+				}()
+				select {
+				case v := <-done:
+					if v != "boom" {
+						t.Errorf("recovered %v", v)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("the transaction does not end")
+				}
+				armed.Store(false)
+				if n, err := e.Count[user](t.Context()); n != 1 || err != nil {
+					t.Errorf("%d rows, %v", n, err)
+				}
+				if n := open.Load(); n != 0 {
+					t.Errorf("%d statements were not finished", n)
+				}
+			})
+		}
+	}
+}
+
+// panickingTx calls a function before every statement.
+type panickingTx struct {
+	db.Tx
+	before func()
+}
+
+func (x panickingTx) Select(ctx context.Context, q *db.Select) (db.Rows, error) {
+	x.before()
+	return x.Tx.Select(ctx, q)
+}
+
+func (x panickingTx) Count(ctx context.Context, table *db.Table, where []db.Cond) (int64, error) {
+	x.before()
+	return x.Tx.Count(ctx, table, where)
+}
+
+func (x panickingTx) Insert(ctx context.Context, q *db.Insert) (db.Rows, error) {
+	x.before()
+	return x.Tx.Insert(ctx, q)
+}
+
+func (x panickingTx) Update(ctx context.Context, q *db.Update) (db.Rows, int64, error) {
+	x.before()
+	return x.Tx.Update(ctx, q)
+}
+
+func (x panickingTx) Delete(ctx context.Context, q *db.Delete) (db.Rows, int64, error) {
+	x.before()
+	return x.Tx.Delete(ctx, q)
 }
 
 func TestCanRollBack(t *testing.T) {

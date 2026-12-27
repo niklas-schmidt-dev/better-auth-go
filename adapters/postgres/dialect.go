@@ -22,6 +22,8 @@ func (dialect) Syntax() sqldb.Syntax {
 		Param:            func(b []byte, n int) []byte { return strconv.AppendInt(append(b, '$'), int64(n), 10) },
 		Returning:        sqldb.ReturningClause,
 		ArrayIn:          true,
+		MaxArgs:          65535, // only matters for lists that ignore case
+		JSONRows:         func(param string, _ []any) string { return "json_array_elements_text(" + param + "::json)" },
 		ILike:            true,
 		ForUpdate:        " FOR UPDATE",
 		EmptyInsert:      " DEFAULT VALUES",

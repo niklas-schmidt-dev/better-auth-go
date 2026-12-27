@@ -64,7 +64,7 @@ func (a *Auth) CORS(next http.Handler) http.Handler {
 func (a *Auth) trustsOrigin(r *http.Request, origin string) bool {
 	ctx := r.Context()
 	if len(a.originFuncs) > 0 {
-		state := &Request{auth: a, baseURL: a.staticBaseURL}
+		state := &Request{auth: a, baseURL: a.foreignBaseURL(r)}
 		state.setHTTP(r)
 		state.Path = routePath(requestPath(r.URL), a.config.BasePath)
 		ctx = context.WithValue(ctx, requestKey{}, state)

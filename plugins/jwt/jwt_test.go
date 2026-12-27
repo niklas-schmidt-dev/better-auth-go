@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -265,6 +268,73 @@ func TestClaims(t *testing.T) {
 	}
 	if _, err := p.Verify[sessionClaims](t.Context(), got, jose.Expect{Audiences: []string{"other"}}); err == nil {
 		t.Error("another audience was accepted")
+	}
+}
+
+// TestClaimsAreCopied covers callbacks that return the same map each time, or none.
+func TestClaimsAreCopied(t *testing.T) {
+	t.Parallel()
+	shared := map[string]any{"role": "admin", "iat": 1000, "n": 5}
+	for name, own := range map[string]map[string]any{"shared": shared, "nil": nil} {
+		_, srv := start(t, jwt.Config{Claims: func(context.Context, *betterauth.SessionUser) (map[string]any, error) { return own, nil }})
+		before := maps.Clone(own)
+		got := token(t, srv.SignIn(t))
+		if !maps.Equal(own, before) {
+			t.Errorf("%s: the map of the application is changed: %v", name, own)
+		}
+		v, err := jose.DecodeUnverified[map[string]any](got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := v.Claims
+		if c["sub"] == nil || c["iss"] != origin || c["exp"].(float64)-c["iat"].(float64) != 15*60 {
+			t.Errorf("%s: claims %v", name, c)
+		}
+		if own != nil && (c["role"] != "admin" || c["n"] != 5.0 || c["iat"] != 1000.0) {
+			t.Errorf("%s: claims %v", name, c)
+		}
+	}
+}
+
+// TestDynamicBaseURL makes sure that tokens name the host of their request.
+func TestDynamicBaseURL(t *testing.T) {
+	t.Parallel()
+	_, srv := start(t, jwt.Config{}, func(c *betterauth.Config) {
+		c.BaseURL, c.DynamicBaseURL = "", &betterauth.DynamicBaseURLConfig{AllowedHosts: []string{"a.example.com", "b.example.com"}, Protocol: betterauth.HTTPS}
+	})
+	cookies := srv.SignIn(t).Header().Get("Cookie")
+	for _, host := range []string{"a.example.com", "b.example.com", "a.example.com"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/api/auth/token", nil)
+		req.Header.Set("Cookie", cookies)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		var res jwt.TokenResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || w.Code != 200 {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		v, err := jose.DecodeUnverified[map[string]any](res.Token)
+		if err != nil || v.Claims["iss"] != "https://"+host || v.Claims["aud"] != "https://"+host {
+			t.Errorf("%s: claims %v, %v", host, v, err)
+		}
+	}
+}
+
+// TestSessionTokenAllocations guards the way from a user to a token, which has the
+// claims in JSON once and not twice.
+func TestSessionTokenAllocations(t *testing.T) {
+	p, srv := start(t, jwt.Config{})
+	u, err := srv.Users.ByEmail(t.Context(), betterauthtest.TestUser().Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &betterauth.SessionUser{User: *u}
+	n := testing.AllocsPerRun(20, func() {
+		if _, err := p.SessionToken(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if n > 100 {
+		t.Errorf("%v allocations", n)
 	}
 }
 

@@ -1,6 +1,7 @@
 package netx_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -172,7 +175,11 @@ func TestPublicTransportOthers(t *testing.T) {
 			if _, err := fetch(t, tr, "http://internal.example.com/"); err == nil || sent() != "a.example.com" {
 				t.Errorf("error %v, sent to %q", err, sent())
 			}
-			if _, err := fetch(t, tr, "http://unknown.example.com/"); err != nil || sent() != "unknown.example.com" {
+			want, refused := "unknown.example.com", false
+			if _, ok := base.(*http.Transport); !ok { // nobody knows where it connects to
+				want, refused = "a.example.com", true
+			}
+			if _, err := fetch(t, tr, "http://unknown.example.com/"); errors.Is(err, netx.ErrUnresolved) != refused || (err != nil) != refused || sent() != want {
 				t.Errorf("error %v, sent to %q", err, sent())
 			}
 		})
@@ -301,4 +308,40 @@ func TestPublicTransportCanceled(t *testing.T) {
 			t.Errorf("error %v", err)
 		}
 	})
+}
+
+// TestPublicTransportStopsDialing makes sure that no further address is tried for a
+// request that has ended.
+func TestPublicTransportStopsDialing(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]error{"attempts end with the request": nil, "attempts fail for another reason": syscall.ECONNREFUSED} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dialed atomic.Int32
+				tr := &netx.PublicTransport{
+					Lookup: names(map[string]string{"a.example.com": "93.184.216.1 93.184.216.2 93.184.216.3 93.184.216.4"}),
+					Base: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+						dialed.Add(1)
+						<-ctx.Done()
+						return nil, cmp.Or(refusal, ctx.Err())
+					}},
+				}
+				// Long enough for the first address and the second one next to it.
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://a.example.com/", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tr.RoundTrip(req); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("error %v", err)
+				}
+				time.Sleep(time.Minute)
+				if n := dialed.Load(); n != 2 {
+					t.Errorf("%d connections", n)
+				}
+			})
+		})
+	}
 }

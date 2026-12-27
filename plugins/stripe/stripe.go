@@ -66,6 +66,18 @@ type Config struct {
 	// plugin has handled it. An error makes Stripe send the event again. That can
 	// also happen without an error, so it may run more than once for one Event.ID.
 	OnEvent func(ctx context.Context, e *stripeapi.Event) error
+	// RetryFailedEvents makes Stripe send an event again if it could not be stored, for
+	// example while the database was not reachable. The webhook answers it with an error,
+	// and OnEvent does not run before a later attempt succeeds. By default the failure is
+	// only logged, and the stored subscription stays as it is until its next event.
+	//
+	// Stripe repeats an event for up to three days. For one that is more than a minute old
+	// the plugin stores the current state of the subscription, which it asks Stripe for,
+	// and not the one in the event. If Stripe does not answer that is a failure, too. The
+	// functions of Subscriptions run when the state is stored, so OnUpdate can also run
+	// for an event that has changed nothing. Neither their errors nor events that cannot be
+	// read cause a repetition.
+	RetryFailedEvents bool
 
 	Tables Tables
 }
@@ -280,7 +292,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	}})
 	reg.Endpoints(&p.API)
 	if c.Subscriptions.Enabled {
-		reg.Tables(db.TableOf[Subscription]())
+		subscriptions := db.TableOf[Subscription]()
+		subscriptions.Indexes = slices.Concat(lookup("referenceId"), lookup("stripeSubscriptionId"), lookup(customerColumn))
+		reg.Tables(subscriptions)
 		reg.TableOptions("subscription", c.Tables.Subscription)
 		reg.OnInit(func(context.Context) (err error) {
 			p.columns, err = p.Auth().DB().ExtraColumns[Subscription]()
@@ -302,8 +316,15 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 }
 
 func customerIDs(table, name string) *db.Table {
-	return &db.Table{Key: table, Columns: []*db.Column{{Name: customerColumn, DBName: name, Kind: db.KindString, Nullable: true, ReadOnly: true}}}
+	return &db.Table{
+		Key:     table,
+		Columns: []*db.Column{{Name: customerColumn, DBName: name, Kind: db.KindString, Nullable: true, ReadOnly: true}},
+		Indexes: lookup(customerColumn),
+	}
 }
+
+// lookup returns the index for a column by which events or requests find their row.
+func lookup(column string) []db.Index { return []db.Index{{Columns: []string{column}, Advisory: true}} }
 
 func (s *Subscriptions) check() error {
 	if !s.Enabled {

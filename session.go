@@ -256,6 +256,7 @@ func (a *Auth) newRequest(req *http.Request) (context.Context, *Request, error) 
 	}
 	ctx := context.WithValue(req.Context(), requestKey{}, r)
 	if len(a.before) == 0 {
+		r.baseURL = a.foreignBaseURL(req) // the domain of cookies depends on it
 		return ctx, r, nil
 	}
 	if err := a.resolve(ctx, r); err != nil {

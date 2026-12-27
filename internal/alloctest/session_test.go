@@ -15,14 +15,21 @@ import (
 // limits leave room for about a tenth more. Raise one if a feature is worth it.
 func TestSessionAllocations(t *testing.T) {
 	quiet := func(c *betterauth.Config) { c.Logger = slog.New(slog.DiscardHandler) }
+	cache := func(strategy betterauth.CacheStrategy) func(t *testing.T) *betterauthtest.Instance {
+		return func(t *testing.T) *betterauthtest.Instance {
+			return betterauthtest.New(t, quiet, func(c *betterauth.Config) {
+				c.Session.CookieCache = betterauth.CookieCacheConfig{Enabled: true, Strategy: strategy}
+			})
+		}
+	}
 	for _, tt := range []struct {
 		name  string
 		limit float64
 		srv   func(t *testing.T) *betterauthtest.Instance
 	}{
-		{"cookie cache", 14, func(t *testing.T) *betterauthtest.Instance {
-			return betterauthtest.New(t, quiet, func(c *betterauth.Config) { c.Session.CookieCache.Enabled = true })
-		}},
+		{"cookie cache", 14, cache(betterauth.CacheCompact)},
+		{"cookie cache, JWT", 19, cache(betterauth.CacheJWT)},
+		{"cookie cache, JWE", 29, cache(betterauth.CacheJWE)},
 		{"memory", 28, func(t *testing.T) *betterauthtest.Instance {
 			return betterauthtest.Options{Database: "memory"}.New(t, quiet)
 		}},

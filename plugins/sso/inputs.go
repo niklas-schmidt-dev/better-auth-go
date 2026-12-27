@@ -250,7 +250,8 @@ type SignInInput struct {
 	Scopes           []string                       `json:"scopes" check:"optional" doc:"Scopes to request from the provider."`
 	LoginHint        string                         `json:"loginHint" check:"optional" doc:"Login hint to send to the identity provider (e.g., email or identifier). If supported, sent as 'login_hint'."`
 	AdditionalParams betterauth.AuthorizationParams `json:"additionalParams" check:"optional" doc:"Extra query parameters to append to the OIDC provider authorization URL. RFC 6749 reserved keys (state, client_id, redirect_uri, response_type, code_challenge, code_challenge_method, scope) are rejected. Not supported for SAML providers."`
-	// RequestSignUp allows new users with Config.DisableImplicitSignUp.
+	// RequestSignUp allows new users with Config.DisableImplicitSignUp, unless the
+	// provider uses SAML.
 	RequestSignUp bool `json:"requestSignUp" check:"optional" doc:"Explicitly request sign-up. Useful when disableImplicitSignUp is true for this provider."`
 	// ProviderType is for a provider that has both protocols.
 	ProviderType Protocol `json:"providerType" check:"oneof=oidc saml,optional" doc:"The provider protocol to sign in with."`

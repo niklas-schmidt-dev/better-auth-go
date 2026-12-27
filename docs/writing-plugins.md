@@ -133,8 +133,10 @@ entries, err := p.Auth().DB().Find[Entry](ctx, db.Eq("userId", id), db.OrderByDe
   which is what single-use tokens need.
 - To read only some columns, use a second struct with the same `TableKey`, those
   fields and ``_ struct{} `db:",partial"` ``.
-- `FirstJoin` loads a pair of rows. For lists, load the related rows with one more
-  `Find` and `db.In`.
+- `FirstJoin` loads a pair of rows and `FindJoin` a list of them, leaving out rows
+  without a counterpart. Where those count, load the related rows with one more `Find`
+  and `db.In`. Conditions belong to the first model. MongoDB looks up the second row of
+  every first one that matches them, so do not join to search by the second.
 - `InTx` runs a function in a transaction. Use the context it passes to you. Mail
   and other effects outside the database belong in `auth.AfterCommit`.
 

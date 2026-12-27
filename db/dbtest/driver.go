@@ -95,6 +95,8 @@ func TestDriver(t *testing.T, open func(t *testing.T, schema db.Schema, ids db.I
 			{"Fold", testFold},
 			{"LikeEscaping", testLikeEscaping},
 			{"In", testIn},
+			{"LongIn", testLongIn},
+			{"LongIDs", testLongIDs},
 			{"Groups", testGroups},
 			{"OrderLimitOffset", testOrderLimitOffset},
 			{"EarlyClose", testEarlyClose},
@@ -771,6 +773,69 @@ func testIn(t *testing.T, s *suite) {
 	} {
 		if got := s.labels(t, tt.cond); got != tt.want {
 			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// longList returns a list with more values than SQL Server accepts arguments. It
+// ends with last.
+func longList(filler func(i int) any, last ...any) []any {
+	const n = 2500
+	list := make([]any, n, n+len(last))
+	for i := range list {
+		list[i] = filler(i)
+	}
+	return append(list, last...)
+}
+
+func testLongIn(t *testing.T, s *suite) {
+	s.insert(t, s.d, itemTable, row{"label": "a", "note": "Wanted", "count": int64(-1), "score": 0.5, "seenAt": base})
+	s.insert(t, s.d, itemTable, row{"label": "b", "note": "Größe", "count": int64(-2), "score": 1.5, "seenAt": base.Add(time.Minute)})
+	text := func(i int) any { return fmt.Sprintf("filler \"%d\" \\ '", i) }
+	number := func(i int) any { return int64(i) }
+	fraction := func(i int) any { return float64(i) + 0.25 }
+	moment := func(i int) any { return base.Add(-time.Duration(i+1) * time.Hour) }
+	notes := s.itemCond("note", db.OpIn, longList(text, "Wanted"))
+	counts := s.itemCond("count", db.OpIn, longList(number, int64(-2)))
+	for _, tt := range []struct {
+		name string
+		cond db.Cond
+		want string
+	}{
+		{"strings", notes, "a"},
+		{"other characters", s.itemCond("note", db.OpIn, longList(text, "Größe")), "b"},
+		{"folded", fold(s.itemCond("note", db.OpIn, longList(text, "WANTED"))), "a"},
+		{"not in", s.itemCond("note", db.OpNotIn, longList(text, "Wanted")), "b"},
+		{"ints", counts, "b"},
+		{"floats", s.itemCond("score", db.OpIn, longList(fraction, 0.5)), "a"},
+		{"times", s.itemCond("seenAt", db.OpIn, longList(moment, base.Add(time.Minute))), "b"},
+		{"nothing", s.itemCond("note", db.OpIn, longList(text)), ""},
+		{"two lists", anyOf(notes, counts), "a b"},
+	} {
+		if got := s.labels(t, tt.cond); got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	if _, n, err := remove(t.Context(), s.d, &db.Delete{Table: s.item, Where: s.where(s.item, notes)}); err != nil || n != 1 {
+		t.Errorf("delete = %d, %v, want 1 row", n, err)
+	}
+}
+
+func testLongIDs(t *testing.T, s *suite) {
+	wanted := s.insert(t, s.d, itemTable, row{"label": "a"})
+	s.insert(t, s.d, itemTable, row{"label": "b"})
+	missing := func(i int) any {
+		switch {
+		case s.ids.Serial():
+			return int64(1<<30 + i)
+		case s.ids.UUID():
+			return uuid.NewV4().String()
+		}
+		return newID()
+	}
+	for op, want := range map[db.Op]string{db.OpIn: "a", db.OpNotIn: "b"} {
+		if got := s.labels(t, s.itemCond("id", op, longList(missing, wanted))); got != want {
+			t.Errorf("op %d: got %q, want %q", op, got, want)
 		}
 	}
 }
@@ -1529,6 +1594,7 @@ func testWholeTable(t *testing.T, s *suite) {
 }
 
 func testSerialIDs(t *testing.T, s *suite) {
+	t.Run("LongIDs", func(t *testing.T) { testLongIDs(t, s.scoped(t)) })
 	first := s.insert(t, s.d, ownerTable, row{"name": "first"}).(int64)
 	second := s.insert(t, s.d, ownerTable, row{"name": "second"}).(int64)
 	if first <= 0 || second <= first {
@@ -1562,6 +1628,7 @@ func testSerialIDs(t *testing.T, s *suite) {
 }
 
 func testUUIDs(t *testing.T, s *suite) {
+	t.Run("LongIDs", func(t *testing.T) { testLongIDs(t, s.scoped(t)) })
 	owner := s.insert(t, s.d, ownerTable, row{"name": "ada"}).(string)
 	if _, err := uuid.Parse(owner); err != nil || len(owner) != 36 || owner != strings.ToLower(owner) {
 		t.Errorf("returned id %q is not a canonical UUID", owner)

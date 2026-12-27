@@ -6,8 +6,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
 
@@ -57,18 +57,22 @@ func githubProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.Pr
 		raw    claims
 		emails []address
 		err    error
-		wg     sync.WaitGroup
+		work   group.Group
 	)
-	wg.Go(func() { err = load(p.endpoints.UserInfoURL, &raw) })
-	wg.Go(func() {
+	work.Go(func() error { err = load(p.endpoints.UserInfoURL, &raw); return nil })
+	work.Go(func() error {
 		// Without the scope user:email only the public address is available.
 		if endpoint := githubEmails(p.endpoints.UserInfoURL); endpoint == "" || load(endpoint, &emails) != nil {
 			emails = nil
 		}
+		return nil
 	})
-	wg.Wait()
+	_ = work.Wait()
 	if err != nil {
 		return nil, err
+	}
+	if raw == nil {
+		return nil, noProfile(errNoUser)
 	}
 
 	if raw.str("email") == "" && len(emails) > 0 {

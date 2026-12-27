@@ -144,7 +144,15 @@ func TestSignIn(t *testing.T) {
 	var got siwe.SignedMessage
 	cfg := config()
 	cfg.VerifyMessage = func(_ context.Context, m siwe.SignedMessage) (bool, error) { got = m; return true, nil }
-	srv := newServer(t, cfg)
+	asked := 0
+	srv := newServer(t, cfg, func(c *betterauth.Config) {
+		c.User.Validate = func(ctx context.Context, src betterauth.Provisioning) error {
+			if asked++; src.Action == betterauth.ActionCreateUser && db.InTransaction(ctx) {
+				t.Error("the function keeps a transaction open")
+			}
+			return nil
+		}
+	})
 	c := srv.Client()
 	nonce := newNonce(t, c)
 	message := text(nonce, "address="+strings.ToLower(wallet))
@@ -154,6 +162,9 @@ func TestSignIn(t *testing.T) {
 	}
 	if got.Message != message || got.Signature != "0xabc" || got.Address != wallet || got.ChainID != 1 || got.CACAO.Payload.Nonce != nonce {
 		t.Errorf("VerifyMessage got %+v", got)
+	}
+	if asked != 1 {
+		t.Errorf("asked %d times", asked)
 	}
 	u := current(t, c)
 	if u.ID != res.User.ID || u.Email != placeholder || u.EmailVerified || u.Name != wallet || u.Image == nil || *u.Image != "" {

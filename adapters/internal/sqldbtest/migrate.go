@@ -158,6 +158,7 @@ func TestMigrations(t *testing.T, dialect string, open func(t *testing.T) Databa
 		"CompoundIndex":   m.compoundIndex,
 		"IndexConflicts":  m.indexConflicts,
 		"UnboundedIndex":  m.unboundedIndex,
+		"AdvisoryIndex":   m.advisoryIndex,
 		"References":      m.references,
 		"SharedTable":     m.sharedTable,
 		"Unmanaged":       m.unmanaged,
@@ -519,6 +520,54 @@ func (m migrations) unboundedIndex(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "index key limit") {
 			t.Errorf("got %v", err)
 		}
+	}
+}
+
+// advisoryIndex has an index that only makes queries faster. It is created where
+// that needs no other column type, and never keeps a migration from running.
+func (m migrations) advisoryIndex(t *testing.T) {
+	plain := directory("", false)
+	plain[0].Indexes = nil
+	s := directory("directory_lookup", false)
+	s[0].Indexes[0].Columns, s[0].Indexes[0].Advisory = []string{"externalId"}, true
+	want := []string{m.sql(`create index "directory_lookup" on "directory_user" ("external_id")`)}
+	bounded := m.dialect == "mysql" || m.dialect == "mssql"
+	if bounded {
+		want = nil
+	}
+	d := m.open(t)
+	d.tables(t, plain)
+	p := d.mustPlan(t, s, db.RandomIDs)
+	if !slices.Equal(p.Statements, want) {
+		t.Errorf("statements %q, want %q", p.Statements, want)
+	}
+	p.apply(t)
+	d.settled(t, s, db.RandomIDs)
+
+	// The columns of a new table keep their types.
+	statements := func(s db.Schema) []string { return m.open(t).mustPlan(t, s, db.RandomIDs).Statements }
+	if got := statements(s); !slices.Equal(got, append(statements(plain), want...)) {
+		t.Errorf("a new table: %q", got)
+	}
+	if bounded {
+		return
+	}
+	for what, index := range map[string]string{
+		"another name":       `CREATE INDEX "mine" ON "directory_user" ("external_id", "connection_id")`,
+		"another definition": `CREATE INDEX "directory_lookup" ON "directory_user" ("connection_id")`,
+	} {
+		d := m.open(t)
+		d.tables(t, plain)
+		d.exec(t, index)
+		if p := d.mustPlan(t, s, db.RandomIDs); len(p.Statements) > 0 {
+			t.Errorf("an index with %s: %q", what, p.Statements)
+		}
+	}
+	partial := m.open(t)
+	partial.tables(t, plain)
+	partial.exec(t, `CREATE INDEX "mine" ON "directory_user" ("external_id") WHERE "external_id" = 'x'`)
+	if p := partial.mustPlan(t, s, db.RandomIDs); !slices.Equal(p.Statements, want) {
+		t.Errorf("a partial index: %q", p.Statements)
 	}
 }
 

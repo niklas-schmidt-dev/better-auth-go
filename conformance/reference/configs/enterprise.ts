@@ -106,6 +106,9 @@ export const enterprise: Record<string, Configure> = {
 	),
 	"sso-domain": withPlugins(() => [sso({ domainVerification: { enabled: true, tokenPrefix: "conformance" }, redirectURI: "/sso/callback", disableImplicitSignUp: true } as any)], () => ({ trustedOrigins: idpOrigins })),
 	"sso-saml": withPlugins((env) => [sso({ saml: { enableSingleLogout: true, allowIdpInitiated: true, idpInitiatedCallbackUrl: "/from-idp" }, provisionUser: async ({ user }: any) => env.send("sso-provision", { email: user.email }) } as any)], () => ({ trustedOrigins: idpOrigins })),
+	"sso-saml-closed": withPlugins(() => [sso({ disableImplicitSignUp: true } as any)], () => ({ trustedOrigins: idpOrigins })),
+	"sso-saml-trusted": withPlugins(() => [sso({ trustEmailVerified: true } as any)], () => ({ trustedOrigins: idpOrigins })),
+	"sso-saml-domain": withPlugins(() => [sso({ domainVerification: { enabled: true, tokenPrefix: "conformance" } } as any)], () => ({ trustedOrigins: idpOrigins })),
 	"sso-saml-strict": withPlugins(() => [sso({ saml: { requireTimestamps: true, clockSkew: 1000 } } as any)], () => ({ trustedOrigins: idpOrigins })),
 
 	scim: withPlugins((env) => [

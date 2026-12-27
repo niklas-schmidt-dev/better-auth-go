@@ -3,7 +3,9 @@ package social
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"errors"
 	"maps"
 	"net/http"
@@ -704,5 +706,34 @@ func TestGoogleHostedDomain(t *testing.T) {
 		if (err == nil) != tt.want {
 			t.Errorf("profile with domain %q and claim %q: %v", tt.domain, tt.claim, err)
 		}
+	}
+}
+
+// TestNoObject answers every request for a profile, and the claims of the ID token,
+// with JSON that is no object with a user.
+func TestNoObject(t *testing.T) {
+	t.Parallel()
+	bodies := []string{`null`, `[]`, `[null]`, `"text"`, `1`, `true`, `{}`, `{"data":null}`, `{"data":[]}`, `{"data":[null]}`, `{"user":"text"}`}
+	for name, build := range testProviders {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, body := range bodies {
+				tr := &transport{responses: []recordedResponse{
+					{URL: "https://api.github.com/user/emails", Body: []any{map[string]any{"email": "a@example.com", "primary": true, "verified": true}}},
+					{URL: "https://graph.facebook.com/debug_token", Body: map[string]any{"data": map[string]any{"is_valid": true, "user_id": "1", "app_id": "client"}}},
+					{Body: jsontext.Value(body)},
+				}}
+				p := build(withTransport(tr))
+				payload := base64.RawURLEncoding.EncodeToString([]byte(body))
+				for _, tokens := range []*oauth.Tokens{
+					{AccessToken: "token", Raw: map[string]any{"openid": "1"}},
+					{AccessToken: "token", IDToken: "eyJhbGciOiJSUzI1NiJ9." + payload + ".c2ln", Raw: map[string]any{"openid": "1"}},
+				} {
+					if profile, err := p.Profile(t.Context(), tokens, oauth.ProfileHint{}); !errors.Is(err, oauth.ErrNoProfile) {
+						t.Errorf("%s: %+v, %v", body, profile, err)
+					}
+				}
+			}
+		})
 	}
 }

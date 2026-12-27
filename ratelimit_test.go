@@ -61,7 +61,7 @@ func TestRateLimitRules(t *testing.T) {
 	t.Parallel()
 	srv := pipeNoUser.New(t, limitPlugin, limitOn, func(c *betterauth.Config) {
 		c.RateLimit.Rules = map[string]betterauth.RateLimitRule{
-			"/ok": {Max: -1}, "/list-*": {Window: time.Minute, Max: 1}, "/list-b": {Max: 2}, "/plugin/b": {Max: 4},
+			"/ok": {Max: -1}, "/list-*": {Window: time.Minute, Max: 1}, "/list-b": {Max: 2}, "/plugin/b": {Max: 4}, "/below/**": {Max: 2},
 			"/sign-up/*": {Func: func(ctx context.Context, current betterauth.RateLimitRule) (betterauth.RateLimitRule, error) {
 				r, ok := betterauth.RequestFrom(ctx)
 				if !ok || r.HTTP == nil || current.Max != 3 || current.Window != 10*time.Second {
@@ -80,6 +80,7 @@ func TestRateLimitRules(t *testing.T) {
 		"/forget-password/x": 3, "/email-otp/send-verification-otp": 3, "/email-otp/request-password-reset": 3, // built in
 		"/plugin/a": 2,                                                         // the first matching rule of the plugin
 		"/plugin/b": 4, "/list-a": 1, "/list-b": 2, "/ok": 40, "/sign-up/x": 4, // configured
+		"/below": 2, "/below/x/y": 2, "/below-not": 5,
 	} {
 		if got := limitAllowed(t, srv, path); got != want {
 			t.Errorf("%s: %d requests allowed, want %d", path, got, want)
@@ -267,6 +268,7 @@ func TestRateLimitKeys(t *testing.T) {
 		{"unknown", "", "", nil, "no-trusted-ip|/ok"},
 		{"chain that nobody vouches for", "203.0.113.9, 10.0.0.5", "", nil, "no-trusted-ip|/ok"},
 		{"chain with trusted proxies", "203.0.113.9, 198.51.100.10, 10.0.0.5", "", proxies, "198.51.100.10|/ok"},
+		{"trusted proxies, header of anybody else", "198.51.100.10", "192.0.2.1:99", proxies, "192.0.2.1|/ok"},
 		{"other header", "203.0.113.9", "192.0.2.1:99", func(c *betterauth.Config) { c.Advanced.ClientIP.Headers = []string{"X-Real-Ip"} }, "192.0.2.1|/ok"},
 		{"development", "", "", func(c *betterauth.Config) { c.Advanced.Development = true }, "127.0.0.1|/ok"},
 		{"not tracked", "198.51.100.10", "192.0.2.1:99", func(c *betterauth.Config) { c.Advanced.ClientIP.Disabled = true }, ""},
@@ -368,6 +370,46 @@ func TestRateLimitPruning(t *testing.T) {
 			}
 			if want := map[string]int64{"192.0.2.1|/ok": 1, "1.1.1.1|/active": 5}; !maps.Equal(left, want) {
 				t.Errorf("rows %v, want %v", left, want)
+			}
+		})
+	}
+}
+
+// Pruning reads the whole table, so not every new window may do it.
+func TestRateLimitPruningInterval(t *testing.T) {
+	t.Parallel()
+	srv := betterauthtest.Options{DisableTestUser: true}.New(t, limitOn, func(c *betterauth.Config) { c.RateLimit.Storage = betterauth.RateLimitDatabase })
+	for i := range 3 {
+		old := time.Now().Add(-time.Hour).UnixMilli()
+		if err := srv.DB().Insert(t.Context(), &limitRow{Key: fmt.Sprint("old", i), Count: 5, LastRequest: old}); err != nil {
+			t.Fatal(err)
+		}
+		// Rows for invented paths begin a window as well.
+		srv.Client().Get(t, fmt.Sprint("/invented/", i)).Want(t, 404)
+	}
+	rows, err := srv.DB().Find[limitRow](t.Context(), db.Lt("lastRequest", time.Now().Add(-time.Minute).UnixMilli()))
+	if err != nil || len(rows) != 2 {
+		t.Errorf("%d old rows are left, want 2: %v", len(rows), err)
+	}
+}
+
+// The column for the key is short on some databases.
+func TestRateLimitLongPath(t *testing.T) {
+	t.Parallel()
+	for name, storage := range map[string]betterauth.RateLimitStorage{"database": betterauth.RateLimitDatabase, "secondary": betterauth.RateLimitSecondary} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := betterauthtest.Options{DisableTestUser: true}.New(t, limitOn, func(c *betterauth.Config) {
+				c.RateLimit.Storage, c.SecondaryStorage = storage, db.NewMemoryKV()
+			})
+			for _, n := range []int{200, 240, 250, 260, 100_000} {
+				path := "/" + strings.Repeat("x", n)
+				if got := limitAllowed(t, srv, path); got != 5 {
+					t.Errorf("%d requests allowed for a path of %d bytes", got, n)
+				}
+				if got := limitAllowed(t, srv, path+"y"); got != 5 {
+					t.Errorf("%d requests allowed for another path of %d bytes", got, n+1)
+				}
 			}
 		})
 	}

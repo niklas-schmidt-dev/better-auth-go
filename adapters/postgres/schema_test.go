@@ -275,6 +275,22 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+// TestLongFoldedList has more values than a statement may have arguments. Only a list
+// that ignores case has one for each.
+func TestLongFoldedList(t *testing.T) {
+	t.Parallel()
+	table := userTable()
+	d := sqldbtest.Open(t, postgres.New(newPool(t), postgres.Options{}), db.Schema{table}, db.RandomIDs)
+	insertUser(t, d, table, "Wanted")
+	list := slices.Repeat([]any{`a "filler"`}, 66_000)
+	for want, last := range []string{"other", "WANTED"} {
+		in := db.Cond{Column: table.Column("id"), Op: db.OpIn, Value: append(list, last), Fold: true}
+		if n, err := d.Count(t.Context(), table, []db.Cond{in}); err != nil || n != int64(want) {
+			t.Errorf("%s: %d, %v", last, n, err)
+		}
+	}
+}
+
 // TestJSONFilters keeps each value of a list on a JSON column.
 func TestJSONFilters(t *testing.T) {
 	t.Parallel()

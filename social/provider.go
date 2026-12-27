@@ -361,11 +361,13 @@ func checkSubject(subject string) error {
 	return nil
 }
 
+var errNoUser = errors.New("the response contains no user")
+
 func noProfile(err error) error { return fmt.Errorf("%w: %w", oauth.ErrNoProfile, err) }
 
 // fetch sends a request for profile data and decodes the response into out.
 // These requests follow redirects, since some providers move users to a
-// regional host.
+// regional host. The access token stays on the origin, see [oauth.Fetcher].
 func (p *provider) fetch(req *http.Request, out any) error {
 	f := oauth.Fetcher{Client: p.cfg.HTTPClient, FollowRedirects: true}
 	if err := f.JSON(req, out); err != nil {
@@ -441,9 +443,12 @@ func (p *provider) mapResponse(req *http.Request, mapping func(claims) *oauth.Pr
 	if err := p.fetch(req, &raw); err != nil {
 		return nil, err
 	}
+	if raw == nil { // JSON null
+		return nil, noProfile(errNoUser)
+	}
 	profile := mapping(raw)
 	if profile == nil {
-		return nil, noProfile(errors.New("the response contains no user"))
+		return nil, noProfile(errNoUser)
 	}
 	if profile.Raw == nil {
 		profile.Raw = raw

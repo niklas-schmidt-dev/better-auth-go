@@ -45,6 +45,11 @@ func init() {
 			},
 		}
 	}))
+	register("sso-saml-closed", one(func(*Environment) sso.Config { return sso.Config{DisableImplicitSignUp: true} }))
+	register("sso-saml-trusted", one(func(*Environment) sso.Config { return sso.Config{TrustEmailVerified: true} }))
+	register("sso-saml-domain", one(func(env *Environment) sso.Config {
+		return sso.Config{DomainVerification: sso.DomainVerification{Enabled: true, TokenPrefix: "conformance", LookupTXT: env.LookupTXT}}
+	}))
 	register("sso-saml-strict", one(func(*Environment) sso.Config {
 		return sso.Config{SAML: sso.SAMLOptions{RequireTimestamps: true, Leeway: time.Second}}
 	}))

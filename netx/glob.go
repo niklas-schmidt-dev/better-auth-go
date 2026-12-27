@@ -7,8 +7,10 @@ import (
 
 // Glob is a compiled path or host pattern. A star matches any run of characters
 // except slashes, a question mark one of them, and ** as a whole segment any
-// number of segments. A backslash escapes the next character. A slash matches
-// one or more slashes or backslashes, and trailing ones are optional.
+// number of segments. "/**" at the end matches a path itself and everything below
+// it: "/a/**" matches "/a" and "/a/b/c", but not "/ab". A backslash escapes the
+// next character. A slash matches one or more slashes or backslashes, and
+// trailing ones are optional.
 type Glob struct{ re *regexp.Regexp }
 
 // ParseGlob compiles a pattern. Every text is a valid pattern.
@@ -17,10 +19,12 @@ func ParseGlob(pattern string) *Glob {
 		char     = `[^/\\]`
 		required = `[/\\]+`
 		optional = `[/\\]*`
+		below    = `(?:[/\\](?s:.)*)?`
 	)
 	segments := strings.Split(strings.ToValidUTF8(pattern, "\ufffd"), "/")
 	var b strings.Builder
 	b.WriteString(`\A(?:`)
+	separated := true // the segment follows a slash or nothing
 	for i, segment := range segments {
 		if segment == "" && i > 0 {
 			continue
@@ -33,11 +37,15 @@ func ParseGlob(pattern string) *Glob {
 			}
 		}
 		if segment == "**" {
-			if separator != "" {
+			switch {
+			case separator == optional && !separated:
+				b.WriteString(below)
+			case separator != "":
 				if i > 0 {
 					b.WriteString(separator)
 				}
 				b.WriteString("(?:" + char + "*" + separator + ")*")
+				separated = true
 			}
 			continue
 		}
@@ -58,6 +66,7 @@ func ParseGlob(pattern string) *Glob {
 			}
 		}
 		b.WriteString(separator)
+		separated = separator != ""
 	}
 	b.WriteString(`)\z`)
 	return &Glob{regexp.MustCompile(b.String())}

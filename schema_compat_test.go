@@ -187,7 +187,7 @@ func TestCustomNames(t *testing.T) {
 		t.Errorf("%d accounts, %v", n, err)
 	}
 	account := srv.Schema().Table("account")
-	if account.Column("providerId").Physical() != "provider_alias" || account.Column("accountId").Physical() != "provider_subject" || account.Column("issuer") != nil || len(account.Indexes) != 0 {
+	if account.Column("providerId").Physical() != "provider_alias" || account.Column("accountId").Physical() != "provider_subject" || account.Column("issuer") != nil || len(account.Indexes) != 1 || account.Indexes[0].Name != "identities_provider_subject_idx" {
 		t.Errorf("table %+v", account)
 	}
 	userID := s.User["id"].(string)

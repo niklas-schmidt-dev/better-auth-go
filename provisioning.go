@@ -50,6 +50,8 @@ type ProvisioningSource struct {
 	// provider's raw data.
 	ProviderID string
 	Profile    map[string]any
+
+	approved bool // by Users.Approve
 }
 
 type sourceKey struct{}

@@ -110,6 +110,38 @@ Before the first request the server compares the tables with the configuration.
 If a table or column is missing, all requests fail with an error in the log that
 names it. `Advanced.DisableSchemaCheck` turns that off.
 
+### Indexes for big tables
+
+Every sign-in with an external account looks for the row of `account` by its
+`accountId`. On PostgreSQL, SQLite and MongoDB the migration creates an index for
+that, also in a database that the TypeScript version has created. The server
+works without it as well, only slower: with 300,000 accounts a lookup in
+PostgreSQL takes 29 ms instead of 0.1 ms. The same goes for the subscriptions and
+customer ids of the Stripe plugin.
+
+MySQL and SQL Server only index text of a limited length, and the column has none.
+For a new database an option limits it to 255 characters:
+
+```go
+Account: betterauth.AccountConfig{Table: db.TableOptions{
+	Indexes: []db.Index{{Columns: []string{"accountId"}}},
+}},
+```
+
+In an existing one, change the type of the column to `varchar(255)` first.
+
+### Expired sessions
+
+The row of a session goes away when the user signs out, or when the browser comes
+back after the session has expired. The rows of all others stay. Call
+`Sessions.DeleteExpired` from time to time, for example once a day:
+
+```go
+n, err := auth.Sessions.DeleteExpired(ctx, time.Now().AddDate(0, 0, -30))
+```
+
+It removes the sessions that have expired more than 30 days ago.
+
 ## PostgreSQL
 
 ```go
@@ -183,6 +215,8 @@ auth, err := betterauth.New(ctx, betterauth.Config{Database: mssql.New(database,
   for writers.
 - A unique constraint allows only one row with NULL. For optional unique columns
   the migration creates a filtered index instead.
+- A statement takes at most 2,100 parameters. Longer lists of ids are sent as JSON,
+  which needs compatibility level 130 (SQL Server 2016) or higher.
 
 ## MongoDB
 

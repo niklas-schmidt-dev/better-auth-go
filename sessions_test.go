@@ -1066,3 +1066,134 @@ func TestSessionsRevokedByAnotherServer(t *testing.T) {
 		t.Errorf("revoked %v, session gone %v, copy left %v", revoked, sessionGone(t, srv, s.Token), kv.has(s.Token))
 	}
 }
+
+// TestSessionsUserIsOvertaken has a second update between the first one and its
+// copies of the user. The copies must not keep what the second one has taken away.
+func TestSessionsUserIsOvertaken(t *testing.T) {
+	t.Parallel()
+	forSessionStores(t, withKV, func(t *testing.T, store sessionStore) {
+		demote := func(t *testing.T, srv *betterauth.Auth, id string) {
+			if _, err := srv.Users.Update(t.Context(), id, db.Patch{"name": "member"}); err != nil {
+				t.Error(err)
+			}
+		}
+		check := func(t *testing.T, srv *betterauthtest.Instance, token string) {
+			t.Helper()
+			if su, err := srv.Sessions.Get(t.Context(), token); err != nil || su.User.Name != "member" {
+				t.Errorf("the session has %+v, %v", su, err)
+			}
+		}
+		t.Run("during a hook", func(t *testing.T) {
+			var srv *betterauthtest.Instance
+			srv, _ = store.server(t, func(c *betterauth.Config) {
+				c.DatabaseHooks.User.AfterUpdate = func(_ context.Context, u *betterauth.User) error {
+					if u.Name == "admin" {
+						demote(t, srv.Auth, u.ID)
+					}
+					return nil
+				}
+			})
+			u := sessionUser(t, srv, "overtaken@test.com")
+			s := newSession(t, srv, u.ID)
+			if _, err := srv.Users.Update(t.Context(), u.ID, db.Patch{"name": "admin"}); err != nil {
+				t.Fatal(err)
+			}
+			check(t, srv, s.Token)
+		})
+		t.Run("on another server", func(t *testing.T) {
+			srv, kv := store.server(t)
+			other, err := betterauth.New(t.Context(), betterauth.Config{
+				BaseURL: betterauthtest.BaseURL, Secret: betterauthtest.Secret, Database: srv.Config().Database, SecondaryStorage: kv.MemoryKV,
+				Session: betterauth.SessionConfig{StoreInDatabase: store.stored, PreserveInDatabase: store.preserve},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := sessionUser(t, srv, "overtaken@test.com")
+			s := newSession(t, srv, u.ID)
+			overtaken := false
+			kv.failWhen(func(op, key string) error {
+				if op == "set" && key == s.Token && !overtaken {
+					overtaken = true
+					demote(t, other, u.ID)
+				}
+				return nil
+			})
+			if _, err := srv.Users.Update(t.Context(), u.ID, db.Patch{"name": "admin"}); err != nil || !overtaken {
+				t.Fatal(err, overtaken)
+			}
+			check(t, srv, s.Token)
+		})
+	})
+}
+
+func TestSessionsDeleteExpired(t *testing.T) {
+	t.Parallel()
+	forSessionStores(t, nil, func(t *testing.T, store sessionStore) {
+		for _, hooks := range []bool{false, true} {
+			var gone betterauthtest.Recorder[*betterauth.Session]
+			srv, _ := store.server(t, func(c *betterauth.Config) {
+				if !hooks {
+					return
+				}
+				c.DatabaseHooks.Session.BeforeDelete = func(_ context.Context, s *betterauth.Session) error {
+					if *s.UserAgent == "keep" {
+						return betterauth.ErrCancelWrite
+					}
+					return nil
+				}
+				c.DatabaseHooks.Session.AfterDelete = gone.Record
+			})
+			ctx := t.Context()
+			u := sessionUser(t, srv, "expired@test.com")
+			active := newSession(t, srv, u.ID)
+			add := func(n int, age time.Duration, agent string) {
+				for range n {
+					_, err := srv.Sessions.Create(ctx, betterauth.SessionParams{UserID: u.ID, Customize: func(s *betterauth.Session) { s.UserAgent = &agent }})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if store.stored {
+					if _, err := srv.DB().UpdateAll[betterauth.Session](ctx, db.Patch{"expiresAt": time.Now().Add(-age)}, db.Eq("userAgent", agent)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			add(3, 48*time.Hour, "old")
+			add(2, 48*time.Hour, "keep")
+			add(4, time.Hour, "recent")
+			many := 0
+			if store.name == "database" && !hooks { // more than one batch
+				many = 501
+			}
+			for i := range many {
+				old := time.Now().Add(-48 * time.Hour)
+				if err := srv.DB().Insert(ctx, &betterauth.Session{Token: "many" + strconv.Itoa(i), UserID: u.ID, ExpiresAt: old, CreatedAt: old, UpdatedAt: old}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			day, now := 5, 4
+			switch {
+			case !store.stored:
+				day, now = 0, 0
+			case hooks:
+				day = 3
+			default:
+				day += many
+			}
+			if n, err := srv.Sessions.DeleteExpired(ctx, time.Now().Add(-24*time.Hour)); n != day || err != nil {
+				t.Errorf("hooks %t: removed %d older than a day, want %d: %v", hooks, n, day, err)
+			}
+			if n, err := srv.Sessions.DeleteExpired(ctx, time.Now().Add(time.Hour*1000)); n != now || err != nil {
+				t.Errorf("hooks %t: removed %d others, want %d: %v", hooks, n, now, err)
+			}
+			if want := 7; hooks && store.stored && gone.Len() != want {
+				t.Errorf("AfterDelete ran %d times, want %d", gone.Len(), want)
+			}
+			if sessionGone(t, srv, active.Token) {
+				t.Errorf("hooks %t: the active session is gone", hooks)
+			}
+		}
+	})
+}

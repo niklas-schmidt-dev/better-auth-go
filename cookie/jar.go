@@ -35,20 +35,45 @@ func trimSpace(s string) string { return strings.Trim(s, " \t\n\v\f\r") }
 // It searches the header: a request asks for few cookies, and a browser may send
 // many large ones that belong to other applications.
 func (j Jar) Get(name string) string {
-	for rest := j.header; rest != ""; {
-		var part string
-		part, rest, _ = strings.Cut(rest, ";")
-		key, value, ok := strings.Cut(part, "=")
-		if !ok || trimSpace(key) != name {
-			continue
+	for key, value := range j.loose() {
+		if key == name {
+			return looseValue(value)
 		}
-		value = trimSpace(value)
-		if strings.HasPrefix(value, `"`) {
-			value = value[1:max(len(value)-1, 1)]
-		}
-		return decodeComponent(value)
 	}
 	return ""
+}
+
+// Values returns what Get returns for all names that keep accepts. It reads the
+// header once, for those who need many of its cookies.
+func (j Jar) Values(keep func(name string) bool) map[string]string {
+	values := map[string]string{}
+	for name, value := range j.loose() {
+		if _, known := values[name]; !known && keep(name) {
+			values[name] = looseValue(value)
+		}
+	}
+	return values
+}
+
+// loose yields the names and values in the header as they are, valid or not.
+func (j Jar) loose() iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		for rest := j.header; rest != ""; {
+			var part string
+			part, rest, _ = strings.Cut(rest, ";")
+			if name, value, ok := strings.Cut(part, "="); ok && !yield(trimSpace(name), value) {
+				return
+			}
+		}
+	}
+}
+
+func looseValue(value string) string {
+	value = trimSpace(value)
+	if strings.HasPrefix(value, `"`) {
+		value = value[1:max(len(value)-1, 1)]
+	}
+	return decodeComponent(value)
 }
 
 // GetSigned returns the value of a signed cookie if its signature is valid.
@@ -67,11 +92,14 @@ func (j Jar) GetChunked(name string) string {
 		value string
 	}
 	var chunks []chunk
+	size := 0
 	for name, value := range j.chunks(name) {
 		chunks = append(chunks, chunk{chunkIndex(name), value})
+		size += len(value)
 	}
 	slices.SortStableFunc(chunks, func(a, b chunk) int { return cmp.Compare(a.index, b.index) })
 	var b strings.Builder
+	b.Grow(size)
 	for _, c := range chunks {
 		b.WriteString(c.value)
 	}
@@ -96,13 +124,17 @@ func (j Jar) chunks(name string) iter.Seq2[string, string] {
 			return
 		}
 		for candidate, value := range j.All() {
-			if base, _, ok := cutLast(candidate, "."); ok && base == name && chunkIndex(candidate) >= 0 {
-				if !yield(candidate, value) {
-					return
-				}
+			if isChunk(candidate, name) && !yield(candidate, value) {
+				return
 			}
 		}
 	}
+}
+
+// isChunk reports whether candidate is name.0, name.1, ...
+func isChunk(candidate, name string) bool {
+	base, _, ok := cutLast(candidate, ".")
+	return ok && base == name && chunkIndex(candidate) >= 0
 }
 
 // chunkIndex returns n for the canonical name "x.n" and -1 for anything else.

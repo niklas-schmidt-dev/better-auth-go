@@ -216,6 +216,8 @@ type tracer struct {
 
 	mu     sync.Mutex
 	before func(ctx context.Context, op, table string) error
+	// selected has the columns of the last read of each table.
+	selected map[string][]string
 }
 
 func countValues(where []db.Cond) int {
@@ -250,6 +252,19 @@ func (o *tracer) call(ctx context.Context, op string, t *db.Table, where []db.Co
 	return f(ctx, op, t.Key)
 }
 
+func (o *tracer) note(q *db.Select) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.selected == nil {
+		o.selected = map[string][]string{}
+	}
+	names := make([]string, len(q.Columns))
+	for i, c := range q.Columns {
+		names[i] = c.Name
+	}
+	o.selected[q.Table.Key] = names
+}
+
 func (o *tracer) Open(ctx context.Context, opts db.OpenOptions) (db.Driver, error) {
 	d, err := o.Opener.Open(ctx, opts)
 	return &tracedDriver{d, o}, err
@@ -271,6 +286,7 @@ func (d *tracedDriver) Select(ctx context.Context, q *db.Select) (db.Rows, error
 	if err := d.o.call(ctx, "find", q.Table, q.Where); err != nil {
 		return nil, err
 	}
+	d.o.note(q)
 	return d.Driver.Select(ctx, q)
 }
 

@@ -20,7 +20,8 @@ import (
 
 // Limiter counts requests. Allow counts one request for key and reports whether
 // it is among the first limit requests in a window and, if not, when to try again.
-// It is called concurrently and has to count atomically.
+// It is called concurrently and has to count atomically. A key has at most 255
+// bytes.
 type Limiter interface {
 	Allow(ctx context.Context, key string, limit int, window time.Duration) (ok bool, retryAfter time.Duration, err error)
 }
@@ -176,7 +177,11 @@ func (a *Auth) rateLimit(ctx context.Context, r *Request) (*Response, error) {
 		})
 		ip = unknownClient
 	}
-	ok, retryAfter, err := l.limiter.Allow(ctx, netx.RateLimitKey(ip, r.Path), rule.Max, rule.Window)
+	key := netx.RateLimitKey(ip, r.Path)
+	if len(key) > maxLimiterKey {
+		key = secret.HashHex(key)
+	}
+	ok, retryAfter, err := l.limiter.Allow(ctx, key, rule.Max, rule.Window)
 	if ok || err != nil {
 		return nil, err
 	}
@@ -197,8 +202,9 @@ const (
 	// that a flood of invented addresses cannot exhaust the memory.
 	limiterEntries = 100_000 / limiterShards
 	// maxLimiterKey is the length up to which keys are kept as they are. Most of
-	// a key is the path of a request, which may be a megabyte long.
-	maxLimiterKey = 256
+	// a key is the path of a request, which may be a megabyte long, and the
+	// column has this length on some databases.
+	maxLimiterKey = 255
 )
 
 // MemoryLimiter counts requests in the memory of the process. Several instances
@@ -277,6 +283,7 @@ type databaseLimiter struct {
 	a *Auth
 	// longest is the longest window seen, which decides when a row is garbage.
 	longest atomic.Int64
+	pruneAt atomic.Int64 // in Unix milliseconds
 }
 
 func newDatabaseLimiter(a *Auth, longest time.Duration) *databaseLimiter {
@@ -305,6 +312,7 @@ func (l *databaseLimiter) Allow(ctx context.Context, key string, limit int, wind
 		if errors.Is(err, db.ErrNotFound) {
 			err = l.a.conn.Insert(ctx, &rateLimitRow{Key: key, Count: 1, LastRequest: t})
 			if err == nil {
+				l.prune(ctx, t)
 				return true, 0, nil
 			}
 			if errors.Is(err, db.ErrUnique) {
@@ -333,8 +341,12 @@ func (l *databaseLimiter) Allow(ctx context.Context, key string, limit int, wind
 	return false, 0, fmt.Errorf("rate limit: too much contention for %q", key)
 }
 
-// prune removes rows that no window can include any more.
+// prune removes rows that no window can include any more, once in a while, since
+// it reads the whole table.
 func (l *databaseLimiter) prune(ctx context.Context, t int64) {
+	if next := l.pruneAt.Load(); t < next || !l.pruneAt.CompareAndSwap(next, t+cleanupInterval.Milliseconds()) {
+		return
+	}
 	l.a.Background(ctx, "prune rate limits", func(ctx context.Context) error {
 		cutoff := t - time.Duration(l.longest.Load()).Milliseconds()
 		_, err := l.a.conn.Delete[rateLimitRow](ctx, db.Lt("lastRequest", cutoff))

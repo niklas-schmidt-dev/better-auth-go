@@ -16,10 +16,9 @@ import (
 	_ "crypto/sha256" // for crypto.Hash
 	_ "crypto/sha512"
 
-	"golang.org/x/sync/errgroup"
-
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/jose"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
@@ -664,7 +663,7 @@ func (i *issuance) confirm(ctx context.Context) error {
 // out. stored says whether the tokens are there.
 func (i *issuance) ended(ctx context.Context, stored bool) error {
 	conn := i.p.Auth().DB()
-	var checks errgroup.Group
+	var checks group.Group
 	if (i.parent != nil || i.codeID != "") && i.grantID != "" {
 		checks.Go(func() error {
 			ended, err := i.p.marked(ctx, revokedGrant+i.grantID)

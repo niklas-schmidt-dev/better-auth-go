@@ -131,7 +131,10 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 		reg.DatabaseHooks(betterauth.DatabaseHooks{Session: betterauth.Hooks[betterauth.Session]{AfterUpdate: p.extendSAMLSession}})
 	}
 	reg.After(func(r *betterauth.Request) bool { return strings.HasPrefix(r.Path, "/callback/") }, p.joinByDomain)
-	reg.OnInit(func(context.Context) error {
+	reg.OnInit(func(ctx context.Context) error {
+		if c := &p.config.SAML; c.SingleLogout && !c.RequireSignedLogoutRequests {
+			p.Auth().Logger().WarnContext(ctx, "SAML single logout accepts requests without a signature, so anybody who knows the name of a user can end the session; set SAML.RequireSignedLogoutRequests of the sso plugin if the providers sign them")
+		}
 		p.organizations = p.Auth().Schema().Table("member") != nil && p.Auth().Schema().Table("organization") != nil
 		p.fetch = newFetcher(p.Auth().HTTPClient(), p.Auth().Config().LookupHost)
 		return nil

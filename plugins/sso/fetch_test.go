@@ -34,12 +34,6 @@ func TestGuard(t *testing.T) {
 	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return new(net.Dialer).DialContext(ctx, network, server.Listener.Addr().String())
 	}
-	resolve := func(address string) netx.LookupFunc {
-		return func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr(address)}, nil
-		}
-	}
-	unresolved := func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("no such host") }
 	proxy, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -53,13 +47,13 @@ func TestGuard(t *testing.T) {
 		trusts    func(string) bool
 		refusal   string // "" if the request is sent
 	}{
-		"internal address":                         {direct, resolve("127.0.0.1"), never, internal},
-		"public address":                           {direct, resolve(address), never, ""},
-		"trusted":                                  {direct, resolve("127.0.0.1"), always, ""},
-		"does not resolve":                         {direct, unresolved, never, "could not be resolved"},
-		"internal address and a proxy":             {proxied, resolve("127.0.0.1"), never, internal},
-		"public address and a proxy":               {proxied, resolve(address), never, ""},
-		"only the proxy may be able to resolve it": {proxied, unresolved, never, ""},
+		"internal address":                         {direct, answer("127.0.0.1"), never, internal},
+		"public address":                           {direct, answer(address), never, ""},
+		"trusted":                                  {direct, answer("127.0.0.1"), always, ""},
+		"does not resolve":                         {direct, unknownHost, never, "could not be resolved"},
+		"internal address and a proxy":             {proxied, answer("127.0.0.1"), never, internal},
+		"public address and a proxy":               {proxied, answer(address), never, ""},
+		"only the proxy may be able to resolve it": {proxied, unknownHost, never, ""},
 	} {
 		f, before := newFetcher(&http.Client{Transport: c.transport}, c.lookup), hits
 		res, err := f.clientFor(tokenEndpoint, c.trusts).Get("http://idp.internal.example/token")
@@ -87,29 +81,45 @@ func TestGuard(t *testing.T) {
 	}
 }
 
+// answer is a lookup with the same addresses for every name.
+func answer(addresses ...string) netx.LookupFunc {
+	return func(context.Context, string) ([]netip.Addr, error) {
+		var out []netip.Addr
+		for _, a := range addresses {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out, nil
+	}
+}
+
+func unknownHost(context.Context, string) ([]netip.Addr, error) {
+	return nil, errors.New("no such host")
+}
+
 // TestLookupGuard covers transports whose connections are out of reach.
 func TestLookupGuard(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		url       string
-		addresses []string
-		err       error
-		trusts    func(string) bool
-		lookups   int
-		sent      bool
+		url     string
+		lookup  netx.LookupFunc
+		trusts  func(string) bool
+		lookups int
+		sent    bool
+		code    DiscoveryCode // of the refusal, or "" if it is for want of an answer
 	}{
-		"public":                   {"https://idp.example.net/x", []string{"93.184.216.34"}, nil, never, 1, true},
-		"loopback":                 {"https://idp.example.net/x", []string{"127.0.0.1"}, nil, never, 1, false},
-		"link-local":               {"https://idp.example.net/x", []string{"169.254.169.254"}, nil, never, 1, false},
-		"private":                  {"https://idp.example.net/x", []string{"10.0.0.5"}, nil, never, 1, false},
-		"IPv6 loopback":            {"https://idp.example.net/x", []string{"::1"}, nil, never, 1, false},
-		"IPv4 in IPv6":             {"https://idp.example.net/x", []string{"::ffff:10.0.0.5"}, nil, never, 1, false},
-		"one of several":           {"https://idp.example.net/x", []string{"93.184.216.34", "127.0.0.1"}, nil, never, 1, false},
-		"trusted":                  {"https://idp.internal/x", nil, nil, always, 0, true},
-		"public address":           {"https://93.184.216.34/x", nil, nil, never, 0, true},
-		"internal address":         {"https://169.254.169.254/x", nil, nil, never, 0, false},
-		"internal address, 1 part": {"https://2130706433/x", nil, nil, never, 0, false},
-		"does not resolve":         {"https://idp.example.net/x", nil, errors.New("no such host"), never, 1, true},
+		"public":                   {"https://idp.example.net/x", answer("93.184.216.34"), never, 1, true, ""},
+		"loopback":                 {"https://idp.example.net/x", answer("127.0.0.1"), never, 1, false, DiscoveryPrivateHost},
+		"link-local":               {"https://idp.example.net/x", answer("169.254.169.254"), never, 1, false, DiscoveryPrivateHost},
+		"private":                  {"https://idp.example.net/x", answer("10.0.0.5"), never, 1, false, DiscoveryPrivateHost},
+		"IPv6 loopback":            {"https://idp.example.net/x", answer("::1"), never, 1, false, DiscoveryPrivateHost},
+		"IPv4 in IPv6":             {"https://idp.example.net/x", answer("::ffff:10.0.0.5"), never, 1, false, DiscoveryPrivateHost},
+		"one of several":           {"https://idp.example.net/x", answer("93.184.216.34", "127.0.0.1"), never, 1, false, DiscoveryPrivateHost},
+		"trusted":                  {"https://idp.internal/x", unknownHost, always, 0, true, ""},
+		"public address":           {"https://93.184.216.34/x", unknownHost, never, 0, true, ""},
+		"internal address":         {"https://169.254.169.254/x", unknownHost, never, 0, false, DiscoveryPrivateHost},
+		"internal address, 1 part": {"https://2130706433/x", unknownHost, never, 0, false, DiscoveryPrivateHost},
+		"does not resolve":         {"https://idp.example.net/x", unknownHost, never, 1, false, ""},
+		"no address":               {"https://idp.example.net/x", answer(), never, 1, false, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -117,14 +127,7 @@ func TestLookupGuard(t *testing.T) {
 			f := newFetcher(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 				sent = true
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
-			})}, func(context.Context, string) ([]netip.Addr, error) {
-				lookups++
-				var out []netip.Addr
-				for _, a := range c.addresses {
-					out = append(out, netip.MustParseAddr(a))
-				}
-				return out, c.err
-			})
+			})}, func(ctx context.Context, host string) ([]netip.Addr, error) { lookups++; return c.lookup(ctx, host) })
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.url, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -133,7 +136,11 @@ func TestLookupGuard(t *testing.T) {
 			if err == nil {
 				_ = res.Body.Close()
 			}
-			if e, ok := errors.AsType[*DiscoveryError](err); sent != c.sent || lookups != c.lookups || !sent && (!ok || e.Code != DiscoveryPrivateHost) {
+			var code DiscoveryCode
+			if e, ok := errors.AsType[*DiscoveryError](err); ok {
+				code = e.Code
+			}
+			if sent != c.sent || (err == nil) != sent || lookups != c.lookups || code != c.code || unanswered(err) != (!sent && code == "") {
 				t.Errorf("sent %v, %d lookups, error %v", sent, lookups, err)
 			}
 		})

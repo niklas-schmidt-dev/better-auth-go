@@ -3,6 +3,7 @@ package sqldb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -201,11 +202,55 @@ func TestConditions(t *testing.T) {
 	}
 }
 
+// TestJSONLists has room for two values besides the spare arguments.
+func TestJSONLists(t *testing.T) {
+	t.Parallel()
+	small := func(d fakeDialect) fakeDialect {
+		d.syntax.MaxArgs = spareArgs + 2
+		d.syntax.JSONRows = func(param string, list []any) string { return fmt.Sprintf("rows(%s, %T)", param, list[0]) }
+		return d
+	}
+	at := time.Date(2024, 1, 2, 3, 4, 5, 6_000_000, time.UTC)
+	in := func(c *db.Column, list ...any) db.Cond { return db.Cond{Column: c, Op: db.OpIn, Value: list} }
+	notIn := func(c *db.Column, list ...any) db.Cond { return db.Cond{Column: c, Op: db.OpNotIn, Value: list} }
+	fold := func(c db.Cond) db.Cond { c.Fold = true; return c }
+	for _, tt := range []struct {
+		name    string
+		dialect fakeDialect
+		conds   []db.Cond
+		sql     string
+		args    []any
+	}{
+		{"short", mssqlLike, []db.Cond{in(colCount, int64(1), int64(2))}, `"count" IN (@p1, @p2)`, []any{int64(1), int64(2)}},
+		{"long", mssqlLike, []db.Cond{notIn(colName, `a"`, "é", "\xff")}, `"full_name" NOT IN (SELECT value FROM rows(@p1, string) WHERE value IS NOT NULL)`, []any{"[\"a\\\"\",\"é\",\"\ufffd\"]"}},
+		{"after other arguments", mssqlLike, []db.Cond{eq(colCount, int64(1)), in(colCount, int64(1), int64(2))}, `"count" = @p1 AND "count" IN (SELECT value FROM rows(@p2, int64) WHERE value IS NOT NULL)`, []any{int64(1), "[1,2]"}},
+		{"stored form", mssqlLike, []db.Cond{in(colSeen, at, at, at), in(colActive, true, false, true)}, `"seenAt" IN (SELECT value FROM rows(@p1, string) WHERE value IS NOT NULL) AND "active" IN (SELECT value FROM rows(@p2, int64) WHERE value IS NOT NULL)`,
+			[]any{`["2024-01-02T03:04:05.006Z","2024-01-02T03:04:05.006Z","2024-01-02T03:04:05.006Z"]`, "[1,0,1]"}},
+		{"documents", mssqlLike, []db.Cond{in(colMeta, 1, "a", "b")}, `"meta" IN (SELECT value FROM rows(@p1, string) WHERE value IS NOT NULL)`, []any{`["1","\"a\"","\"b\""]`}},
+		{"folded", postgresLike, []db.Cond{fold(in(colName, "A", "B", "C"))}, `LOWER("full_name") IN (SELECT LOWER(value) FROM rows($1, string) WHERE value IS NOT NULL)`, []any{`["A","B","C"]`}},
+		{"array", postgresLike, []db.Cond{in(colName, "A", "B", "C")}, `"full_name" = ANY($1)`, []any{`{"A","B","C"}`}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b := testConfig(small(tt.dialect), db.RandomIDs, Options{}).statement(items).join(tt.conds, " AND ")
+			if b.err != nil {
+				t.Fatal(b.err)
+			}
+			if got := string(b.b); got != tt.sql {
+				t.Errorf("sql\n got %s\nwant %s", got, tt.sql)
+			}
+			if !reflect.DeepEqual(b.args, tt.args) {
+				t.Errorf("args = %#v, want %#v", b.args, tt.args)
+			}
+		})
+	}
+}
+
 // TestNativeUUID keeps text that is no UUID away from uuid columns only.
 func TestNativeUUID(t *testing.T) {
 	t.Parallel()
 	c := testConfig(postgresLike, db.UUIDs, Options{NativeUUID: true})
-	c.uuids.live.Store(&uuidColumns{columns: map[columnKey]bool{{"item", "id"}: true}, complete: true})
+	c.uuids.Store(&uuidColumns{columns: map[columnKey]bool{{"item", "id"}: true}, complete: true})
 	const valid = "0190a0b0-0000-7000-8000-000000000000"
 	for _, tt := range []struct {
 		cond db.Cond

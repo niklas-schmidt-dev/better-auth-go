@@ -1,16 +1,17 @@
 package betterauth
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/niklas-schmidt-dev/better-auth-go/db"
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/jsonx"
 	"github.com/niklas-schmidt-dev/better-auth-go/internal/keylock"
 	"github.com/niklas-schmidt-dev/better-auth-go/secret"
@@ -399,6 +400,61 @@ func (s *Sessions) DeleteByUser(ctx context.Context, userID string) error {
 	return canceled(s.deleteRowsOf(ctx, userID, refs))
 }
 
+type sessionID struct {
+	_  struct{} `db:",partial"`
+	ID string   `db:"id"`
+}
+
+func (sessionID) TableKey() string { return "session" }
+
+// DeleteExpired removes the rows of sessions that have expired before a time and
+// returns how many. The server only removes such a row when the browser comes back
+// with it, so an application may call this once a day, for example. With
+// SessionConfig.PreserveInDatabase the time says how long to keep ended sessions.
+func (s *Sessions) DeleteExpired(ctx context.Context, before time.Time) (int, error) {
+	if !s.stored {
+		return 0, nil
+	}
+	if t := time.Now(); before.After(t) {
+		before = t
+	}
+	const batch = 500
+	expired, last, n := db.Lt("expiresAt", before), "", 0
+	for {
+		page := []db.Query{expired, db.OrderBy("id"), db.Limit(batch)}
+		if last != "" {
+			page = append(page, db.Gt("id", last))
+		}
+		rows, err := s.a.conn.Find[sessionID](ctx, page...)
+		if err != nil || len(rows) == 0 {
+			return n, err
+		}
+		last = rows[len(rows)-1].ID
+		ids := make([]string, len(rows))
+		for i := range rows {
+			ids[i] = rows[i].ID
+		}
+		if !s.w.hasDeleteHooks() {
+			deleted, err := s.a.conn.Delete[Session](ctx, db.In("id", ids), expired)
+			if n += deleted; err != nil {
+				return n, err
+			}
+			continue
+		}
+		for _, id := range ids { // one by one, so that a hook that keeps a session keeps only that
+			where := []db.Query{db.Eq("id", id), expired}
+			err := s.w.delete(ctx, where, func(ctx context.Context) error {
+				deleted, err := s.a.conn.Delete[Session](ctx, where...)
+				n += deleted
+				return err
+			})
+			if canceled(err) != nil {
+				return n, err
+			}
+		}
+	}
+}
+
 func (s *Sessions) deleteRowsOf(ctx context.Context, userID string, refs []reference) error {
 	return s.end(ctx, []db.Query{db.Eq("userId", userID)}, func(ctx context.Context) error {
 		return s.revokeCached(ctx, userID, refs)
@@ -555,7 +611,7 @@ func (s *Sessions) editReferences(ctx context.Context, userID string, drop func(
 	t := time.Now()
 	refs = slices.DeleteFunc(refs, func(r reference) bool { return r.ExpiresAt <= t.UnixMilli() || drop(r.Token) })
 	refs = append(refs, add...)
-	slices.SortStableFunc(refs, func(a, b reference) int { return int(a.ExpiresAt - b.ExpiresAt) })
+	slices.SortStableFunc(refs, func(a, b reference) int { return cmp.Compare(a.ExpiresAt, b.ExpiresAt) })
 	var ttl time.Duration
 	if len(refs) > 0 {
 		ttl = secondsUntil(time.UnixMilli(refs[len(refs)-1].ExpiresAt), t)
@@ -733,19 +789,40 @@ func (s *Sessions) revoked(ctx context.Context, v *Session, known map[string]tim
 	return v.CreatedAt.Before(cutoff), nil
 }
 
-// refreshUser replaces the user in the copies of all sessions.
-func (s *Sessions) refreshUser(ctx context.Context, u *User) error {
-	refs, err := s.references(ctx, u.ID)
+// refreshUser copies the stored user to all cached sessions.
+func (s *Sessions) refreshUser(ctx context.Context, userID string) error {
+	refs, err := s.references(ctx, userID)
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	unlock, err := s.users.Acquire(ctx, u.ID)
+	unlock, err := s.users.Acquire(ctx, userID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	// The caller may have been overtaken by another update, so it does not say
+	// what to write. Other servers do not know the lock: if one of them has
+	// changed the user before the second look, this one may have written last.
+	var written *User
+	for range 5 {
+		u, err := s.a.Users.Get(ctx, userID)
+		if errors.Is(err, db.ErrNotFound) || err == nil && written != nil && reflect.DeepEqual(u, written) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.replaceUser(ctx, refs, u); err != nil {
+			return err
+		}
+		written = u
+	}
+	return nil
+}
+
+func (s *Sessions) replaceUser(ctx context.Context, refs []reference, u *User) error {
 	t := time.Now()
-	g, ctx := errgroup.WithContext(ctx)
+	g, ctx := group.WithContext(ctx)
 	g.SetLimit(8)
 	for _, ref := range refs {
 		if ref.ExpiresAt <= t.UnixMilli() {

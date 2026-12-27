@@ -738,8 +738,8 @@ func TestSAMLSignUpRules(t *testing.T) {
 		t.Errorf("ended at %s", r.Location())
 	}
 	f = s.begin(t, object{"requestSignUp": true})
-	if browser, r := f.post(t, f.answer()); r.Location() != "/dashboard" || signedIn(t, browser) == "" {
-		t.Errorf("ended at %s", r.Location())
+	if browser, r := f.post(t, f.answer()); r.Location() != "/dashboard?error=signup_disabled" || signedIn(t, browser) != "" {
+		t.Errorf("a requested sign-up ended at %s", r.Location())
 	}
 }
 

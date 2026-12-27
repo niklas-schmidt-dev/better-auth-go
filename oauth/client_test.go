@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -789,6 +790,19 @@ func TestFetcher(t *testing.T) {
 			t.Errorf("error = %v", err)
 		}
 	})
+	t.Run("byte order mark", func(t *testing.T) {
+		const mark = "\ufeff"
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+		var out map[string]any
+		if err := (oauth.Fetcher{Client: respond(200, mark+`{"a":"`+mark+`"}`).client()}).JSON(req, &out); err != nil || out["a"] != mark {
+			t.Errorf("%v, %v", out, err)
+		}
+		wantError(t, oauth.Fetcher{Client: respond(200, mark+mark+"{}").client()}.JSON(req, &out), "not valid JSON")
+		err := oauth.Fetcher{Client: respond(400, mark+`{"error":"invalid_grant"}`).client()}.JSON(req, &out)
+		if e, ok := errors.AsType[*oauth.ResponseError](err); !ok || e.Code != "invalid_grant" {
+			t.Errorf("error = %v", err)
+		}
+	})
 	t.Run("errors hide the query", func(t *testing.T) {
 		for name, s := range map[string]*server{
 			"status":   respond(500, "{}"),
@@ -819,5 +833,97 @@ func TestFetcher(t *testing.T) {
 				t.Errorf("gave up after %v", waited)
 			}
 		})
+	})
+}
+
+// redirects answers every request with a redirect to the next URL and the last one
+// with an empty object. It keeps the headers of the requests.
+type redirects struct {
+	to   []string
+	seen []http.Header
+}
+
+func (r *redirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.seen = append(r.seen, req.Header.Clone())
+	res := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: req}
+	if n := len(r.seen); n <= len(r.to) {
+		res.StatusCode = http.StatusFound
+		res.Header.Set("Location", r.to[n-1])
+	}
+	return res, nil
+}
+
+func TestRedirectedCredentials(t *testing.T) {
+	t.Parallel()
+	const start = "https://api.idp.example/me?key=hunter2"
+	send := func(t *testing.T, r *redirects, policy func(*http.Request, []*http.Request) error) error {
+		req, err := oauth.GetBearer(t.Context(), start, "token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Cookie", "a=b")
+		req.Header.Set("Proxy-Authorization", "Basic x")
+		req.Header.Set("X-Version", "1")
+		_, err = oauth.Fetcher{Client: &http.Client{Transport: r, CheckRedirect: policy}, FollowRedirects: true}.Do(req)
+		return err
+	}
+	for name, c := range map[string]struct {
+		to   []string
+		kept bool
+	}{
+		"path":                      {[]string{"/v2/me"}, true},
+		"same origin, written out":  {[]string{"https://API.idp.example:443/v2/me"}, true},
+		"other port":                {[]string{"https://api.idp.example:8443/me"}, false},
+		"other scheme":              {[]string{"http://api.idp.example/me"}, false},
+		"other scheme, same port":   {[]string{"http://api.idp.example:443/me"}, false},
+		"subdomain":                 {[]string{"https://eu.api.idp.example/me"}, false},
+		"other host":                {[]string{"https://evil.example/me"}, false},
+		"other origin and back":     {[]string{"https://api.idp.example:8443/me", start}, false},
+		"other origin after a path": {[]string{"/v2/me", "https://api.idp.example:8443/me"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := &redirects{to: c.to}
+			if err := send(t, r, nil); err != nil || len(r.seen) != len(c.to)+1 {
+				t.Fatalf("%d requests, %v", len(r.seen), err)
+			}
+			last := r.seen[len(c.to)]
+			for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization"} {
+				if (last.Get(name) != "") != c.kept {
+					t.Errorf("%s = %q", name, last.Get(name))
+				}
+			}
+			if !c.kept && strings.Contains(last.Get("Referer"), "hunter2") {
+				t.Errorf("Referer = %q", last.Get("Referer"))
+			}
+			if last.Get("X-Version") != "1" {
+				t.Error("another header is missing")
+			}
+		})
+	}
+	t.Run("own policy", func(t *testing.T) {
+		t.Parallel()
+		r := &redirects{to: []string{"https://eu.api.idp.example/me", "/again"}}
+		err := send(t, r, func(next *http.Request, via []*http.Request) error {
+			if next.Header.Get("Authorization") != "" {
+				t.Error("the policy sees the credentials")
+			}
+			if len(via) == 2 {
+				return errRefused
+			}
+			next.Header.Set("Authorization", "Bearer regional")
+			return nil
+		})
+		if !errors.Is(err, errRefused) || len(r.seen) != 2 || r.seen[1].Get("Authorization") != "Bearer regional" {
+			t.Errorf("%d requests, %v, %v", len(r.seen), r.seen, err)
+		}
+	})
+	t.Run("limit", func(t *testing.T) {
+		t.Parallel()
+		r := &redirects{to: slices.Repeat([]string{"/me"}, 20)}
+		err := send(t, r, nil)
+		if wantError(t, err, "stopped after 10 redirects"); len(r.seen) != 10 {
+			t.Errorf("%d requests", len(r.seen))
+		}
 	})
 }

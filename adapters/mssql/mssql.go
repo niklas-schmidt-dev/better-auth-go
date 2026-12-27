@@ -70,6 +70,8 @@ func (dialect) Syntax() sqldb.Syntax {
 		Top:             true,
 		LikeClass:       true,
 		CastASCII:       true,
+		MaxArgs:         2098, // of 2100, since the driver needs two for the call
+		JSONRows:        jsonRows,
 		LockingReads:    true,
 		EmptyInsert:     " DEFAULT VALUES",
 		IdentityInsert:  true,
@@ -82,6 +84,23 @@ func (dialect) Syntax() sqldb.Syntax {
 		NoRestrict:      true,
 		SingleCascade:   true,
 	}
+}
+
+// jsonRows needs compatibility level 130, that of SQL Server 2016. The type is
+// close to that of the column, so that an index on it can be used.
+func jsonRows(param string, list []any) string {
+	typ := "varchar(8000)"
+	switch list[0].(type) {
+	case int64:
+		typ = "bigint"
+	case float64:
+		typ = "float"
+	case string:
+		if slices.ContainsFunc(list, func(v any) bool { s, _ := v.(string); return !sqldb.FitsVarchar(s) }) {
+			typ = "nvarchar(max)"
+		}
+	}
+	return "OPENJSON(" + param + ") WITH (value " + typ + " '$')"
 }
 
 func (dialect) Bind(v any) any { return sqldb.BindISO(v) }

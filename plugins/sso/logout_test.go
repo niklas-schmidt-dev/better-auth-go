@@ -1,8 +1,10 @@
 package sso_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -69,6 +71,28 @@ func TestSingleLogoutRefusals(t *testing.T) {
 	silent.saml.LogoutURL = ""
 	silent.register(t, silent.samlInput(nil, nil))
 	silent.SignIn(t).Post(t, "/sso/saml2/logout/saml", object{}).WantError(t, 400, sso.ErrSingleLogoutNotOffered)
+}
+
+func TestUnsignedLogoutWarning(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		options sso.SAMLOptions
+		want    int
+	}{
+		"off":              {sso.SAMLOptions{}, 0},
+		"signatures":       {sso.SAMLOptions{SingleLogout: true, RequireSignedLogoutRequests: true}, 0},
+		"no signatures":    {sso.SAMLOptions{SingleLogout: true}, 1},
+		"signed responses": {sso.SAMLOptions{SingleLogout: true, RequireSignedLogoutResponses: true}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var log bytes.Buffer
+			start(t, sso.Config{SAML: c.options}, func(b *betterauth.Config) { b.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+			if n := strings.Count(log.String(), "RequireSignedLogoutRequests"); n != c.want {
+				t.Errorf("%d warnings: %s", n, &log)
+			}
+		})
+	}
 }
 
 func TestStartLogout(t *testing.T) {

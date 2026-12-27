@@ -103,6 +103,55 @@ func TestPlanRetries(t *testing.T) {
 	})
 }
 
+// busyCatalog answers outside a transaction only when a connection is free.
+type busyCatalog struct {
+	lockedCatalog
+	waiting, free chan struct{}
+}
+
+func (d *busyCatalog) Tables(_ context.Context, c Conn, _ []string) ([]TableInfo, error) {
+	if _, ok := c.(TxConn); !ok {
+		d.waiting <- struct{}{}
+		<-d.free
+	}
+	return []TableInfo{{Name: "item", Columns: []ColumnInfo{{Name: "id", Type: "uuid"}}}}, nil
+}
+
+// TestUUIDLookupInTransaction has a transaction with the last connection, while a
+// statement outside waits for one to look at the columns.
+func TestUUIDLookupInTransaction(t *testing.T) {
+	t.Parallel()
+	d := &busyCatalog{lockedCatalog{postgresLike, 0}, make(chan struct{}), make(chan struct{})}
+	driver := New(d, &scripted{}, db.OpenOptions{Schema: db.Schema{items}, IDs: db.UUIDs}, Options{NativeUUID: true})
+	deleteLegacy := func(d db.Driver) error {
+		_, _, err := d.Delete(t.Context(), &db.Delete{Table: items, Where: []db.Cond{eq(colID, "legacy")}})
+		return err
+	}
+	tx, err := driver.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, inside := make(chan error, 1), make(chan error, 1)
+	go func() { outside <- deleteLegacy(driver) }()
+	<-d.waiting
+	go func() { inside <- deleteLegacy(tx) }()
+	select {
+	case err := <-inside:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the transaction waits for the statement outside")
+	}
+	close(d.free)
+	if err := <-outside; err != nil {
+		t.Error(err)
+	}
+	if live := driver.uuids.Load(); live == nil || !live.complete || !live.columns[columnKey{"item", "id"}] {
+		t.Errorf("found %+v", live)
+	}
+}
+
 func TestRetry(t *testing.T) {
 	t.Parallel()
 	deleteAll := &db.Delete{Table: items}

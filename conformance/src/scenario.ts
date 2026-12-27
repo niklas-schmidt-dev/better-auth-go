@@ -89,6 +89,16 @@ export class Context {
 		return new Browser({ port: this.server(server).port, baseURL: this.baseURL, basePath: this.basePath, ip: this.ip, now: this.now, record: (exchange) => void this.trace.steps.push(exchange) });
 	}
 
+	/** Sends requests at the same time. Which of them gets which answer is chance, so
+	 * the trace has the exchanges in the order of their status. */
+	async parallel(requests: (() => Promise<Reply>)[]): Promise<Reply[]> {
+		const first = this.trace.steps.length;
+		const replies = await Promise.all(requests.map((request) => request()));
+		const status = (step: (typeof this.trace.steps)[number]) => ("response" in step ? step.response.status : 0);
+		this.trace.steps.push(...this.trace.steps.splice(first).sort((a, b) => status(a) - status(b)));
+		return replies;
+	}
+
 	/** Calls a server-side operation (auth.api.name) that HTTP does not expose. */
 	async call(name: string, input: CallInput = {}, server = 0): Promise<Reply> {
 		const startedAt = this.now();

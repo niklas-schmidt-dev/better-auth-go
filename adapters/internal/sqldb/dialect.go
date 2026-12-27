@@ -59,6 +59,14 @@ type Syntax struct {
 	NoLimit string
 	// ArrayIn passes the list of an IN predicate as one array argument.
 	ArrayIn bool
+	// MaxArgs limits the number of arguments of a statement. A list of an IN
+	// predicate that comes near it is passed as one JSON array: JSONRows returns
+	// the table that has its elements in the column "value", given the placeholder
+	// and the elements, which are all strings, int64 or float64. The comparison has
+	// to use the collation of the column. Without JSONRows such lists are errors of
+	// the database.
+	MaxArgs  int
+	JSONRows func(param string, list []any) string
 	// ILike marks support for ILIKE. Other databases compare LOWER values.
 	ILike bool
 	// LikeClass is set where [ starts a character class in LIKE.

@@ -25,6 +25,11 @@ const (
 // before anything else, and of its addresses when the request is sent, because a
 // public name can point anywhere, and to something else a moment later.
 //
+// If something else than a http.Transport makes the connection, or a proxy, the
+// addresses are only those of the lookup before the request. A name without an
+// answer is refused then, unless there is a proxy, which often resolves names that
+// this server cannot.
+//
 // Origins that the application trusts are exempt.
 type fetcher struct {
 	client *http.Client
@@ -32,7 +37,6 @@ type fetcher struct {
 }
 
 func newFetcher(client *http.Client, lookup netx.LookupFunc) *fetcher {
-	// Behind a proxy this server may be unable to resolve any name.
 	return &fetcher{client: client, public: &netx.PublicTransport{Base: client.Transport, Lookup: lookup, AllowUnresolved: true}}
 }
 
@@ -88,6 +92,8 @@ func (f *fetcher) clientFor(name string, trusts func(string) bool) *http.Client 
 type networkError struct{ error }
 
 func (e networkError) Unwrap() error { return e.error }
+
+func unanswered(err error) bool { _, ok := errors.AsType[networkError](err); return ok }
 
 type endpointTransport struct {
 	f      *fetcher

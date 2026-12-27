@@ -148,7 +148,8 @@ func Pending(h http.Header, name string) bool {
 	return false
 }
 
+// sets reports whether a Set-Cookie line is for the cookie or a chunk of it.
 func sets(line, name string) bool {
-	rest, ok := strings.CutPrefix(line, name)
-	return ok && (strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "."))
+	candidate, _, _ := strings.Cut(line, "=")
+	return candidate == name || isChunk(candidate, name)
 }

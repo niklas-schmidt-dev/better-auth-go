@@ -231,6 +231,55 @@ scenario("sso-saml", "logout with the redirect binding", async (t) => {
 	t.check((await browser.request("/get-session")).body === null, "the session has ended");
 });
 
+scenario("sso-saml-closed", "requested sign-up", async (t) => {
+	await register(t, saml(t));
+	for (const requestSignUp of [false, true]) {
+		const label = `requestSignUp ${requestSignUp}`;
+		const { browser, url } = await begin(t, { providerId: "saml", requestSignUp }, `${label}: start`);
+		const done = await respondTo(t, browser, url, label);
+		t.check(done.location?.includes("error=signup_disabled"), `no new user, got ${done.location}`);
+	}
+	await t.signUp(t.browser(), "idp.user@example.com");
+	const { browser, url } = await begin(t, { providerId: "saml", requestSignUp: true }, "existing address: start");
+	await respondTo(t, browser, url, "existing address");
+});
+
+for (const config of ["sso-saml-trusted", "sso-saml-domain"]) {
+	for (const mapped of [true, false]) {
+		scenario(config, `users who exist already, emailVerified ${mapped ? "mapped" : "not mapped"}`, async (t) => {
+			const mapping = { email: "email", firstName: "firstName", lastName: "lastName", ...(mapped ? { emailVerified: "verified" } : {}) };
+			const admin = await register(t, saml(t, { mapping }, { domain: "example.com,partner.example.org" }));
+			if (config === "sso-saml-domain") {
+				const { domainVerificationToken } = t.status(await admin.request("/sso/request-domain-verification", { json: { providerId: "saml" } }), 201).body;
+				for (const domain of ["example.com", "partner.example.org"]) t.world.dns.set(`_conformance-saml.${domain}`, [`_conformance-saml=${domainVerificationToken}`]);
+				t.status(await admin.request("/sso/verify-domain", { json: { providerId: "saml" } }), 204);
+			}
+			for (const email of ["a@example.com", "b@example.com", "c@sub.example.com", "d@other.example.net", "e@partner.example.org", "f@notexample.com", "g@example.com.example.net", "h@example.com"]) {
+				await t.signUp(t.browser(), email);
+				if (email !== "b@example.com") await t.db.update("user", { emailVerified: true }, { email });
+			}
+			for (const [email, verified] of [
+				["a@example.com", "true"],
+				["b@example.com", "true"],
+				["c@sub.example.com", "true"],
+				["d@other.example.net", "false"],
+				["d@other.example.net", "true"],
+				["e@partner.example.org", "false"],
+				["f@notexample.com", ""],
+				["g@example.com.example.net", "no"],
+				["H@EXAMPLE.com", "1"],
+				["new@example.com", "true"],
+				["new@other.example.net", "TRUE"],
+			] as const) {
+				const label = `${email}, verified ${verified || "empty"}`;
+				const { browser, url } = await begin(t, { providerId: "saml" }, `${label}: start`);
+				await respondTo(t, browser, url, label, { nameID: `name-${email}`, attributes: { email, firstName: "F", lastName: "L", verified } });
+				await browser.request("/get-session", { label: `${label}: session` });
+			}
+		});
+	}
+}
+
 interop("sso", "a flow across two servers", async (t) => {
 	const admin = t.first.browser();
 	await t.signUp(admin, "root@example.com");

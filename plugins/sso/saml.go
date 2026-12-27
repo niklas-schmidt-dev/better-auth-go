@@ -283,7 +283,7 @@ func (s *response) process(ctx context.Context, in *ACSInput) error {
 	if err := s.reserve(ctx, res, now); err != nil {
 		return err
 	}
-	return s.signIn(ctx, res, st, ref, len(strings.Join(targets, "")) > 0)
+	return s.signIn(ctx, res, ref, len(strings.Join(targets, "")) > 0)
 }
 
 func (s *response) checkBinding(sp *saml.ServiceProvider, res *saml.Response) error {
@@ -426,7 +426,7 @@ func samlEmail(res *saml.Response, mapped string, attribute func(name string) st
 }
 
 // signIn signs in the user of a response that has passed all checks.
-func (s *response) signIn(ctx context.Context, res *saml.Response, st *betterauth.OAuthState, ref *Reference, hasTarget bool) error {
+func (s *response) signIn(ctx context.Context, res *saml.Response, ref *Reference, hasTarget bool) error {
 	p := s.p
 	attributes := make(map[string]any, len(res.Attributes))
 	values := make(map[string][]string, len(res.Attributes))
@@ -506,7 +506,7 @@ func (s *response) signIn(ctx context.Context, res *saml.Response, st *betteraut
 				ProviderID: s.providerID, AccountID: res.NameID, AccessToken: new(""), RefreshToken: new(""),
 			}},
 			CallbackURL:   callback,
-			DisableSignUp: p.config.DisableImplicitSignUp && !st.RequestSignUp,
+			DisableSignUp: p.config.DisableImplicitSignUp, // whatever the client has requested
 			Source:        betterauth.ProvisioningSource{Method: betterauth.MethodSAML},
 		},
 	})

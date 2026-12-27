@@ -298,7 +298,7 @@ func (reg *Registry) OnInit(f func(ctx context.Context) error) {
 	reg.auth.onInit = append(reg.auth.onInit, f)
 }
 
-// OnClose runs f in Close.
+// OnClose runs f once in Close, after all background work.
 func (reg *Registry) OnClose(f func(ctx context.Context) error) {
 	reg.auth.onClose = append(reg.auth.onClose, f)
 }

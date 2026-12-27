@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -177,7 +178,13 @@ func TestUsersCreateWithAccount(t *testing.T) {
 func TestUsersValidate(t *testing.T) {
 	t.Parallel()
 	var seen betterauthtest.Recorder[betterauth.ProvisioningSource]
+	var hookSource atomic.Pointer[betterauth.ProvisioningSource]
 	srv := betterauthtest.New(t, func(c *betterauth.Config) {
+		c.DatabaseHooks.User.BeforeCreate = func(ctx context.Context, _ *betterauth.User) error {
+			src, _ := betterauth.SourceFrom(ctx)
+			hookSource.Store(&src)
+			return nil
+		}
 		c.User.Validate = func(ctx context.Context, src betterauth.Provisioning) error {
 			u := src.User
 			switch u.Name {
@@ -222,6 +229,25 @@ func TestUsersValidate(t *testing.T) {
 	}
 	if src := seen.Last(t); src.Action != betterauth.ActionCreateUser || src.ProviderID != "google" {
 		t.Errorf("source %+v", src)
+	}
+
+	// An approved user is not checked again, but its source approves nobody else.
+	n := seen.Len()
+	u := &betterauth.User{Name: "approved", Email: "Approved@test.com"}
+	src, err := srv.Users.Approve(ctx, u, sessionTestSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Users.Create(ctx, u, src); err != nil || u.Email != "approved@test.com" || seen.Len() != n+1 {
+		t.Errorf("%+v, %v, asked %d times", u, err, seen.Len()-n)
+	}
+	if inHook := hookSource.Load(); inHook == nil || inHook.Method != sessionTestSource.Method {
+		t.Errorf("the hook has seen %+v", inHook)
+	} else if err := create("rejected", *inHook); err == nil {
+		t.Error("the source of a hook skips the validation")
+	}
+	if _, err := srv.Users.Approve(ctx, &betterauth.User{Name: "rejected", Email: "rejected@test.com"}, sessionTestSource); err == nil {
+		t.Error("approved")
 	}
 }
 

@@ -56,10 +56,8 @@ func (c Cookie) Split(request Jar) ([]Cookie, error) {
 func (c Cookie) ExpireChunks(request Jar) []Cookie {
 	var cookies []Cookie
 	for name := range request.All() {
-		if name != c.Name {
-			if base, _, _ := cutLast(name, "."); base != c.Name || chunkIndex(name) < 0 {
-				continue
-			}
+		if name != c.Name && !isChunk(name, c.Name) {
+			continue
 		}
 		expired := c.Expired()
 		expired.Name = name

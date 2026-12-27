@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	betterauth "github.com/niklas-schmidt-dev/better-auth-go"
@@ -356,14 +357,23 @@ func (p *Plugin) addEndpoints() {
 	p.API.ViewBackupCodes = betterauth.NewEndpoint(betterauth.Spec{Name: "viewBackupCodes", Methods: post}, p.viewBackupCodes)
 }
 
-// factor returns the authenticator app of a user, or nil.
+// factor returns the authenticator app of a user, or nil. Earlier versions could store
+// several. Then it is always the same one, and a verified one if possible.
 func (p *Plugin) factor(ctx context.Context, userID string) (*Factor, error) {
-	return p.first(ctx, db.Eq("userId", userID), db.Ne("secret", ""))
+	rows, err := p.Auth().DB().Find[Factor](ctx, db.Eq("userId", userID), db.Ne("secret", ""), db.OrderBy("id"))
+	if len(rows) == 0 || err != nil {
+		return nil, err
+	}
+	return &rows[max(0, slices.IndexFunc(rows, func(f Factor) bool { return !f.pending() }))], nil
 }
 
-// counter returns the row that counts wrong guesses of a user without an
-// authenticator app, or nil if there were none.
-func (p *Plugin) counter(ctx context.Context, userID string) (*Factor, error) {
+// row returns the authenticator app of a user or, without one, the row that counts
+// wrong guesses. It is nil if there is neither.
+func (p *Plugin) row(ctx context.Context, userID string) (*Factor, error) {
+	f, err := p.factor(ctx, userID)
+	if f != nil || err != nil {
+		return f, err
+	}
 	return p.first(ctx, db.Eq("userId", userID), db.Eq("secret", ""))
 }
 

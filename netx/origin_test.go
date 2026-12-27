@@ -61,6 +61,22 @@ func TestOrigins(t *testing.T) {
 			{"myapp://host/cb", true}, {"myapp://host/cb/extra", true}, {"myapp://host/cbx", false}, {"myapp://host/other", false},
 			{"myapp://host/cb/../evil", false}, {"myapp://host/cb/%2e%2e/evil", false}, {"myapp://host/cb%2f..%2fevil", false}, {"myapp://host/../../cb", true},
 		}},
+		{"broken escapes do not hide dot segments", []string{"myapp://host/cb"}, []check{
+			{"myapp://host/cb/%2e%2e/evil%zz", false}, {"myapp://host/cb/%2e%2e/evil%", false}, {"myapp://host/cb/%2E%2e/evil%c0", false}, {"myapp://host/cb/x%zz%2f..%2f%2e%2e/evil", false},
+			{"myapp://host/cb/100%", true}, {"myapp://host/cb/%zz/x", true}, {"myapp://host/cb/%ff", true}, {"myapp://host/%c0/../cb", true},
+		}},
+		{"path with a broken escape", []string{"myapp://host/a%20b%zz"}, []check{{"myapp://host/a%20b%zz", true}, {"myapp://host/a%20b%zz/x", true}, {"myapp://host/a%20b", false}}},
+		{"everything below an origin", []string{"https://example.com/**"}, []check{
+			{"https://example.com", true}, {"https://example.com/", true}, {"https://example.com/a/b?c", true},
+			{"https://example.com.evil.com", false}, {"https://example.community/", false}, {"https://example.com:8443", false}, {"https://www.example.com", false}, {"http://example.com", false},
+		}},
+		{"everything below a wildcard origin", []string{"https://*.example.com/**"}, []check{{"https://a.example.com/x", true}, {"https://a.example.com.evil.com/x", false}, {"https://example.com", false}}},
+		{"everything below a path", []string{"myapp://host/cb/**"}, []check{
+			{"myapp://host/cb", true}, {"myapp://host/cb/", true}, {"myapp://host/cb/a/b?c", true}, {"myapp://host/cb-evil", false}, {"myapp://host/cbx/a", false}, {"myapp://host/cb/%2e%2e/evil%zz", false},
+			{"myapp://host.evil.com/cb", false}, {"myapp://host", false},
+		}},
+		{"everything below a custom scheme with a host", []string{"myapp://host/**"}, []check{{"myapp://host", true}, {"myapp://host/a/b", true}, {"myapp://host.evil.com", false}, {"myapp://hosts/a", false}}},
+		{"all web origins", []string{"https://**"}, []check{{"https://a.example.com/x", true}, {"http://a.example.com", false}}},
 		{"paths need TrustsRedirect", []string{"https://trusted.com"}, []check{{"/", false}, {"/some-absolute-url", false}, {"/my-team/~settings/account", false}}},
 		{"no origins", []string{""}, []check{{"https://trusted.com", false}, {"", false}}},
 	} {

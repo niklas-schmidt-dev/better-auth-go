@@ -1,6 +1,7 @@
 package jose
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -277,7 +278,7 @@ func fetchKeySet(ctx context.Context, client *http.Client, url string, header ht
 		return nil, &kindError{kind: ErrKeySet, text: "JSON Web Key Set is too large"}
 	}
 	set := new(KeySet)
-	if err := json.Unmarshal(body, set); err != nil {
+	if err := json.Unmarshal(bytes.TrimPrefix(body, []byte("\ufeff")), set); err != nil {
 		return nil, &kindError{kind: ErrKeySet, text: "Failed to parse the JSON Web Key Set HTTP response as JSON", cause: err}
 	}
 	return set, nil

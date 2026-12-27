@@ -2,8 +2,8 @@ package social
 
 import (
 	"context"
-	"sync"
 
+	"github.com/niklas-schmidt-dev/better-auth-go/internal/group"
 	"github.com/niklas-schmidt-dev/better-auth-go/netx"
 	"github.com/niklas-schmidt-dev/better-auth-go/oauth"
 )
@@ -40,11 +40,11 @@ func twitterProfile(ctx context.Context, p *provider, t *oauth.Tokens, _ oauth.P
 	var (
 		raw, email claims
 		err        error
-		wg         sync.WaitGroup
+		work       group.Group
 	)
-	wg.Go(func() { raw, err = load("profile_image_url") })
-	wg.Go(func() { email, _ = load("confirmed_email") })
-	wg.Wait()
+	work.Go(func() error { raw, err = load("profile_image_url"); return nil })
+	work.Go(func() error { email, _ = load("confirmed_email"); return nil })
+	_ = work.Wait()
 	if err != nil {
 		return nil, err
 	}
