@@ -430,6 +430,7 @@ func TestPanicInStatement(t *testing.T) {
 	statements := map[string]func(ctx context.Context, e *env) error{
 		"First":     func(ctx context.Context, e *env) error { _, err := e.First[user](ctx, byName); return err },
 		"FirstJoin": func(ctx context.Context, e *env) error { _, _, err := e.FirstJoin[session, user](ctx, on); return err },
+		"FindJoin":  func(ctx context.Context, e *env) error { _, _, err := e.FindJoin[session, user](ctx, on); return err },
 		"Find":      func(ctx context.Context, e *env) error { _, err := e.Find[user](ctx); return err },
 		"All": func(ctx context.Context, e *env) error {
 			for _, err := range e.All[user](ctx) {

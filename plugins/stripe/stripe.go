@@ -292,7 +292,9 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 	}})
 	reg.Endpoints(&p.API)
 	if c.Subscriptions.Enabled {
-		reg.Tables(db.TableOf[Subscription]())
+		subscriptions := db.TableOf[Subscription]()
+		subscriptions.Indexes = slices.Concat(lookup("referenceId"), lookup("stripeSubscriptionId"), lookup(customerColumn))
+		reg.Tables(subscriptions)
 		reg.TableOptions("subscription", c.Tables.Subscription)
 		reg.OnInit(func(context.Context) (err error) {
 			p.columns, err = p.Auth().DB().ExtraColumns[Subscription]()
@@ -314,8 +316,15 @@ func (p *Plugin) Register(reg *betterauth.Registry) error {
 }
 
 func customerIDs(table, name string) *db.Table {
-	return &db.Table{Key: table, Columns: []*db.Column{{Name: customerColumn, DBName: name, Kind: db.KindString, Nullable: true, ReadOnly: true}}}
+	return &db.Table{
+		Key:     table,
+		Columns: []*db.Column{{Name: customerColumn, DBName: name, Kind: db.KindString, Nullable: true, ReadOnly: true}},
+		Indexes: lookup(customerColumn),
+	}
 }
+
+// lookup returns the index for a column by which events or requests find their row.
+func lookup(column string) []db.Index { return []db.Index{{Columns: []string{column}, Advisory: true}} }
 
 func (s *Subscriptions) check() error {
 	if !s.Enabled {

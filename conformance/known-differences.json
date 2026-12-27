@@ -5,6 +5,26 @@
     "reason": "Every social sign-in looks for the account by its id at the provider, so Go creates an index for that column. Nothing depends on it."
   },
   {
+    "scenario": "*",
+    "where": "* structure.*.indexes.*_stripeCustomerId_idx",
+    "reason": "As above: events of Stripe name the customer."
+  },
+  {
+    "scenario": "stripe-options/schema",
+    "where": "* structure.*.indexes.*",
+    "reason": "As above, with other names for the columns."
+  },
+  {
+    "scenario": "*",
+    "where": "* structure.subscription.indexes.subscription_stripeSubscriptionId_idx",
+    "reason": "As above: events of Stripe name the subscription."
+  },
+  {
+    "scenario": "*",
+    "where": "* structure.subscription.indexes.subscription_referenceId_idx",
+    "reason": "As above: most requests look for the subscriptions of a user or an organization."
+  },
+  {
     "scenario": "basic/update user",
     "where": "step 9 update-user {\"name\":null} *",
     "reason": "The name is not nullable. Go answers 400; upstream passes the null on and fails with 500 at the constraint of the database."

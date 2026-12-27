@@ -367,6 +367,7 @@ func (c *Conn) eachJoin(ctx context.Context, ma, mb *mapping, on On, q []Query, 
 	if err != nil {
 		return err
 	}
+	defer s.abandon()
 	return s.end(func() (err error) {
 		rows, err := s.d.Select(ctx, &join.query)
 		if err != nil {

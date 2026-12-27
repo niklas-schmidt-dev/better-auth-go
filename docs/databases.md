@@ -108,7 +108,8 @@ Every sign-in with an external account looks for the row of `account` by its
 `accountId`. On PostgreSQL, SQLite and MongoDB the migration creates an index for
 that, also in a database that the TypeScript version has created. The server
 works without it as well, only slower: with 300,000 accounts a lookup in
-PostgreSQL takes 29 ms instead of 0.1 ms.
+PostgreSQL takes 29 ms instead of 0.1 ms. The same goes for the subscriptions and
+customer ids of the Stripe plugin.
 
 MySQL and SQL Server only index text of a limited length, and the column has none.
 For a new database an option limits it to 255 characters:
